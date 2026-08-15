@@ -1,0 +1,21 @@
+{
+  "name": "wavway",
+  "version": "1.0.0",
+  "description": "Profile-based audio routing studio: virtual audio devices, sources, mixing, monitoring. Web GUI + CLI.",
+  "type": "module",
+  "bin": {
+    "wavway": "bin/wavway.js"
+  },
+  "scripts": {
+    "serve": "node bin/wavway.js serve",
+    "test": "node --test test/core.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/sysroute.test.js",
+    "test:core": "node --test test/core.test.js",
+    "test:api": "node --test test/api.test.js",
+    "test:cli": "node --test test/cli.test.js",
+    "build:native": "swiftc -swift-version 5 -O -o bin/ww-audio native/ww-audio.swift"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
