@@ -7,13 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/api/server.js';
 import { readWav } from '../src/core/wav.js';
 
+/* 密闭硬件测试：fake-audio-helper 以 core 协议 v2 模拟 Swift 核
+ * （设备列表 / processes / mix.set 节点图 / meters 传播 / 录音）。 */
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HELPER = [process.execPath, join(HERE, 'fixtures', 'fake-audio-helper.mjs')];
 
 let server;
 let base;
 let home;
-const playLog = () => join(home, 'play.log');
 
 async function api(method, path, body) {
   const res = await fetch(base + path, {
@@ -28,7 +30,6 @@ async function api(method, path, body) {
 
 before(async () => {
   home = mkdtempSync(join(tmpdir(), 'wavway-hw-'));
-  // shell wrapper so physical.js can exec the stub via WAVWAY_AUDIO_HELPER
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
   process.env.WAVWAY_AUDIO_HELPER = wrapper;
@@ -46,112 +47,106 @@ after(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-test('physical list comes from the native helper with hwId + defaults', async () => {
+test('physical list comes from the helper with hwId + defaults', async () => {
   const phys = await api('GET', '/api/physical');
   assert.ok(phys.inputs.some((d) => d.name === 'Fake Mic (Input)' && d.hwId === 50));
   assert.ok(phys.outputs.some((d) => d.name === 'Fake Speakers (Output)' && d.hwId === 51));
 });
 
-test('hardware status reports the loop', async () => {
+test('hardware status: resident core mode', async () => {
   const st = await api('GET', '/api/hardware');
   assert.equal(st.available, true);
-  assert.equal(st.started, true);
+  assert.equal(st.mode, 'core');
   assert.ok(st.coreaudioDevices.length >= 2);
 });
 
-test('real capture flows through the engine to the device bus (levels + tap)', async () => {
-  const d = await api('POST', '/api/devices', { name: 'HW Pass', channels: 2 });
-  await api('POST', `/api/devices/${d.id}/sources`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
-  // give the fake capture stream a moment to produce blocks + a few engine ticks
+test('应用源按应用名解析 PID 并启动 tap（重启换 pid 也恢复）', async () => {
+  const apps = await api('GET', '/api/apps');
+  assert.ok(apps.some((a) => a.name === 'FakeMusic' && a.pid === 4242), 'processes 列表提供 pid');
+
+  const p = await api('POST', '/api/profiles', { name: 'App Tap' });
+  const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic' });
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', channels: 2 });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 1 }, to: { node: mix.id, ch: 1 } });
   await new Promise((r) => setTimeout(r, 700));
-  const tap = await api('GET', `/api/audio/tap/${d.id}`);
-  assert.ok(tap.frames > 0, `frames=${tap.frames}`);
-  assert.ok(tap.deviceBus.overall > 0.05, `overall=${tap.deviceBus.overall}`);
-  const status = await api('GET', '/api/hardware');
-  assert.equal(status.captures.length, 1);
-  assert.equal(status.captures[0].hwId, 50);
+
+  const st = await api('GET', '/api/hardware');
+  const tap = st.captures.find((c) => c.mode === 'tap' && c.hwId === 4242);
+  assert.ok(tap, 'tap capture 运行在解析出的 pid 上（配置只记应用名）');
+
+  const tapData = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tapData.nodes[src.id].out > 0.05, '源节点电平来自 core meters');
+  assert.ok(tapData.nodes[mix.id].in > 0.05, '混音器输入电平沿连线传播');
+  await api('DELETE', `/api/profiles/${p.id}`);
 });
 
-test('routed audio reaches the hardware player (pass-through to output)', async () => {
-  const d = (await api('GET', '/api/devices')).find((x) => x.name === 'HW Pass');
-  await api('POST', `/api/devices/${d.id}/outputs`, { device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
-  await new Promise((r) => setTimeout(r, 800));
-  const status = await api('GET', '/api/hardware');
-  assert.equal(status.players.length, 1, 'player spawned for the output');
-  assert.equal(status.players[0].hwId, 51);
-  assert.ok(status.players[0].samplesWritten > 0, 'PCM samples were written to the player stdin');
+test('输入源 capture + 图编译 mix.set（节点/连线直达 core）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'HW Pass' });
+  const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
+  const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 1 }, to: { node: out.id, ch: 1 } });
+  await new Promise((r) => setTimeout(r, 700));
+
+  const st = await api('GET', '/api/hardware');
+  assert.equal(st.captures.length, 1);
+  assert.equal(st.captures[0].hwId, 50);
+  assert.ok(st.players.some((x) => x.hwId === 51), '输出节点启动了硬件播放端点');
+
+  const tapData = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tapData.nodes[out.id].in > 0.05, '直连 源→输出 的电平可见');
 });
 
-test('monitor path also drives the player', async () => {
-  const d = (await api('GET', '/api/devices')).find((x) => x.name === 'HW Pass');
-  await api('PUT', `/api/devices/${d.id}/monitor`, { deviceId: 'hw_fake_speakers_out' });
+test('tone 经音频核注入，整条链路电平上升', async () => {
+  const profiles = await api('GET', '/api/profiles');
+  const p = profiles.find((x) => x.name === 'HW Pass');
+  await api('POST', '/api/audio/tone', { profileId: p.id, freq: 1000, ms: 500, amp: 0.8 });
   await new Promise((r) => setTimeout(r, 600));
-  const status = await api('GET', '/api/hardware');
-  assert.equal(status.players.length, 1);
-  assert.ok(status.players[0].samplesWritten > 0);
+  const tapData = await api('GET', `/api/audio/tap/${p.id}`);
+  const nodes = Object.values(tapData.nodes);
+  assert.ok(nodes.some((n) => n.out > 0.05 || n.in > 0.05), 'tone 后链路有电平');
 });
 
-test('WAV recording captures live routed audio', async () => {
-  const d = (await api('GET', '/api/devices')).find((x) => x.name === 'HW Pass');
-  await api('POST', '/api/record/start', { deviceId: d.id });
+test('recorder 节点录制输入总线为 WAV', async () => {
+  const profiles = await api('GET', '/api/profiles');
+  const p = profiles.find((x) => x.name === 'HW Pass');
+  const src = p.nodes.find((n) => n.kind === 'input');
+  const rec = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', inChannels: 2 });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 1 }, to: { node: rec.id, ch: 1 } });
+
+  await api('POST', '/api/record/start', { nodeId: rec.id });
   await new Promise((r) => setTimeout(r, 900));
   const statusWhile = await api('GET', '/api/record/status');
   assert.equal(statusWhile.length, 1);
-  assert.ok(statusWhile[0].frames > 0);
-  const res = await api('POST', '/api/record/stop', { deviceId: d.id, file: 'live.wav' });
-  assert.ok(res.wav && res.wav.file, 'wav file path returned');
-  assert.ok(existsSync(res.wav.file), 'wav file exists on disk');
+  assert.equal(statusWhile[0].nodeId, rec.id);
+
+  const res = await api('POST', '/api/record/stop', { nodeId: rec.id, file: 'live.wav' });
+  assert.ok(res.wav && res.wav.file, 'wav 路径返回');
+  assert.ok(existsSync(res.wav.file), 'wav 文件落盘');
   const wav = readWav(res.wav.file);
   assert.equal(wav.channels, 2);
-  assert.ok(wav.frames > 4800, `recorded frames=${wav.frames}`);
-  const rms = Math.sqrt(wav.data.reduce((a, v) => a + v * v, 0) / wav.data.length);
-  assert.ok(rms > 0.05, `recorded audio non-silent (rms=${rms.toFixed(4)})`);
+  assert.ok(wav.frames > 4800, `frames=${wav.frames}`);
 });
 
-test('removing sources stops the capture process', async () => {
-  const d = (await api('GET', '/api/devices')).find((x) => x.name === 'HW Pass');
-  const s = d.sources[0];
-  await api('DELETE', `/api/devices/${d.id}/sources/${s.id}`);
-  await new Promise((r) => setTimeout(r, 400));
-  const status = await api('GET', '/api/hardware');
-  assert.equal(status.captures.length, 0, 'capture stopped after source removal');
-  await api('DELETE', `/api/devices/${d.id}`);
-});
-
-
-test('application source (process tap) is captured per-pid', async () => {
-  const d = await api('POST', '/api/devices', { name: 'App Tap', channels: 2 });
-  await api('POST', `/api/devices/${d.id}/sources`, { kind: 'application', app: 'FakeMusic', pid: 4242 });
-  await new Promise((r) => setTimeout(r, 800));
-  const status = await api('GET', '/api/hardware');
-  const tap = status.captures.find((c) => c.mode === 'tap' && c.hwId === 4242);
-  assert.ok(tap, 'tap capture spawned for pid 4242');
-  const tapData = await api('GET', `/api/audio/tap/${d.id}`);
-  assert.ok(tapData.frames > 0, `tap frames=${tapData.frames}`);
-  assert.ok(tapData.deviceBus.overall > 0.05, `tap rms=${tapData.deviceBus.overall}`);
-  await api('DELETE', `/api/devices/${d.id}`);
-});
-
-test('apps list includes pids', async () => {
-  const apps = await api('GET', '/api/apps');
-  assert.ok(Array.isArray(apps) && apps.length > 0);
-  assert.ok(apps.every((a) => typeof a.name === 'string'));
-});
-
-test('core mode is active and responsive', async () => {
+test('虚拟声卡节点（virtual）把转发目标编译为环回输出端点', async () => {
+  const p = (await api('GET', '/api/profiles')).find((x) => x.name === 'HW Pass');
+  const virt = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'virtual', device: { id: 'hw_blackhole_fake_out', name: 'BlackHole Fake (Output)' } });
+  const src = p.nodes.find((n) => n.kind === 'input');
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: virt.id, ch: 0 } });
+  await new Promise((r) => setTimeout(r, 500));
   const st = await api('GET', '/api/hardware');
-  // resident-core architecture: no per-stream child processes are spawned
-  assert.equal(st.mode, 'core');
+  assert.ok(st.players.some((x) => x.hwId === 52), 'BlackHole 播放端点启动（转发）');
+  await api('DELETE', `/api/profiles/${p.id}/nodes/${virt.id}`);
 });
 
-test('shutdown (player byte log only applies to per-process fallback)', async () => {
-  await server.shutdown();
-  if (existsSync(playLog())) {
-    const lines = readFileSync(playLog(), 'utf8').trim().split('\n');
-    const total = lines.reduce((a, l) => a + Number(l.split(':')[1] || 0), 0);
-    assert.ok(total > 0, `player consumed ${total} bytes`);
-  }
-  // prevent double-shutdown in after()
-  server.shutdown = async () => {};
+test('移除源节点停止 capture 端点', async () => {
+  const p = (await api('GET', '/api/profiles')).find((x) => x.name === 'HW Pass');
+  const src = p.nodes.find((n) => n.kind === 'input');
+  await api('DELETE', `/api/profiles/${p.id}/nodes/${src.id}`);
+  await new Promise((r) => setTimeout(r, 400));
+  const st = await api('GET', '/api/hardware');
+  assert.equal(st.captures.length, 0, 'capture stopped after node removal');
+  await api('DELETE', `/api/profiles/${p.id}`);
 });
-

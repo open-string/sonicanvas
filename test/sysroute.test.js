@@ -41,36 +41,47 @@ after(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-test('sysroute on: switches system output to the loopback and wires the device', async () => {
-  const d = await api('POST', '/api/devices', { name: 'Sys Route', channels: 2 });
-  const res = await api('POST', '/api/system-audio', { action: 'on', deviceId: d.id });
-  assert.equal(res.loopback.name, 'BlackHole Fake', 'picks the in+out loopback device');
+test('sysroute on: 切换环回并自动接线（system 源 + 原输出 + 声道连线）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Sys Route' });
+  const res = await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
+  assert.equal(res.loopback.name, 'BlackHole Fake', '选择 in+out 环回设备');
   assert.ok(res.previousOutput && res.previousOutput.name === 'Fake Speakers');
-  assert.equal(readFileSync(FAKE_DEFAULT_FILE, 'utf8').trim(), '52', 'fake default output switched to loopback (52)');
+  assert.equal(readFileSync(FAKE_DEFAULT_FILE, 'utf8').trim(), '52', '默认输出已切到环回 (52)');
 
-  const after = await api('GET', `/api/devices/${d.id}`);
-  assert.ok(after.sources.some((s) => s.kind === 'input' && s.ref.id === 'hw_blackhole_fake_in'), 'loopback input wired as source');
-  assert.ok(after.outputs.some((o) => o.ref.id === 'hw_fake_speakers_out'), 'previous output wired as output');
+  const after = await api('GET', `/api/profiles/${p.id}`);
+  const sys = after.nodes.find((n) => n.kind === 'system');
+  assert.ok(sys, 'system 源节点已创建');
+  assert.equal(sys.ref.id, 'hw_blackhole_fake_in');
+  const out = after.nodes.find((n) => n.kind === 'device');
+  assert.ok(out && out.ref.id === 'hw_fake_speakers_out', '原输出已加入输出列');
+  // 声道级直连：system out ch → 输出 in ch
+  for (let ch = 0; ch < 2; ch++) {
+    const key = `${sys.id}:${ch}->${out.id}:${ch}`;
+    assert.ok(
+      after.edges.some((e) => `${e.from.node}:${e.from.ch}->${e.to.node}:${e.to.ch}` === key),
+      `连线 ${key} 存在`
+    );
+  }
 
   const status = await api('GET', '/api/system-audio');
   assert.equal(status.supported, true);
   assert.equal(status.active, true);
   assert.equal(status.currentDefaultOutput.name, 'BlackHole Fake');
 
-  // idempotent: switching on again does not duplicate sources
-  await api('POST', '/api/system-audio', { action: 'on', deviceId: d.id });
-  const dedup = await api('GET', `/api/devices/${d.id}`);
-  assert.equal(dedup.sources.filter((s) => s.ref.id === 'hw_blackhole_fake_in').length, 1);
+  // 幂等：再次 on 不重复建节点
+  await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
+  const dedup = await api('GET', `/api/profiles/${p.id}`);
+  assert.equal(dedup.nodes.filter((n) => n.kind === 'system').length, 1);
 });
 
-test('sysroute persists in config meta across restart', async () => {
+test('sysroute 状态持久化在 meta', async () => {
   engine.flushSync();
   const meta = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')).meta;
   assert.equal(meta.systemAudioActive, true);
   assert.equal(meta.systemAudioPrev.name, 'Fake Speakers');
 });
 
-test('sysroute off: restores the previous system output', async () => {
+test('sysroute off: 恢复原系统输出', async () => {
   const res = await api('POST', '/api/system-audio', { action: 'off' });
   assert.ok(res.restoredTo, 'restored');
   assert.equal(res.restoredTo.name, 'Fake Speakers');
@@ -79,8 +90,7 @@ test('sysroute off: restores the previous system output', async () => {
   assert.equal(status.active, false);
 });
 
-test('sysroute without BlackHole reports unsupported', async () => {
-  // unit level: an AudioCore whose device list has no in+out device reports unsupported
+test('sysroute 无环回设备时报告不支持', async () => {
   const { AudioCore } = await import('../src/core/audiocore.js');
   const { RoutingEngine } = await import('../src/core/engine.js');
   const engine = new RoutingEngine({});

@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/* 真实 Swift DSP 密闭测试：bin/ww-audio graph-selftest 在进程内执行节点图
+ * （tone 源 → 连线 → mixer/filter/sink），输出各节点 RMS。
+ * 不经过任何 JS 音频代码 —— JS 只是控制面。 */
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BIN = join(HERE, '..', 'bin', 'ww-audio');
+const HAS_BIN = existsSync(BIN);
+
+function runGraph(graph) {
+  const res = spawnSync(BIN, ['graph-selftest'], {
+    input: JSON.stringify(graph),
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  if (res.status !== 0) throw new Error(`graph-selftest exited ${res.status}: ${res.stderr}`);
+  return JSON.parse(res.stdout);
+}
+
+const sink = (key, inCh = 2) => ({ key, kind: 'sink', channels: inCh, inChannels: inCh });
+const src = (key, freq, amp = 0.5, ch = 2) => ({ key, kind: 'source', channels: ch, tone: { freq, amp } });
+const wire = (a, ac, b, bc) => ({ from: { node: a, ch: ac }, to: { node: b, ch: bc } });
+const dev = (m, key, bus) => m.devices?.[key]?.[bus] ?? 0;
+
+test('bin/ww-audio graph-selftest 可用', { skip: !HAS_BIN }, () => {
+  const m = runGraph({
+    nodes: [src('s'), sink('o')],
+    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
+    ticks: 50,
+  });
+  assert.ok(m.devices && m.sources, 'meters 输出');
+});
+
+test('DSP: 源→输出直连有声；音量减半电平减半', { skip: !HAS_BIN }, () => {
+  const full = runGraph({
+    nodes: [src('s', 3000), { ...sink('o') }],
+    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
+  });
+  assert.ok(dev(full, 'o', 'output') > 0.1, `out rms=${dev(full, 'o', 'output')}`);
+
+  const half = runGraph({
+    nodes: [src('s', 3000), { key: 'o', kind: 'mixer', channels: 2, inChannels: 2, gain: 0.5 }],
+    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
+  });
+  const ratio = dev(full, 'o', 'output') / (dev(half, 'o', 'output') || 1e-9);
+  assert.ok(Math.abs(ratio - 2) < 0.2, `ratio=${ratio.toFixed(2)}`);
+});
+
+test('DSP: 双源进同一输入端口求和（≈2×RMS）', { skip: !HAS_BIN }, () => {
+  const single = runGraph({
+    nodes: [src('a', 3000), { key: 'mix', kind: 'mixer', channels: 2, inChannels: 2 }],
+    edges: [wire('a', 0, 'mix', 0), wire('a', 1, 'mix', 1)],
+  });
+  const both = runGraph({
+    nodes: [src('a', 3000), src('b', 3000), { key: 'mix', kind: 'mixer', channels: 2, inChannels: 2 }],
+    edges: [wire('a', 0, 'mix', 0), wire('a', 1, 'mix', 1), wire('b', 0, 'mix', 0), wire('b', 1, 'mix', 1)],
+  });
+  const ratio = dev(both, 'mix', 'device') / (dev(single, 'mix', 'device') || 1e-9);
+  assert.ok(Math.abs(ratio - 2) < 0.25, `ratio=${ratio.toFixed(2)}`);
+});
+
+test('DSP: 声道路由 — 源 ch0 只进目标 ch1', { skip: !HAS_BIN }, () => {
+  // sink 双声道；只接 ch0→ch1，则 device RMS 只来自 ch1 —— 用两个单声道 sink 分开度量
+  const m = runGraph({
+    nodes: [src('s', 3000, 0.5, 2), sink('left', 1), sink('right', 1)],
+    edges: [wire('s', 1, 'left', 0), wire('s', 0, 'right', 0)],
+  });
+  const l = dev(m, 'left', 'device');
+  const r = dev(m, 'right', 'device');
+  assert.ok(r > 0.1, `源 ch0 到达目标（rms=${r}）`);
+  assert.ok(l > 0.1, `源 ch1 到达目标（rms=${l}）`);
+  // 反例：只接 ch0 的图，ch1 sink 无声
+  const m2 = runGraph({
+    nodes: [src('s', 3000, 0.5, 2), sink('left', 1), sink('right', 1)],
+    edges: [wire('s', 0, 'right', 0)],
+  });
+  assert.equal(dev(m2, 'left', 'device'), 0, '未连线的端口保持静音');
+});
+
+test('DSP: 低通/高通 biquad 频响', { skip: !HAS_BIN }, () => {
+  const base = (filter) =>
+    runGraph({
+      nodes: [src('s', 4000), { key: 'f', kind: 'filter', channels: 2, inChannels: 2, filter }],
+      edges: [wire('s', 0, 'f', 0), wire('s', 1, 'f', 1)],
+    });
+  const noFilter = base({ type: 'gain', freq: 1000 });
+  const low300 = base({ type: 'lowpass', freq: 300 });
+  const high12k = base({ type: 'highpass', freq: 12000 });
+  const plain = dev(noFilter, 'f', 'output');
+  assert.ok(plain > 0.1);
+  assert.ok(dev(low300, 'f', 'output') < plain * 0.35, `低通 300Hz 显著抑制 4kHz（${dev(low300, 'f', 'output').toFixed(3)} < ${(plain * 0.35).toFixed(3)}）`);
+  assert.ok(dev(high12k, 'f', 'output') < plain * 0.5, `高通 12kHz 显著抑制 4kHz（${dev(high12k, 'f', 'output').toFixed(3)}）`);
+});
+
+test('DSP: mute 节点输出为 0（输入总线仍计量）；源 meters 上报', { skip: !HAS_BIN }, () => {
+  const m = runGraph({
+    nodes: [src('s', 3000), { key: 'mix', kind: 'mixer', channels: 2, inChannels: 2, muted: true }],
+    edges: [wire('s', 0, 'mix', 0), wire('s', 1, 'mix', 1)],
+  });
+  assert.equal(dev(m, 'mix', 'output'), 0, '静音后输出总线为 0');
+  assert.ok(dev(m, 'mix', 'device') > 0.1, '输入总线仍显示进入信号');
+  assert.ok(m.sources.s > 0.1, '源 meters 独立于下游静音');
+});
+
+test('DSP: 混音器→滤波器 级联（处理节点互相连接）', { skip: !HAS_BIN }, () => {
+  const m = runGraph({
+    nodes: [
+      src('a', 3000), src('b', 3000),
+      { key: 'mix', kind: 'mixer', channels: 2, inChannels: 2 },
+      { key: 'f', kind: 'filter', channels: 2, inChannels: 2, filter: { type: 'lowpass', freq: 400 } },
+      sink('o'),
+    ],
+    edges: [
+      wire('a', 0, 'mix', 0), wire('a', 1, 'mix', 1),
+      wire('b', 0, 'mix', 0), wire('b', 1, 'mix', 1),
+      wire('mix', 0, 'f', 0), wire('mix', 1, 'f', 1),
+      wire('f', 0, 'o', 0), wire('f', 1, 'o', 1),
+    ],
+  });
+  assert.ok(dev(m, 'mix', 'output') > 0.15, '混音器热');
+  assert.ok(dev(m, 'f', 'output') < dev(m, 'mix', 'output') * 0.4, '低通后显著衰减');
+  assert.ok(dev(m, 'o', 'output') < dev(m, 'mix', 'output') * 0.4, '衰减传播到输出');
+});

@@ -447,17 +447,43 @@ final class CoreOutput {
     }
 }
 
-final class MixGraph {
-    struct SrcRef { let source: String; var gain: Float32; var muted: Bool; var mono: Bool; var passthru: Bool; var map: [Int]? }
-    struct OutRef { let target: String; var gain: Float32; var muted: Bool }
-    struct Dev {
-        let key: String; let channels: Int
-        var sources: [SrcRef]
-        var outputs: [OutRef]
-        var monitor: OutRef? // monitor target is an output key
+final class BiquadState {
+    var z1: Float32 = 0
+    var z2: Float32 = 0
+}
+
+/// mix.set v2 图节点：源（拉取流）/ 处理（mixer·filter·virtual）/ 终端（sink·recorder）。
+final class MixNode {
+    let key: String
+    let kind: String // "source" | "mixer" | "filter" | "virtual" | "sink" | "recorder"
+    let channels: Int
+    let inChannels: Int
+    var gain: Float32
+    var muted: Bool
+    let mono: Bool
+    var source: String? // core source key（source 节点）
+    var target: String? // core output key（sink/virtual 节点）
+    var filterType: String = "gain"
+    var filterFreq: Double = 1000
+    var bq = (b0: Float32(1), b1: Float32(0), b2: Float32(0), a1: Float32(0), a2: Float32(0))
+    var biquads: [BiquadState] = []
+    var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int)] = []
+
+    init(key: String, kind: String, channels: Int, inChannels: Int, gain: Float32, muted: Bool, mono: Bool) {
+        self.key = key
+        self.kind = kind
+        self.channels = channels
+        self.inChannels = inChannels
+        self.gain = gain
+        self.muted = muted
+        self.mono = mono
     }
-    let devices: [Dev]
-    init(devices: [Dev]) { self.devices = devices }
+}
+
+/// 节点图（已解析连线 + 拓扑序）。mix.set 原子替换。
+final class MixGraph {
+    let order: [MixNode]
+    init(order: [MixNode]) { self.order = order }
 }
 
 final class RecordState {
@@ -474,7 +500,7 @@ final class CoreSession: @unchecked Sendable {
     let rate: Float64 = 48000
     var sources: [String: CoreSource] = [:]
     var outputs: [String: CoreOutput] = [:]
-    var graph = MixGraph(devices: [])
+    var graph = MixGraph(order: [])
     var records: [String: RecordState] = [:]
     private let lock = NSLock()
     private let emitLock = NSLock()
@@ -484,9 +510,9 @@ final class CoreSession: @unchecked Sendable {
     var scratchMix = [Float32](repeating: 0, count: 4096 * 2)
     var primaryOutput: CoreOutput?
 
-    // meter accumulators (reset every report window)
+    // meter accumulators (reset every report window) — in/out 各自计数
     private var meterSources: [String: (sum: Double, n: Double)] = [:]
-    private var meterDevices: [String: (devSum: Double, outSum: Double, n: Double)] = [:]
+    private var meterDevices: [String: (devSum: Double, devN: Double, outSum: Double, outN: Double)] = [:]
 
     func emit(_ obj: [String: Any]) {
         emitLock.lock()
@@ -524,7 +550,7 @@ final class CoreSession: @unchecked Sendable {
         case "core.hello":
             respond(id, result: [
                 "pid": ProcessInfo.processInfo.processIdentifier,
-                "version": 2,
+                "version": 3,
                 "rate": Int(rate),
                 "devices": enumerateDeviceIds().map { ["id": $0.id, "name": $0.name, "inputs": $0.inputs, "outputs": $0.outputs] },
             ])
@@ -568,20 +594,26 @@ final class CoreSession: @unchecked Sendable {
         case "mix.set":
             let g = parseGraph(params)
             lock.lock(); graph = g; lock.unlock()
-            respond(id, result: ["devices": g.devices.count])
+            respond(id, result: ["nodes": g.order.count])
         case "record.start":
             let key = params["key"] as? String ?? "rec"
             let device = params["device"] as? String ?? ""
             let bus = params["bus"] as? String ?? "device"
             let file = params["file"] as? String ?? "/tmp/wavway-rec.wav"
             let ch = (params["channels"] as? NSNumber)?.intValue ?? 2
-            if records[key] != nil { respond(id, result: [:], error: "recording already active"); return }
-            records[key] = RecordState(key: key, device: device, bus: bus, file: file, channels: ch)
+            lock.lock()
+            let existing = records[key] != nil
+            if !existing { records[key] = RecordState(key: key, device: device, bus: bus, file: file, channels: ch) }
+            lock.unlock()
+            if existing { respond(id, result: [:], error: "recording already active"); return }
             respond(id, result: ["key": key])
         case "record.stop":
+            lock.lock()
             guard let key = params["key"] as? String, let rec = records.removeValue(forKey: key) else {
+                lock.unlock()
                 respond(id, result: [:], error: "no such recording"); return
             }
+            lock.unlock()
             let ms = Int(Date().timeIntervalSince(rec.startedAt) * 1000)
             writeWav16(file: rec.file, channels: rec.channels, rate: Int(rate), samples: rec.samples)
             respond(id, result: ["file": rec.file, "frames": rec.samples.count / max(rec.channels, 1), "ms": ms])
@@ -596,37 +628,77 @@ final class CoreSession: @unchecked Sendable {
         }
     }
 
-    /* ---------------- graph parsing ---------------- */
+    /* ---------------- graph parsing (mix.set v2: nodes + edges) ---------------- */
 
     private func parseGraph(_ params: [String: Any]) -> MixGraph {
-        var devs: [MixGraph.Dev] = []
-        guard let list = params["devices"] as? [[String: Any]] else { return MixGraph(devices: []) }
-        for d in list {
-            let key = d["key"] as? String ?? "?"
-            let ch = (d["channels"] as? NSNumber)?.intValue ?? 2
-            var srcs: [MixGraph.SrcRef] = []
-            for s in (d["sources"] as? [[String: Any]]) ?? [] {
-                srcs.append(MixGraph.SrcRef(
-                    source: s["source"] as? String ?? "",
-                    gain: (s["gain"] as? NSNumber)?.floatValue ?? 1.0,
-                    muted: s["muted"] as? Bool ?? false,
-                    mono: s["mono"] as? Bool ?? false,
-                    passthru: s["passthru"] as? Bool ?? true,
-                    map: s["map"] as? [Int]))
+        let nodesRaw = params["nodes"] as? [[String: Any]] ?? []
+        let edgesRaw = params["edges"] as? [[String: Any]] ?? []
+        var byKey: [String: MixNode] = [:]
+        var nodes: [MixNode] = []
+        for n in nodesRaw {
+            let key: String = n["key"] as? String ?? "?"
+            let kind: String = n["kind"] as? String ?? "sink"
+            let chNum = (n["channels"] as? NSNumber)?.intValue ?? 2
+            let inNum = (n["inChannels"] as? NSNumber)?.intValue ?? 0
+            let gainNum = (n["gain"] as? NSNumber)?.floatValue ?? 1.0
+            let mutedFlag: Bool = n["muted"] as? Bool ?? false
+            let monoFlag: Bool = n["mono"] as? Bool ?? false
+            let node = MixNode(
+                key: key,
+                kind: kind,
+                channels: max(1, min(chNum, 64)),
+                inChannels: max(0, min(inNum, 64)),
+                gain: gainNum,
+                muted: mutedFlag,
+                mono: monoFlag)
+            node.source = n["source"] as? String
+            node.target = n["target"] as? String
+            if let f = n["filter"] as? [String: Any] {
+                node.filterType = f["type"] as? String ?? "gain"
+                node.filterFreq = (f["freq"] as? NSNumber)?.doubleValue ?? 1000
             }
-            var outs: [MixGraph.OutRef] = []
-            for o in (d["outputs"] as? [[String: Any]]) ?? [] {
-                outs.append(MixGraph.OutRef(target: o["target"] as? String ?? "",
-                                            gain: (o["gain"] as? NSNumber)?.floatValue ?? 1.0,
-                                            muted: o["muted"] as? Bool ?? false))
+            // RBJ biquad 系数（Q = 0.707；gain 类型为直通）
+            let f0 = min(max(node.filterFreq, 20), 24000)
+            let w0 = 2 * Double.pi * f0 / 48000.0
+            let cosw0 = cos(w0)
+            let alpha = sin(w0) / 2
+            if node.filterType == "lowpass" {
+                let a0: Double = 1 + alpha
+                let b0n: Double = (1 - cosw0) / 2
+                let b1n: Double = 1 - cosw0
+                node.bq = (Float32(b0n / a0), Float32(b1n / a0), Float32(b0n / a0), Float32(-2 * cosw0 / a0), Float32((1 - alpha) / a0))
+            } else if node.filterType == "highpass" {
+                let a0: Double = 1 + alpha
+                let b0n: Double = (1 + cosw0) / 2
+                let b1n: Double = -(1 + cosw0)
+                node.bq = (Float32(b0n / a0), Float32(b1n / a0), Float32(b0n / a0), Float32(-2 * cosw0 / a0), Float32((1 - alpha) / a0))
+            } else {
+                node.bq = (1, 0, 0, 0, 0)
             }
-            var monitor: MixGraph.OutRef? = nil
-            if let m = d["monitor"] as? [String: Any], let t = m["target"] as? String {
-                monitor = MixGraph.OutRef(target: t, gain: (m["gain"] as? NSNumber)?.floatValue ?? 1.0, muted: m["muted"] as? Bool ?? false)
-            }
-            devs.append(MixGraph.Dev(key: key, channels: ch, sources: srcs, outputs: outs, monitor: monitor))
+            node.biquads = (0..<node.channels).map { _ in BiquadState() }
+            byKey[node.key] = node
+            nodes.append(node)
         }
-        return MixGraph(devices: devs)
+        for e in edgesRaw {
+            guard let from = e["from"] as? [String: Any], let to = e["to"] as? [String: Any],
+                  let fk = from["node"] as? String, let tk = to["node"] as? String,
+                  let fch = (from["ch"] as? NSNumber)?.intValue,
+                  let tch = (to["ch"] as? NSNumber)?.intValue,
+                  let fn = byKey[fk], let tn = byKey[tk] else { continue }
+            tn.edgesIn.append((from: fn, fromCh: fch, toCh: tch))
+        }
+        // 拓扑序（DFS；环在控制面加边时已拒绝，此处仅防御）
+        var order: [MixNode] = []
+        var state: [String: Int] = [:]
+        func visit(_ n: MixNode) {
+            if state[n.key] != nil { return }
+            state[n.key] = 1
+            for e in n.edgesIn where state[e.from.key] == nil { visit(e.from) }
+            state[n.key] = 2
+            order.append(n)
+        }
+        for n in nodes { visit(n) }
+        return MixGraph(order: order)
     }
 
     /* ---------------- mix thread (10ms) ---------------- */
@@ -659,110 +731,184 @@ final class CoreSession: @unchecked Sendable {
         }
     }
 
-    /// Mixes `frames` of every graph device; returns (reused) scratch buffers.
+    /// 按拓扑序执行节点图：源拉流 → 连线求和（多线进同一输入端口即混音）
+    /// → 节点处理（gain/biquad）→ 终端扇出（硬件输出/录音）。
     /// Called from the primary output IOProc (audio thread) or the fallback thread.
     func driveMix(frames: Int) {
         driveLock.lock()
         defer { driveLock.unlock() }
-        var deviceBuf = [Float32](repeating: 0, count: 2048 * 64)
-        var outputBuf = [Float32](repeating: 0, count: 2048 * 64)
         lock.lock(); let g = graph; lock.unlock()
-            for dev in g.devices {
-                let D = min(dev.channels, 64)
-                for i in 0..<frames * D { deviceBuf[i] = 0; outputBuf[i] = 0 }
-                for srcRef in dev.sources {
-                    guard let src = sources[srcRef.source], !src.ended else { continue }
-                    let inCh = src.channels
-                    if scratchPull.count < frames * inCh { scratchPull = [Float32](repeating: 0, count: frames * inCh) }
-                    var pull = scratchPull
-                    if src.kind == "tone" {
-                        for f in 0..<frames {
-                            src.tonePhase += 2 * Double.pi * src.toneFreq / 48000.0
-                            let v = Float32(sin(src.tonePhase)) * src.toneAmp
-                            for c in 0..<inCh { pull[f * inCh + c] = v }
-                        }
-                    } else {
-                        src.ring.pop(into: &pull, frames: frames)
-                    }
-                    let gain: Float32 = srcRef.muted ? 0 : srcRef.gain
-                    // channel map (identity by default), mono = average -> all mapped channels
-                    var targets: [Int] = []
-                    if srcRef.mono {
-                        var set = Set<Int>()
-                        for c in 0..<inCh {
-                            let v = srcRef.map?[c] ?? (c < D ? c : -1)
-                            if v >= 0 && v < D { set.insert(v) }
-                        }
-                        targets = set.sorted(); if targets.isEmpty { targets = [0] }
-                    }
-                    for c in 0..<inCh {
-                        let dc = srcRef.map?[c] ?? (c < D ? c : -1)
-                        guard dc >= 0 || srcRef.mono, dc < D || srcRef.mono else { continue }
-                        if !srcRef.mono && dc < 0 { continue }
-                        for f in 0..<frames {
-                            let sample: Float32
-                            if srcRef.mono {
-                                var sum: Float32 = 0
-                                for cc in 0..<inCh { sum += pull[f * inCh + cc] }
-                                sample = sum / Float32(inCh)
-                                for t in targets { deviceBuf[f * D + t] += sample * gain; outputBuf[f * D + t] += srcRef.passthru ? sample * gain : 0 }
-                            } else {
-                                sample = pull[f * inCh + c]
-                                deviceBuf[f * D + dc] += sample * gain
-                                if srcRef.passthru { outputBuf[f * D + dc] += sample * gain }
-                            }
-                            if srcRef.mono { break } // single pass per frame for mono
-                        }
-                    }
-                    // meters: post-gain RMS over pulled frames
-                    var acc = 0.0; var n = 0.0
-                    for f in 0..<frames { for c in 0..<inCh { let v = Double(pull[f * inCh + c]) * Double(gain); acc += v * v; n += 1 } }
-                    let prev = meterSources[srcRef.source] ?? (0.0, 0.0)
-                    meterSources[srcRef.source] = (prev.0 + acc, prev.1 + n)
-                }
-                // meters for buses
-                var dAcc = 0.0, oAcc = 0.0, n = 0.0
-                for f in 0..<frames { for c in 0..<D { dAcc += Double(deviceBuf[f * D + c]) * Double(deviceBuf[f * D + c]); oAcc += Double(outputBuf[f * D + c]) * Double(outputBuf[f * D + c]); n += 1 } }
-                let prev = meterDevices[dev.key] ?? (0.0, 0.0, 0.0)
-                meterDevices[dev.key] = (prev.0 + dAcc, prev.1 + oAcc, prev.2 + n)
-                // fan out to output targets
-                for out in dev.outputs where !out.muted {
-                    guard let target = outputs[out.target] else { continue }
-                    pushToOutput(target, outputBuf: outputBuf, D: D, frames: frames, gain: out.gain)
-                }
-                if let mon = dev.monitor, !mon.muted, let target = outputs[mon.target] {
-                    pushToOutput(target, outputBuf: outputBuf, D: D, frames: frames, gain: mon.gain)
-                }
-                // record buses
-                for rec in records.values where rec.device == dev.key {
-                    guard rec.samples.count < RecordState.maxSeconds * Int(rate) * rec.channels else { continue }
-                    let src = rec.bus == "output" ? outputBuf : deviceBuf
-                    for f in 0..<frames { for c in 0..<min(D, rec.channels) { rec.samples.append(src[f * D + c]) } }
+        var outs: [String: [Float32]] = [:]
+        var outsCh: [String: Int] = [:]
+        for node in g.order {
+            let D = node.channels
+            let inCh = node.inChannels
+            let gain: Float32 = node.muted ? 0 : node.gain
+
+            // 1) 输入总线：按连线把上游输出声道累加到本节点输入声道
+            var inBuf = [Float32](repeating: 0, count: frames * max(inCh, 1))
+            if inCh > 0 {
+                for e in node.edgesIn {
+                    guard let up = outs[e.from.key] else { continue }
+                    let uc = outsCh[e.from.key] ?? 1
+                    guard e.fromCh < uc, e.toCh < inCh else { continue }
+                    let uf = up.count / max(uc, 1)
+                    let n = min(frames, uf)
+                    for f in 0..<n { inBuf[f * inCh + e.toCh] += up[f * uc + e.fromCh] }
                 }
             }
+
+            // 2) 源节点：从 ring/tone 拉取恰好 frames 帧（欠载补零，时钟前进）
+            if node.kind == "source" {
+                var outBuf = [Float32](repeating: 0, count: frames * D)
+                if let srcKey = node.source {
+                    // sources 由控制线程增删（tap 重启/设备增减），音频线程读取必须持锁
+                    lock.lock()
+                    let src = sources[srcKey]
+                    lock.unlock()
+                    if let src = src, !src.ended {
+                    let inSC = src.channels
+                    if scratchPull.count < frames * inSC { scratchPull = [Float32](repeating: 0, count: frames * inSC) }
+                    var pull = scratchPull
+                    pull.withUnsafeMutableBufferPointer { bp in
+                        if src.kind == "tone" {
+                            for f in 0..<frames {
+                                src.tonePhase += 2 * Double.pi * src.toneFreq / 48000.0
+                                let v = Float32(sin(src.tonePhase)) * src.toneAmp
+                                for c in 0..<inSC { bp[f * inSC + c] = v }
+                            }
+                        } else {
+                            src.ring.pop(into: bp.baseAddress!, frames: frames)
+                        }
+                    }
+                    if node.mono {
+                        for f in 0..<frames {
+                            var s: Float32 = 0
+                            for c in 0..<inSC { s += pull[f * inSC + c] }
+                            s = s / Float32(inSC) * gain
+                            for c in 0..<D { outBuf[f * D + c] = s }
+                        }
+                    } else {
+                        let n = min(inSC, D)
+                        for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = pull[f * inSC + c] * gain } }
+                    }
+                    var acc = 0.0; var cnt = 0.0
+                    for i in 0..<frames * D { let v = Double(outBuf[i]); acc += v * v; cnt += 1 }
+                    let prev = meterSources[srcKey] ?? (0.0, 0.0)
+                    meterSources[srcKey] = (prev.0 + acc, prev.1 + cnt)
+                    }
+                }
+                outs[node.key] = outBuf
+                outsCh[node.key] = D
+                accDeviceMeter(node.key, inBuf: nil, outBuf: outBuf)
+                continue
+            }
+
+            // 3) 处理 / 终端节点
+            var outBuf = [Float32]()
+            var hasOut = false
+            if node.kind == "recorder" {
+                // 录音机：输入总线直接落盘（records 由控制线程增删，读取持锁）
+                lock.lock()
+                let active = records.values.filter { $0.device == node.key }.map { $0 }
+                lock.unlock()
+                for rec in active {
+                    guard rec.samples.count < RecordState.maxSeconds * Int(rate) * rec.channels else { continue }
+                    let ch = min(inCh, rec.channels)
+                    for f in 0..<frames { for c in 0..<ch { rec.samples.append(inBuf[f * max(inCh, 1) + c]) } }
+                }
+            } else if node.kind == "filter" {
+                outBuf = [Float32](repeating: 0, count: frames * D)
+                let n = min(inCh, D)
+                for c in 0..<n {
+                    guard c < node.biquads.count else { continue }
+                    let st = node.biquads[c]
+                    let base = c
+                    for f in 0..<frames {
+                        let x = inBuf[f * max(inCh, 1) + base] * gain
+                        let y = node.bq.b0 * x + st.z1
+                        st.z1 = node.bq.b1 * x - node.bq.a1 * y + st.z2
+                        st.z2 = node.bq.b2 * x - node.bq.a2 * y
+                        outBuf[f * D + c] = y
+                    }
+                }
+                hasOut = true
+            } else {
+                // mixer / virtual / sink：声道对齐 + 增益
+                outBuf = [Float32](repeating: 0, count: frames * D)
+                let n = min(inCh, D)
+                for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }
+                hasOut = true
+            }
+
+            // 4) 终端扇出：sink = 输出设备，virtual = 虚拟声卡转发（outputs 读取持锁）
+            if !node.muted, node.kind == "sink" || node.kind == "virtual", hasOut {
+                if let tKey = node.target {
+                    lock.lock()
+                    let target = outputs[tKey]
+                    lock.unlock()
+                    if let target = target {
+                        pushToOutput(target, buf: outBuf, ch: D, frames: frames)
+                    }
+                }
+            }
+            if hasOut {
+                outs[node.key] = outBuf
+                outsCh[node.key] = D
+            }
+            accDeviceMeter(node.key, inBuf: inCh > 0 ? inBuf : nil, outBuf: hasOut ? outBuf : nil)
+        }
     }
 
-    private func pushToOutput(_ target: CoreOutput, outputBuf: [Float32], D: Int, frames: Int, gain: Float32) {
+    private func accDeviceMeter(_ key: String, inBuf: [Float32]?, outBuf: [Float32]?) {
+        var dAcc = 0.0, dN = 0.0, oAcc = 0.0, oN = 0.0
+        if let ib = inBuf { for v in ib { dAcc += Double(v) * Double(v); dN += 1 } }
+        if let ob = outBuf { for v in ob { oAcc += Double(v) * Double(v); oN += 1 } }
+        let prev = meterDevices[key] ?? (0.0, 0.0, 0.0, 0.0)
+        meterDevices[key] = (prev.0 + dAcc, prev.1 + dN, prev.2 + oAcc, prev.3 + oN)
+    }
+
+    private func pushToOutput(_ target: CoreOutput, buf: [Float32], ch: Int, frames: Int) {
         if scratchMix.count < frames * target.channels { scratchMix = [Float32](repeating: 0, count: frames * target.channels) }
         var mixed = scratchMix
+        let n = min(ch, target.channels)
         for f in 0..<frames {
-            for c in 0..<min(D, target.channels) { mixed[f * target.channels + c] = outputBuf[f * D + c] * gain }
+            for c in 0..<target.channels { mixed[f * target.channels + c] = 0 }
+            for c in 0..<n { mixed[f * target.channels + c] = buf[f * ch + c] }
         }
         target.ring.push(mixed, frames: frames)
     }
 
     private func reportMeters() {
+        let snap = meterSnapshot()
+        emit(["event": "meters", "data": snap])
+    }
+
+    /// 当前 meter 累计的 RMS 快照（reportMeters 与 graph-selftest 共用）。
+    func meterSnapshot() -> [String: Any] {
         driveLock.lock()
         defer { driveLock.unlock() }
         var srcs: [String: Double] = [:]
-        for (k, v) in meterSources { srcs[k] = v.n > 0 ? (v.sum / Double(v.n)).squareRoot() : 0 }
+        for (k, v) in meterSources { srcs[k] = v.n > 0 ? (v.sum / v.n).squareRoot() : 0 }
         var devs: [String: [String: Double]] = [:]
         for (k, v) in meterDevices {
-            devs[k] = ["device": v.n > 0 ? (v.devSum / v.n).squareRoot() : 0,
-                       "output": v.n > 0 ? (v.outSum / v.n).squareRoot() : 0]
+            devs[k] = ["device": v.devN > 0 ? (v.devSum / v.devN).squareRoot() : 0,
+                       "output": v.outN > 0 ? (v.outSum / v.outN).squareRoot() : 0]
         }
         meterSources = [:]; meterDevices = [:]
-        emit(["event": "meters", "data": ["sources": srcs, "devices": devs]])
+        return ["sources": srcs, "devices": devs]
+    }
+
+    /// 解析并原子替换图（graph-selftest 复用）。
+    func applyGraphParams(_ params: [String: Any]) -> MixGraph {
+        let g = parseGraph(params)
+        lock.lock(); graph = g; lock.unlock()
+        return g
+    }
+
+    /// graph-selftest：把内联 tone 配置变成进程内源。
+    func attachSelftestSource(_ src: CoreSource) {
+        lock.lock(); sources[src.key] = src; lock.unlock()
     }
 
     /* ---------------- watch thread: process exits / device changes ---------------- */
@@ -786,7 +932,10 @@ final class CoreSession: @unchecked Sendable {
             }
             // tap sources: end when their pid leaves the audio process list
             var live: Set<Int32> = []
-            for s in sources.values where s.kind == "tap" {
+            lock.lock()
+            let tapSources = sources.values.filter { $0.kind == "tap" }.map { $0 }
+            lock.unlock()
+            for s in tapSources {
                 live.insert(s.pid)
                 do {
                     _ = try tapProcessObjectID(forPID: s.pid)
@@ -1112,6 +1261,41 @@ func runCore() {
             }
         }
     }
+}
+
+/// graph-selftest — 无 CoreAudio 的进程内图执行：stdin 读 mix.set 格式的图
+/// （源节点可用 "tone":{freq,amp} 内联音频），跑 N 拍后输出各节点 RMS。
+/// 供测试验证真实 Swift DSP（混音求和、biquad、静音、连线语义）。
+func runGraphSelftest() {
+    let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+    guard let obj = (try? JSONSerialization.jsonObject(with: stdinData)) as? [String: Any] else {
+        die("ww-audio: graph-selftest expects a JSON graph on stdin")
+    }
+    let session = CoreSession()
+    coreSessionRef = session
+    var params = obj
+    var nodes = (params["nodes"] as? [[String: Any]]) ?? []
+    for i in nodes.indices {
+        guard nodes[i]["kind"] as? String == "source" else { continue }
+        let key = (nodes[i]["key"] as? String) ?? "src\(i)"
+        let ch = max(1, min((nodes[i]["channels"] as? NSNumber)?.intValue ?? 2, 64))
+        let toneCfg = (nodes[i]["tone"] as? [String: Any]) ?? ["freq": 440, "amp": 0.5]
+        let src = CoreSource(key: key, kind: "tone", channels: ch)
+        src.toneFreq = (toneCfg["freq"] as? NSNumber)?.doubleValue ?? 440
+        src.toneAmp = (toneCfg["amp"] as? NSNumber)?.floatValue ?? 0.5
+        session.attachSelftestSource(src)
+        nodes[i]["source"] = key
+    }
+    params["nodes"] = nodes
+    _ = session.applyGraphParams(params)
+    let ticks = max(1, (obj["ticks"] as? NSNumber)?.intValue ?? 100)
+    let frames = max(1, (obj["frames"] as? NSNumber)?.intValue ?? 480)
+    for _ in 0..<ticks { session.driveMix(frames: frames) }
+    let snap = session.meterSnapshot()
+    if let out = try? JSONSerialization.data(withJSONObject: snap) {
+        FileHandle.standardOutput.write(out)
+    }
+    exit(0)
 }
 
 var coreSessionRef: CoreSession?
@@ -1617,6 +1801,8 @@ case "processes":
     }
 case "core":
     runCore()
+case "graph-selftest":
+    runGraphSelftest()
 case "tap":
     // Per-app audio capture via Core Audio Process Taps (macOS 14.2+).
     // usage: ww-audio tap <pid> [channels] [targetRate] [muteSrc 0|1] — f32le at targetRate.

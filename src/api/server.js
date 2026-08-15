@@ -1,10 +1,9 @@
 import { createServer as httpCreateServer } from 'node:http';
-import { readFile, stat, mkdir } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
+import { copyFileSync } from 'node:fs';
 import { join, extname, normalize, dirname } from 'node:path';
-import { writeWav } from '../core/wav.js';
 import { RoutingEngine } from '../core/engine.js';
-import { HardwareLoop, defaultHelperCmd } from '../core/hardware.js';
-import { AudioCore } from '../core/audiocore.js';
+import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { listPhysical, listApps } from '../core/physical.js';
 
 const MIME = {
@@ -17,58 +16,33 @@ const MIME = {
   '.json': 'application/json',
 };
 
+const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+
 const ROUTES = [
-  ['GET', /^\/api\/health$/, (c) => ok({ ok: true, app: 'wavway', version: 1, devices: c.engine.devices.size })],
-  ['GET', /^\/api\/devices$/, (c) => ok(c.engine.snapshot().devices)],
-  ['POST', /^\/api\/devices$/, (c) => ok(c.engine.addDevice(c.body), 201)],
-  ['GET', /^\/api\/devices\/([^/]+)$/, (c) => ok(c.device())],
-  ['PATCH', /^\/api\/devices\/([^/]+)$/, (c) => ok(c.engine.updateDevice(c.params[0], c.body))],
-  ['DELETE', /^\/api\/devices\/([^/]+)$/, (c) => ok(c.engine.removeDevice(c.params[0]))],
-  ['POST', /^\/api\/devices\/([^/]+)\/sources$/, (c) => ok(c.engine.addSource(c.params[0], c.body), 201)],
-  ['PATCH', /^\/api\/devices\/([^/]+)\/sources\/([^/]+)$/, (c) => ok(c.engine.updateSource(c.params[0], c.params[1], c.body))],
-  ['DELETE', /^\/api\/devices\/([^/]+)\/sources\/([^/]+)$/, (c) => ok(c.engine.removeSource(c.params[0], c.params[1]))],
-  ['POST', /^\/api\/devices\/([^/]+)\/outputs$/, (c) => ok(c.engine.addOutput(c.params[0], c.body), 201)],
-  ['PATCH', /^\/api\/devices\/([^/]+)\/outputs\/([^/]+)$/, (c) => ok(c.engine.updateOutput(c.params[0], c.params[1], c.body))],
-  ['DELETE', /^\/api\/devices\/([^/]+)\/outputs\/([^/]+)$/, (c) => ok(c.engine.removeOutput(c.params[0], c.params[1]))],
-  ['PUT', /^\/api\/devices\/([^/]+)\/monitor$/, (c) => ok(c.engine.setMonitor(c.params[0], c.body))],
+  ['GET', /^\/api\/health$/, (c) => ok({ ok: true, app: 'wavway', version: 2, profiles: c.engine.profiles.size })],
+  ['GET', /^\/api\/profiles$/, (c) => ok(c.engine.snapshot().profiles)],
+  ['POST', /^\/api\/profiles$/, (c) => ok(c.engine.addProfile(c.body), 201)],
+  ['GET', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.profile())],
+  ['PATCH', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.updateProfile(c.params[0], c.body))],
+  ['DELETE', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.removeProfile(c.params[0]))],
+  ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => ok(c.engine.addNode(c.params[0], c.body), 201)],
+  ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.updateNode(c.params[0], c.params[1], c.body))],
+  ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.removeNode(c.params[0], c.params[1]))],
+  ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => ok(c.engine.addEdge(c.params[0], c.body), 201)],
+  ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.refresh === '1' }))],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps())],
   ['POST', /^\/api\/audio\/tone$/, async (c) => {
-    const { deviceId, sourceId, freq = 440, ms = 1000, amp = 0.9 } = c.body || {};
-    if (!deviceId) throw new Error('deviceId is required');
-    if (c.hardware?.tone) return ok(await c.hardware.tone(deviceId, { freq, ms, amp }));
-    return ok(c.engine.tone(deviceId, { sourceId, freq, ms, amp }));
+    const { profileId, freq = 440, ms = 1500, amp = 0.85 } = c.body || {};
+    if (!profileId) throw new Error('profileId is required');
+    if (!c.hardware?.tone) throw new Error('tone 需要音频核（bin/ww-audio 缺失或未启动）');
+    return ok(await c.hardware.tone(profileId, { freq, ms, amp }));
   }],
-  ['GET', /^\/api\/audio\/tap\/([^/]+)$/, (c) => {
-    if (c.hardware?.mode === 'core') {
-      const d = c.engine.resolveDevice(c.params[0]);
-      if (!d) throw new Error(`device not found: ${c.params[0]}`);
-      const lv = c.engine.levels?.[d.id] || { sources: {} };
-      const overall = lv.device || 0;
-      const outOverall = lv.output || 0;
-      const ch = Array.from({ length: d.channels }, () => overall);
-      return ok({
-        deviceId: d.id,
-        frames: overall > 0 ? 4800 : 0,
-        channels: d.channels,
-        deviceBus: { rms: ch, peak: ch, overall, data: [] },
-        outputBus: { rms: ch, peak: ch, overall: outOverall, data: [] },
-        outputs: d.outputs.map((o) => ({ id: o.id, ref: o.ref, muted: o.muted, volume: o.volume, rms: o.muted ? 0 : outOverall * o.volume })),
-        monitor: {
-          deviceId: d.monitor.deviceId,
-          muted: d.monitor.muted,
-          volume: d.monitor.volume,
-          rms: d.monitor.deviceId && !d.monitor.muted ? outOverall * d.monitor.volume : 0,
-        },
-        mode: 'core',
-      });
-    }
-    return ok(c.engine.tap(c.params[0]));
-  }],
+  ['GET', /^\/api\/audio\/tap\/([^/]+)$/, (c) => ok(c.engine.tap(c.params[0]))],
   ['GET', /^\/api\/hardware$/, (c) => ok(c.hardware ? c.hardware.status() : { available: false, started: false })],
   ['GET', /^\/api\/system-audio$/, async (c) => ok(await systemAudioStatus(c.engine, c.hardware))],
   ['POST', /^\/api\/system-audio$/, async (c) => {
-    const { action = 'on', deviceId } = c.body || {};
+    const { action = 'on', profileId } = c.body || {};
     if (!c.hardware || !c.hardware.available) throw new Error('hardware helper unavailable');
     if (action === 'on') {
       const loopback = c.hardware.findLoopbackDevice();
@@ -79,32 +53,41 @@ const ROUTES = [
       }
       const okSet = await c.hardware.setSystemDefaultOutput(loopback.id);
       c.engine.meta.systemAudioActive = true;
-      c.engine.meta.systemAudioLoopback = { id: loopback.id, name: loopback.name };
       c.engine._changed();
       let wired = null;
-      if (deviceId) {
-        const device = c.engine.resolveDevice(deviceId);
-        if (!device) throw new Error(`device not found: ${deviceId}`);
-        const slugIn = 'hw_' + loopback.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_in';
-        const slugOut = 'hw_' + loopback.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_out';
-        if (!device.sources.some((x) => x.kind === 'input' && x.ref.id === slugIn)) {
-          c.engine.addSource(device.id, { kind: 'input', device: { id: slugIn, name: `${loopback.name} (Input)` } });
-        }
+      if (profileId) {
+        const profile = c.engine.resolveProfile(profileId);
+        if (!profile) throw new Error(`profile not found: ${profileId}`);
+        // system 源节点（ref 指向环回输入）+ 原输出设备节点 + 直连声道连线
+        const sysRef = { id: `${slug(loopback.name)}_in`, name: `${loopback.name} (Input)` };
+        let sysNode = profile.nodes.find((n) => n.kind === 'system' && n.ref?.id === sysRef.id);
+        if (!sysNode) sysNode = c.engine.addNode(profile.id, { kind: 'system', ref: sysRef, channels: 2 });
         const prevOut = c.engine.meta.systemAudioPrev;
-        if (prevOut && !device.outputs.some((o) => o.ref.id === `hw_${prevOut.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}_out`)) {
-          const outSlug = 'hw_' + prevOut.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_out';
-          c.engine.addOutput(device.id, { device: { id: outSlug, name: `${prevOut.name} (Output)` } });
+        let outNode = null;
+        if (prevOut) {
+          const outRef = { id: `${slug(prevOut.name)}_out`, name: `${prevOut.name} (Output)` };
+          outNode = profile.nodes.find((n) => n.kind === 'device' && n.ref?.id === outRef.id);
+          if (!outNode) outNode = c.engine.addNode(profile.id, { kind: 'device', device: outRef, channels: 2 });
+          const existing = new Set(profile.edges.map((e) => `${e.from.node}:${e.from.ch}->${e.to.node}:${e.to.ch}`));
+          for (let ch = 0; ch < 2; ch++) {
+            const key = `${sysNode.id}:${ch}->${outNode.id}:${ch}`;
+            if (!existing.has(key)) {
+              try {
+                c.engine.addEdge(profile.id, { from: { node: sysNode.id, ch }, to: { node: outNode.id, ch } });
+              } catch {
+                /* 已连线等情形 */
+              }
+            }
+          }
         }
-        wired = { deviceId: device.id, source: slugIn, output: prevOut ? prevOut.name : null };
+        wired = { profileId: profile.id, source: sysNode.id, output: outNode?.id || null };
       }
       return ok({ active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: c.engine.meta.systemAudioPrev, wired });
     }
     if (action === 'off') {
       const prev = c.engine.meta.systemAudioPrev;
       let restored = null;
-      if (prev) {
-        restored = await c.hardware.setSystemDefaultOutput(prev.id);
-      }
+      if (prev) restored = await c.hardware.setSystemDefaultOutput(prev.id);
       c.engine.meta.systemAudioActive = false;
       c.engine._changed();
       return ok({ active: false, restoredTo: restored ? prev : null });
@@ -112,39 +95,29 @@ const ROUTES = [
     throw new Error('action must be on or off');
   }],
   ['POST', /^\/api\/record\/start$/, async (c) => {
-    if (c.hardware?.recordStart) {
-      const r = await c.hardware.recordStart(c.body?.deviceId);
-      return ok(r, 201);
-    }
-    return ok(c.engine.startRecording(c.body?.deviceId), 201);
+    const nodeId = c.body?.nodeId;
+    if (!nodeId) throw new Error('nodeId is required（录音机节点）');
+    if (!c.hardware?.recordStart) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
+    return ok(await c.hardware.recordStart(nodeId), 201);
   }],
-  ['GET', /^\/api\/record\/status$/, (c) => ok(c.hardware?.recordingStatus ? c.hardware.recordingStatus() : c.engine.recordingStatus())],
+  ['GET', /^\/api\/record\/status$/, (c) => ok(c.hardware?.recordingStatus ? c.hardware.recordingStatus() : [])],
   ['POST', /^\/api\/record\/stop$/, async (c) => {
-    if (c.hardware?.recordStop) {
-      const r = await c.hardware.recordStop(c.body?.deviceId);
-      if (r.wav?.file) {
-        const dest = r.wav.file;
-        const named = c.body?.file
-          ? c.body.file.startsWith('/') ? c.body.file : join(c.homeDir, 'recordings', c.body.file.endsWith('.wav') ? c.body.file : `${c.body.file}.wav`)
-          : dest;
-        if (named !== dest) {
-          mkdir(dirname(named), { recursive: true });
-          const { copyFileSync } = await import('node:fs');
-          copyFileSync(dest, named);
-          r.wav.file = named;
-        }
+    const nodeId = c.body?.nodeId;
+    if (!nodeId) throw new Error('nodeId is required（录音机节点）');
+    if (!c.hardware?.recordStop) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
+    const r = await c.hardware.recordStop(nodeId);
+    if (r.wav?.file) {
+      const dest = r.wav.file;
+      const named = c.body?.file
+        ? c.body.file.startsWith('/') ? c.body.file : join(c.homeDir, 'recordings', c.body.file.endsWith('.wav') ? c.body.file : `${c.body.file}.wav`)
+        : dest;
+      if (named !== dest) {
+        await mkdir(dirname(named), { recursive: true });
+        copyFileSync(dest, named);
+        r.wav.file = named;
       }
-      return ok(r);
     }
-    const { deviceId, file } = c.body || {};
-    const rec = c.engine.stopRecording(deviceId);
-    let wav = null;
-    if (file) {
-      const out = file.startsWith('/') ? file : join(c.homeDir, 'recordings', file.endsWith('.wav') ? file : `${file}.wav`);
-      mkdir(dirname(out), { recursive: true });
-      wav = writeWav(out, { channels: rec.channels, rate: c.engine.blockRate, frames: rec.frames, data: rec.data });
-    }
-    return ok({ id: rec.id, deviceId: rec.deviceId, channels: rec.channels, frames: rec.frames, ms: rec.ms, wav });
+    return ok(r);
   }],
 ];
 
@@ -185,7 +158,7 @@ function fail(err, status) {
 export function createApiServer({ engine, webRoot, hardware, homeDir }) {
   const sseClients = new Set();
 
-  engine.on('devices', (snapshot) => broadcast('devices', snapshot));
+  engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
   engine.on('levels', (levels) => broadcast('levels', levels));
 
   function broadcast(event, data) {
@@ -245,11 +218,11 @@ export function createApiServer({ engine, webRoot, hardware, homeDir }) {
         homeDir,
         query: url.searchParams,
         params: null,
-        device() {
+        profile() {
           const key = safeDecode(this.params[0]);
-          const d = engine.resolveDevice(key);
-          if (!d) throw new Error(`device not found: ${key}`);
-          return d;
+          const p = engine.resolveProfile(key);
+          if (!p) throw new Error(`profile not found: ${key}`);
+          return p;
         },
       };
       for (const [method, re, handler] of ROUTES) {
@@ -314,15 +287,11 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
     } catch (err) {
       core.stop();
     }
-    if (!hardware) {
-      hardware = new HardwareLoop(engine, { helperCmd: cmd });
-      await hardware.start();
-    }
   }
   const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, resolve);
   });
-  return { server, engine, port: server.address().port, url: `http://${host}:${server.address().port}` };
+  return { server, engine, hardware, port: server.address().port, url: `http://${host}:${server.address().port}` };
 }

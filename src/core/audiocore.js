@@ -1,16 +1,29 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { listApps } from './physical.js';
+import { inPortCount, outPortCount } from './model.js';
+
+/** 定位 Swift 助手二进制（项目 bin/ 或 WAVWAY_AUDIO_HELPER 覆盖）。 */
+export function defaultHelperCmd(root) {
+  if (process.env.WAVWAY_AUDIO_HELPER) return [process.env.WAVWAY_AUDIO_HELPER];
+  const path = join(root, 'bin', 'ww-audio');
+  return existsSync(path) ? [path] : null;
+}
 
 /**
  * AudioCore — manages the resident Swift audio core (`ww-audio core`).
  *
- * All realtime audio (process taps, device capture, 10ms mixing, playback,
- * WAV recording) happens inside the core; this client only:
- *  - translates the wavway routing graph into `mix.set`
+ * All realtime audio (process taps, device capture, 10ms mixing, filters,
+ * playback, WAV recording) happens inside the core; this client only:
+ *  - translates the wavway node/edge graph into `mix.set` (v2 协议)
  *  - keeps source/output endpoints in sync
+ *  - 周期调和应用 PID（应用源只记名字，重启后自动重新挂载 tap）
  *  - feeds core meters back into engine.levels (SSE/GUI unchanged)
  *  - forwards record/tone requests
  */
+const APP_RECONCILE_MS = 3000;
+
 export class AudioCore {
   constructor(engine, { helperCmd, logger = () => {} } = {}) {
     this.mode = 'core';
@@ -21,11 +34,16 @@ export class AudioCore {
     this.seq = 0;
     this.pending = new Map(); // id -> {resolve, reject, timer}
     this.devices = [];
-    this.coreSources = new Map(); // key -> {kind, pid?, hwId?}
+    this.coreSources = new Map(); // key -> {kind, pid?, hwId?, params}
     this.coreOutputs = new Map(); // key -> {hwId, channels}
     this.ready = false;
     this._syncTimer = null;
+    this._reconcileTimer = null;
     this._meters = { sources: {}, devices: {} };
+    this._nodeProfiles = new Map(); // nodeId -> profileId（meters 归属）
+    this.appPids = new Map(); // 应用名 -> 当前 pid
+    this._resolvedPids = new Map(); // 应用节点 id -> 已挂载 pid
+    this._activeRecs = new Map(); // nodeId -> {key, startedAt}
   }
 
   get available() {
@@ -47,13 +65,7 @@ export class AudioCore {
         }
       });
       this.proc.stderr.on('data', (d) => this.log(`core: ${d.toString().trim().split('\n').pop()}`));
-      this.proc.on('close', (code) => {
-        this.ready = false;
-        this.started = false;
-        for (const p of this.pending.values()) p.reject(new Error(`core exited (${code})`));
-        this.pending.clear();
-        this.log(`core exited (${code})`);
-      });
+      this.proc.on('close', (code) => this._onCoreExit(code));
       this.proc.on('error', reject);
       resolve();
     });
@@ -61,10 +73,47 @@ export class AudioCore {
     const hello = await this.call('core.hello', {}, 10000);
     this.devices = hello.devices || [];
     this.ready = true;
-    this.engine.on('devices', () => this.scheduleSync());
+    if (!this._wired) {
+      // 图变更 → 重新编译（进程生命周期内只挂一次，重启监督不会重复注册）
+      this._wired = true;
+      this.engine.on('profiles', () => this.scheduleSync());
+      this._reconcileTimer = setInterval(() => this._reconcileApps(), APP_RECONCILE_MS);
+      this._reconcileTimer.unref?.();
+    }
+    await this._reconcileApps();
     this.scheduleSync();
     this.log(`audio core ready: ${this.devices.length} devices`);
     return true;
+  }
+
+  /** 核退出：清理僵尸端点状态，带退避自动重启（图会完整重编译）。 */
+  _onCoreExit(code) {
+    this.ready = false;
+    this.started = false;
+    this.coreSources.clear();
+    this.coreOutputs.clear();
+    this._activeRecs.clear();
+    for (const p of this.pending.values()) p.reject(new Error(`core exited (${code})`));
+    this.pending.clear();
+    // 冻结的 levels 立即清空，GUI 不会显示幽灵电平
+    this.engine.levels = {};
+    this.engine.emit('levels', {});
+    this.log(`core exited (${code}) — 1s 后自动重启`);
+    const restart = async (delay) => {
+      await new Promise((r) => setTimeout(r, delay));
+      if (this._stopped) return;
+      try {
+        const ok = await this.start();
+        if (ok) {
+          this.log('audio core restarted');
+          return;
+        }
+      } catch {
+        /* 重启失败继续退避 */
+      }
+      if (!this._stopped) restart(Math.min(delay * 2, 10000));
+    };
+    restart(1000);
   }
 
   _onMessage(line) {
@@ -103,19 +152,24 @@ export class AudioCore {
     }
   }
 
-  /** Map core meters (key = deviceId/sourceId, output key = hw:<id>) back to engine levels. */
+  /** core meters（sources[nodeId]、devices[nodeId]={device,output}）→ engine.levels。 */
   _pushLevels() {
     const levels = {};
-    const outSum = {};
-    for (const [key, rms] of Object.entries(this._meters.sources || {})) {
-      const [devId, srcId] = key.split('/');
-      if (!devId || srcId === undefined) continue;
-      (levels[devId] ??= { sources: {} }).sources[srcId] = Number(rms) || 0;
+    const ensure = (profileId, nodeId) => {
+      const p = (levels[profileId] ??= { nodes: {} });
+      return (p.nodes[nodeId] ??= { in: 0, out: 0, inCh: [], outCh: [] });
+    };
+    for (const [nodeId, buses] of Object.entries(this._meters.devices || {})) {
+      const profileId = this._nodeProfiles.get(nodeId);
+      if (!profileId) continue;
+      const entry = ensure(profileId, nodeId);
+      entry.in = Number(buses.device) || 0;
+      entry.out = Number(buses.output) || 0;
     }
-    for (const [devId, buses] of Object.entries(this._meters.devices || {})) {
-      (levels[devId] ??= { sources: {} });
-      levels[devId].device = Number(buses.device) || 0;
-      levels[devId].output = Number(buses.output) || 0;
+    for (const [nodeId, rms] of Object.entries(this._meters.sources || {})) {
+      const profileId = this._nodeProfiles.get(nodeId);
+      if (!profileId) continue;
+      ensure(profileId, nodeId).out = Number(rms) || 0;
     }
     this.engine.levels = levels;
     this.engine.emit('levels', levels);
@@ -132,6 +186,37 @@ export class AudioCore {
       this.pending.set(id, { resolve, reject, timer });
       this.proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     });
+  }
+
+  /* ---------------- 应用 PID 调和（应用重启后自动恢复路由） ---------------- */
+
+  /** 周期刷新应用 → pid 映射；变化时重新编译图（应用重启自动换 pid 重挂 tap）。 */
+  async _reconcileApps() {
+    let apps = [];
+    try {
+      apps = await listApps();
+    } catch {
+      return;
+    }
+    const next = new Map();
+    for (const a of apps) if (a.pid) next.set(a.name, a.pid);
+    this.appPids = next;
+    let changed = false;
+    for (const profile of this.engine.profiles.values()) {
+      for (const node of profile.nodes) {
+        if (node.kind !== 'application') continue;
+        const pid = next.get(node.ref.name) ?? null;
+        if (pid !== (this._resolvedPids.get(node.id) ?? null)) {
+          this._resolvedPids.set(node.id, pid);
+          changed = true;
+        }
+        if (pid && pid !== node.ref.pid) node.ref.pid = pid; // 仅供显示；配置语义只认应用名
+      }
+    }
+    if (changed) {
+      this.log('app pid map changed — resyncing graph');
+      this.scheduleSync();
+    }
   }
 
   /* ---------------- graph sync ---------------- */
@@ -164,78 +249,98 @@ export class AudioCore {
     );
   }
 
+  findLoopbackDevice() {
+    return (
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /blackhole/i.test(d.name || '')) ||
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /loopback|wavway/i.test(d.name || '')) ||
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /virtual/i.test(d.name || '')) ||
+      null
+    );
+  }
+
+  /**
+   * 把 profile 图编译为 core mix.set v2：
+   *   nodes: [{key, kind, channels, inChannels, gain, muted, source?, target?, filter?, mono?}]
+   *   edges: [{from:{node,ch}, to:{node,ch}}]
+   * kind ∈ source | mixer | filter | virtual | sink | recorder
+   */
   async syncGraph() {
     if (!this.ready) return;
-    const needSources = new Map(); // key -> {method, params}
-    const needOutputs = new Map(); // hw:<id> -> params
-    const graph = { devices: [] };
+    const needSources = new Map(); // nodeId -> {method, params}
+    const needOutputs = new Map(); // hw:<id> -> {hwId, channels}
+    const graph = { nodes: [], edges: [] };
+    this._nodeProfiles.clear();
 
-    for (const device of this.engine.devices.values()) {
-      const devEntry = {
-        key: device.id,
-        channels: device.channels,
-        sources: [],
-        outputs: [],
-        monitor: null,
-      };
-      if (device.enabled) {
-        for (const s of device.sources) {
-          const key = `${device.id}/${s.id}`;
-          if (s.kind === 'input') {
-            const hw = this.findInput(s.ref.id, s.ref.name);
-            if (hw) needSources.set(key, { method: 'capture.start', params: { key, hwId: hw.id, channels: Math.min(s.channels, hw.inputs || s.channels) } });
-          } else if (s.kind === 'application' && s.ref.pid) {
-            needSources.set(key, {
-              method: 'tap.start',
-              params: { key, pid: s.ref.pid, mute: s.ref.muteOriginal !== false },
-            });
+    for (const profile of this.engine.profiles.values()) {
+      if (!profile.enabled) continue;
+      for (const node of profile.nodes) {
+        this._nodeProfiles.set(node.id, profile.id);
+        const core = {
+          key: node.id,
+          kind: 'sink',
+          channels: outPortCount(node),
+          inChannels: inPortCount(node),
+          gain: node.params.volume,
+          muted: !!node.params.muted,
+        };
+        if (node.type === 'source') {
+          core.kind = 'source';
+          core.source = node.id; // 核端源键 = 节点 id（driveMix 据此拉流）
+          core.mono = !!node.params.mono;
+          if (node.kind === 'application') {
+            // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）
+            const pid = this.appPids.get(node.ref.name) ?? null;
+            if (pid) {
+              needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true } });
+            }
+          } else {
+            // input / system（system 的 ref 指向环回输入设备）
+            const hw = this.findInput(node.ref?.id, node.ref?.name);
+            if (hw) needSources.set(node.id, { method: 'capture.start', params: { key: node.id, hwId: hw.id, channels: Math.min(node.channels, hw.inputs || node.channels) } });
           }
-          if (needSources.has(key) || s.kind === 'virtual-device') {
-            devEntry.sources.push({
-              source: key,
-              gain: s.volume,
-              muted: s.muted,
-              mono: s.mono,
-              passthru: s.passThru,
-              map: Array.isArray(s.channelMap) ? s.channelMap : null,
-            });
-          }
-        }
-        // outputs + monitor fan out to per-hardware output endpoints
-        const outTargets = [];
-        for (const o of device.outputs) {
-          const hw = this.findOutput(o.ref.id, o.ref.name);
-          if (!hw) continue;
-          const ok = `hw:${hw.id}`;
-          needOutputs.set(ok, { hwId: hw.id, channels: device.channels });
-          outTargets.push({ target: ok, gain: o.volume, muted: o.muted });
-        }
-        devEntry.outputs = outTargets;
-        if (device.monitor.deviceId) {
-          const hw = this.findOutput(device.monitor.deviceId, device.monitor.deviceId);
+        } else if (node.kind === 'mixer') {
+          core.kind = 'mixer';
+        } else if (node.kind === 'filter') {
+          core.kind = 'filter';
+          core.filter = { type: node.params.filterType || 'gain', freq: Math.round(node.params.freq || 1000) };
+        } else if (node.kind === 'virtual') {
+          core.kind = 'virtual';
+          const hw = (node.ref && (this.findOutput(node.ref.id, node.ref.name) || this.findOutput(node.ref.id, node.ref.id))) || this.findLoopbackDevice();
           if (hw) {
             const ok = `hw:${hw.id}`;
-            needOutputs.set(ok, { hwId: hw.id, channels: device.channels });
-            devEntry.monitor = { target: ok, gain: device.monitor.volume, muted: device.monitor.muted };
+            if (!needOutputs.has(ok)) needOutputs.set(ok, { hwId: hw.id, channels: node.channels });
+            core.target = ok;
+          }
+        } else if (node.kind === 'recorder') {
+          core.kind = 'recorder';
+        } else {
+          core.kind = 'sink'; // 输出设备节点（含监听）
+          const hw = this.findOutput(node.ref?.id, node.ref?.name);
+          if (hw) {
+            const ok = `hw:${hw.id}`;
+            if (!needOutputs.has(ok)) needOutputs.set(ok, { hwId: hw.id, channels: node.channels });
+            core.target = ok;
           }
         }
+        graph.nodes.push(core);
       }
-      graph.devices.push(devEntry);
+      for (const e of profile.edges) {
+        graph.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: e.to.node, ch: e.to.ch } });
+      }
     }
 
-    // stop sources that are no longer needed, and taps whose mute config changed
-    // (mutedWhenTapped is fixed at tap creation — changing it requires a restart)
+    // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点
     for (const key of [...this.coreSources.keys()]) {
       if (key.startsWith('tone:')) continue;
       const want = needSources.get(key);
       const have = this.coreSources.get(key);
       const muteChanged = want && have && want.params.mute !== have.params.mute;
-      if (!want || muteChanged) {
+      const pidChanged = want && have && want.params.pid !== undefined && want.params.pid !== have.params.pid;
+      if (!want || muteChanged || pidChanged) {
         this.coreSources.delete(key);
         this.call('source.stop', { key }).catch(() => {});
       }
     }
-    // start new sources
     for (const [key, spec] of needSources) {
       if (this.coreSources.has(key)) continue;
       try {
@@ -245,7 +350,6 @@ export class AudioCore {
         this.log(`source ${key} failed: ${err.message}`);
       }
     }
-    // outputs
     for (const key of [...this.coreOutputs.keys()]) {
       if (!needOutputs.has(key)) {
         this.coreOutputs.delete(key);
@@ -267,14 +371,26 @@ export class AudioCore {
 
   /* ---------------- one-shot helpers ---------------- */
 
-  async tone(deviceKey, { freq = 440, ms = 1500, amp = 0.85 } = {}) {
-    const device = this.engine.resolveDevice(deviceKey);
-    if (!device) throw new Error(`device not found: ${deviceKey}`);
+  async tone(profileKey, { freq = 440, ms = 1500, amp = 0.85 } = {}) {
+    const profile = this.engine.resolveProfile(profileKey);
+    if (!profile) throw new Error(`profile not found: ${profileKey}`);
+    // 找到源节点喂入的下游节点（无源则报错，与引擎语义一致）
+    const consumers = new Set();
+    for (const e of profile.edges) {
+      const from = profile.nodes.find((n) => n.id === e.from.node);
+      if (from && from.type === 'source') consumers.add(e.to.node);
+    }
+    if (!consumers.size) throw new Error('profile has no wired sources; add a source and connect it first');
     const key = `tone:${Date.now()}`;
-    // attach the tone as a temporary graph source on the target device
-    const graph = await this.currentGraphWithExtraSource(device, key, amp);
+    const g = await this._currentGraph();
+    g.nodes.push({ key, kind: 'source', channels: 2, inChannels: 0, gain: amp, muted: false, mono: false });
+    for (const nodeId of consumers) {
+      const target = g.nodes.find((n) => n.key === nodeId);
+      const inCh = target ? target.inChannels : 2;
+      for (let c = 0; c < Math.min(2, inCh); c++) g.edges.push({ from: { node: key, ch: c }, to: { node: nodeId, ch: c } });
+    }
     await this.call('tone.start', { key, freq, amp });
-    await this.call('mix.set', graph);
+    await this.call('mix.set', g);
     setTimeout(() => {
       this.call('source.stop', { key }).catch(() => {});
       this.scheduleSync(); // restore the canonical graph
@@ -282,66 +398,72 @@ export class AudioCore {
     return { injected: key, freq, ms, amp };
   }
 
-  async currentGraphWithExtraSource(device, toneKey, amp) {
-    // rebuild the canonical graph, then append the tone source to one device
-    const build = async () => {
-      const g = { devices: [] };
-      for (const d of this.engine.devices.values()) {
-        const entry = { key: d.id, channels: d.channels, sources: [], outputs: [], monitor: null };
-        if (d.enabled) {
-          for (const s of d.sources) {
-            const key = `${d.id}/${s.id}`;
-            if (this.coreSources.has(key)) {
-              entry.sources.push({ source: key, gain: s.volume, muted: s.muted, mono: s.mono, passthru: s.passThru, map: s.channelMap || null });
-            }
-          }
-          for (const o of d.outputs) {
-            const hw = this.findOutput(o.ref.id, o.ref.name);
-            if (hw) entry.outputs.push({ target: `hw:${hw.id}`, gain: o.volume, muted: o.muted });
-          }
-          if (d.monitor.deviceId) {
-            const hw = this.findOutput(d.monitor.deviceId, d.monitor.deviceId);
-            if (hw) entry.monitor = { target: `hw:${hw.id}`, gain: d.monitor.volume, muted: d.monitor.muted };
-          }
+  /** 重建当前规范图（tone 等临时改写用）。 */
+  async _currentGraph() {
+    // 与 syncGraph 相同的编译逻辑（只读，不启动/停止端点）
+    const g = { nodes: [], edges: [] };
+    for (const profile of this.engine.profiles.values()) {
+      if (!profile.enabled) continue;
+      for (const node of profile.nodes) {
+        const core = { key: node.id, kind: 'sink', channels: outPortCount(node), inChannels: inPortCount(node), gain: node.params.volume, muted: !!node.params.muted };
+        if (node.type === 'source') {
+          core.kind = 'source';
+          core.source = node.id;
+          core.mono = !!node.params.mono;
+        } else if (node.kind === 'mixer') core.kind = 'mixer';
+        else if (node.kind === 'filter') {
+          core.kind = 'filter';
+          core.filter = { type: node.params.filterType || 'gain', freq: Math.round(node.params.freq || 1000) };
+        } else if (node.kind === 'virtual') core.kind = 'virtual';
+        else if (node.kind === 'recorder') core.kind = 'recorder';
+        if (node.kind === 'device' || node.kind === 'virtual') {
+          const hw = this.findOutput(node.ref?.id, node.ref?.name) || (node.kind === 'virtual' ? this.findLoopbackDevice() : null);
+          if (hw) core.target = `hw:${hw.id}`;
         }
-        g.devices.push(entry);
+        g.nodes.push(core);
       }
-      return g;
-    };
-    const g = await build();
-    const entry = g.devices.find((d) => d.key === device.id);
-    if (entry) entry.sources.push({ source: toneKey, gain: amp, muted: false, mono: false, passthru: true, map: null });
+      for (const e of profile.edges) g.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: e.to.node, ch: e.to.ch } });
+    }
     return g;
   }
 
-  async recordStart(deviceKey) {
-    const device = this.engine.resolveDevice(deviceKey);
-    if (!device) throw new Error(`device not found: ${deviceKey}`);
-    const key = `rec:${device.id}`;
-    if (this._activeRec === key) throw new Error('recording already in progress for this device');
-    this._activeRec = key;
+  async recordStart(nodeKey) {
+    const found = this.engine.findNode(nodeKey);
+    if (!found) throw new Error(`node not found: ${nodeKey}`);
+    if (found.node.kind !== 'recorder') throw new Error('只有录音机节点可以录音');
+    if (this._activeRecs.has(found.node.id)) throw new Error('recording already in progress for this node');
+    const key = `rec:${found.node.id}`;
     const file = `/tmp/wavway-rec-${Date.now()}.wav`;
-    this._recStartedAt = Date.now();
-    await this.call('record.start', { key, device: device.id, bus: 'device', file, channels: device.channels });
-    return { id: key, deviceId: device.id, channels: device.channels, file };
+    this._activeRecs.set(found.node.id, { key, startedAt: Date.now() });
+    await this.call('record.start', { key, device: found.node.id, bus: 'device', file, channels: found.node.inChannels });
+    return { id: key, nodeId: found.node.id, profileId: found.profile.id, channels: found.node.inChannels, file };
   }
 
   recordingStatus() {
-    if (!this._activeRec) return [];
-    const device = this.engine.resolveDevice(this._activeRec.split(':')[1]);
-    if (!device) return [];
-    const started = this._recStartedAt || Date.now();
-    return [{ id: this._activeRec, deviceId: device.id, channels: device.channels, frames: Math.round(((Date.now() - started) / 1000) * 48000), ms: Date.now() - started }];
+    return [...this._activeRecs.entries()].map(([nodeId, r]) => ({
+      id: r.key,
+      nodeId,
+      channels: this.engine.findNode(nodeId)?.node.inChannels || 2,
+      frames: Math.round(((Date.now() - r.startedAt) / 1000) * 48000),
+      ms: Date.now() - r.startedAt,
+    }));
   }
 
-  async recordStop(deviceKey) {
-    const device = this.engine.resolveDevice(deviceKey);
-    if (!device) throw new Error(`device not found: ${deviceKey}`);
-    const key = this._activeRec;
-    if (!key) throw new Error('no recording in progress for this device');
-    this._activeRec = null;
-    const res = await this.call('record.stop', { key });
-    return { id: key, deviceId: device.id, frames: res.frames, ms: res.ms, wav: { file: res.file, frames: res.frames, ms: res.ms, channels: device.channels, rate: 48000 } };
+  async recordStop(nodeKey) {
+    const found = this.engine.findNode(nodeKey);
+    if (!found) throw new Error(`node not found: ${nodeKey}`);
+    const rec = this._activeRecs.get(found.node.id);
+    if (!rec) throw new Error('no recording in progress for this node');
+    this._activeRecs.delete(found.node.id);
+    const res = await this.call('record.stop', { key: rec.key });
+    return {
+      id: rec.key,
+      nodeId: found.node.id,
+      profileId: found.profile.id,
+      frames: res.frames,
+      ms: res.ms,
+      wav: { file: res.file, frames: res.frames, ms: res.ms, channels: found.node.inChannels, rate: 48000 },
+    };
   }
 
   /* system default output control (sysroute) reusing the one-shot helper */
@@ -370,15 +492,6 @@ export class AudioCore {
     return /set to/.test(out);
   }
 
-  findLoopbackDevice() {
-    return (
-      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /blackhole/i.test(d.name || '')) ||
-      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /loopback|wavway/i.test(d.name || '')) ||
-      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /virtual/i.test(d.name || '')) ||
-      null
-    );
-  }
-
   status() {
     return {
       mode: 'core',
@@ -402,6 +515,8 @@ export class AudioCore {
   }
 
   stop() {
+    this._stopped = true;
+    clearInterval(this._reconcileTimer);
     this.proc?.kill();
     this.started = false;
   }

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /* Stub CoreAudio helper for hermetic tests.
  *   list                        -> fixture device JSON
+ *   processes                   -> fixture process list (per-app tap emulation)
  *   default [id]                -> get/set fake system default output (file-backed)
  *   capture <id> <ch> <rate>    -> streams a 440Hz sine as f32le on stdout
- *   tap <pid> <ch> <rate>       -> same sine stream (per-app tap emulation)
+ *   tap <pid> <ch> <rate>       -> same sine stream
  *   play <id> <ch> <rate>       -> consumes stdin, appends byte count to $FAKE_PLAY_LOG
+ *   core                        -> resident core protocol v2 (nodes/edges mix.set)
  */
 import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname as pdirname } from 'node:path';
@@ -13,6 +15,16 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const mode = args[0];
+
+const DEVICES = [
+  { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false },
+  { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true },
+  { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false },
+];
+const PROCESSES = [
+  { pid: 4242, name: 'FakeMusic', audioActive: true, bundleId: 'com.fake.music' },
+  { pid: 4243, name: 'FakeCall', audioActive: false, bundleId: null },
+];
 
 function streamSine(channels, rate) {
   let phase = 0;
@@ -30,33 +42,45 @@ function streamSine(channels, rate) {
   setInterval(() => {}, 1000); // keep alive
 }
 
+/** Resident core protocol v2: node/edge graph, per-node meters, per-node records. */
 async function runFakeCore() {
   const readline = await import('node:readline');
   const rl = readline.createInterface({ input: process.stdin });
   const sources = new Map(); // key -> params
   const outputs = new Map(); // key -> params
   const records = new Map(); // key -> {file, channels, startedAt}
-  let graph = { devices: [] };
-  const devices = [
-    { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0 },
-    { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 },
-    { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2 },
-  ];
+  let graph = { nodes: [], edges: [] };
   const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
-  const respond = (id, result, error) => error ? emit({ id, ok: false, error }) : emit({ id, ok: true, result });
+  const respond = (id, result, error) => (error ? emit({ id, ok: false, error }) : emit({ id, ok: true, result }));
 
-  // meters: any graphed live source reads 0.35 rms
+  // meters: 0.35 rms 沿连线传播（源节点激活 → 下游 in/out 激活）。
+  // 与真实核语义一致：源节点按 graph 里的 source 键查活跃流（键 ≠ 节点 key 时静默）。
   setInterval(() => {
     const srcs = {};
     const devs = {};
-    for (const d of graph.devices) {
-      let any = false;
-      for (const s of d.sources) {
-        if (s.muted || !sources.has(s.source)) continue;
-        srcs[s.source] = 0.35;
-        any = true;
+    const active = new Set();
+    for (const n of graph.nodes) {
+      if (n.kind === 'source' && n.source && sources.has(n.source) && !n.muted) {
+        srcs[n.key] = 0.35;
+        active.add(n.key);
       }
-      devs[d.key] = { device: any ? 0.35 : 0, output: any && d.sources.some((s) => s.passthru && !s.muted && sources.has(s.source)) ? 0.35 : 0 };
+    }
+    // 按拓扑传播：重复直到不再变化（图很小）
+    for (let i = 0; i < graph.nodes.length; i++) {
+      for (const n of graph.nodes) {
+        if (active.has(n.key) || n.muted) continue;
+        const fed = graph.edges.some((e) => e.to.node === n.key && active.has(e.from.node));
+        if (fed) active.add(n.key);
+      }
+    }
+    for (const n of graph.nodes) {
+      const isSource = n.kind === 'source';
+      const outActive = active.has(n.key);
+      const inActive = !isSource && graph.edges.some((e) => e.to.node === n.key && active.has(e.from.node));
+      devs[n.key] = {
+        device: inActive ? 0.35 : 0,
+        output: n.kind === 'recorder' ? 0 : outActive ? 0.35 : 0,
+      };
     }
     emit({ event: 'meters', data: { sources: srcs, devices: devs } });
   }, 100).unref();
@@ -68,16 +92,13 @@ async function runFakeCore() {
     const params = req.params || {};
     switch (method) {
       case 'core.hello':
-        respond(id, { pid: process.pid, version: 2, rate: 48000, devices });
+        respond(id, { pid: process.pid, version: 3, rate: 48000, devices: DEVICES });
         break;
       case 'tap.start':
       case 'capture.start':
-        sources.set(params.key, params);
-        emit({ event: 'log', data: { msg: `${method} ${params.key}` } });
-        respond(id, { key: params.key });
-        break;
       case 'tone.start':
         sources.set(params.key, params);
+        emit({ event: 'log', data: { msg: `${method} ${params.key}` } });
         respond(id, { key: params.key });
         break;
       case 'source.stop':
@@ -94,7 +115,7 @@ async function runFakeCore() {
         break;
       case 'mix.set':
         graph = params;
-        respond(id, { devices: graph.devices.length });
+        respond(id, { nodes: graph.nodes.length });
         break;
       case 'record.start':
         records.set(params.key, { file: params.file, channels: params.channels || 2, startedAt: Date.now() });
@@ -133,13 +154,11 @@ async function runFakeCore() {
 async function main() {
   if (mode === 'core') { await runFakeCore(); return; }
   if (mode === 'list') {
-    process.stdout.write(
-      JSON.stringify([
-        { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false },
-        { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true },
-        { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false },
-      ])
-    );
+    process.stdout.write(JSON.stringify(DEVICES));
+    return;
+  }
+  if (mode === 'processes') {
+    process.stdout.write(JSON.stringify(PROCESSES));
     return;
   }
 

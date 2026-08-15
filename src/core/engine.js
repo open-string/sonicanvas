@@ -1,427 +1,256 @@
 import { EventEmitter } from 'node:events';
-import { createDevice, createSource, createOutput, validateSourcePatch } from './model.js';
+import {
+  CONFIG_VERSION,
+  createProfile,
+  createNode,
+  createEdge,
+  edgeKey,
+  inPortCount,
+  outPortCount,
+  pruneEdges,
+  migrateState,
+  FILTER_TYPES,
+} from './model.js';
 import { Store } from './store.js';
-import { mixSourceIntoBus, makeBus, applyGain } from './mixer.js';
-import { analyze, tone as makeTone, id as makeId, nowMs } from './util.js';
-
-const HOLD_MS = 600;
+import { id as makeId } from './util.js';
 
 /**
- * The routing engine: owns all virtual devices, runs the mixing pipeline,
- * exposes taps/levels for meters, persists configuration and emits events.
+ * 路由引擎 v3 —— 纯控制面。
+ *
+ * 所有 DSP（混音、滤波、录音、tone）都在 Swift 常驻核（ww-audio core）
+ * 内执行；本类只负责：profile 图（节点 + 声道级连线）的事实源、
+ * 校验（端口越界/成环/重复）、持久化与事件广播。
+ * levels 由 AudioCore 从核 meters 回填（无核时为空 —— 仅配置模式）。
  */
 export class RoutingEngine extends EventEmitter {
-  constructor({ home, blockRate = 48000, tickMs = 100, autoTick = true } = {}) {
+  constructor({ home } = {}) {
     super();
     this.home = home;
-    this.blockRate = blockRate;
-    this.tickMs = tickMs;
-    this.devices = new Map();
+    this.profiles = new Map();
     this.meta = {};
-    this.pending = new Map(); // `${deviceId}::${sourceId}` -> {buffer, ts}
-    this.taps = new Map(); // deviceId -> {deviceBus, outputBus, ts}
-    this.levels = {}; // deviceId -> level snapshot
+    this.levels = {}; // profileId -> {nodes: {nodeId: {in, out}}}（由 audio core 回填）
     this.store = home ? new Store(home) : null;
 
     if (this.store) {
       const state = this.store.load();
-      for (const d of state.devices) {
-        if (d && d.id && Array.isArray(d.sources) && Array.isArray(d.outputs)) {
-          this.devices.set(d.id, d);
+      if ((state.version === CONFIG_VERSION || Array.isArray(state.profiles)) && Array.isArray(state.profiles)) {
+        for (const p of state.profiles) {
+          if (p && p.id && Array.isArray(p.nodes) && Array.isArray(p.edges)) this.profiles.set(p.id, p);
         }
+        if (state.meta && typeof state.meta === 'object') this.meta = state.meta;
+      } else if (Array.isArray(state.devices)) {
+        // v1 配置（devices + sources + channelMap）一次性迁移为 profile 图
+        const migrated = migrateState(state);
+        for (const p of migrated.profiles) this.profiles.set(p.id, p);
+        this.meta = migrated.meta;
       }
-      if (state.meta && typeof state.meta === 'object') this.meta = state.meta;
     }
 
     this._saveTimer = null;
-    this._timer = autoTick ? setInterval(() => this.tick(), this.tickMs) : null;
-    if (this._timer) this._timer.unref?.();
   }
 
-  /* ---------------- devices ---------------- */
+  /* ---------------- profiles ---------------- */
 
-  addDevice(spec = {}) {
-    const device = createDevice(spec);
-    this.devices.set(device.id, device);
+  addProfile(spec = {}) {
+    const profile = createProfile(spec);
+    this.profiles.set(profile.id, profile);
     this._changed();
-    return device;
+    return profile;
   }
 
-  updateDevice(deviceId, patch = {}) {
-    const device = this._device(deviceId);
+  updateProfile(profileKey, patch = {}) {
+    const profile = this._profile(profileKey);
     if (patch.name !== undefined) {
       const n = String(patch.name).trim();
-      if (!n) throw new Error('device name cannot be empty');
-      device.name = n;
+      if (!n) throw new Error('profile name cannot be empty');
+      profile.name = n;
     }
-    if (patch.channels !== undefined) {
-      const ch = Math.round(Number(patch.channels));
-      if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('channels must be an integer between 1 and 64');
-      device.channels = ch;
-    }
-    if (patch.enabled !== undefined) device.enabled = !!patch.enabled;
-    device.updatedAt = Date.now();
+    if (patch.enabled !== undefined) profile.enabled = !!patch.enabled;
+    profile.updatedAt = Date.now();
     this._changed();
-    return device;
+    return profile;
   }
 
-  removeDevice(deviceId) {
-    const device = this._device(deviceId);
-    this.devices.delete(device.id);
-    // Drop sources in other devices that referenced this virtual device.
-    for (const other of this.devices.values()) {
-      const before = other.sources.length;
-      other.sources = other.sources.filter((s) => !(s.kind === 'virtual-device' && s.ref.id === device.id));
-      if (other.sources.length !== before) other.updatedAt = Date.now();
-    }
-    for (const key of [...this.pending.keys()]) {
-      if (key.startsWith(`${device.id}::`)) this.pending.delete(key);
-    }
-    this.taps.delete(device.id);
-    delete this.levels[device.id];
+  removeProfile(profileKey) {
+    const profile = this._profile(profileKey);
+    this.profiles.delete(profile.id);
+    delete this.levels[profile.id];
     this._changed();
-    return { removed: device.id };
+    return { removed: profile.id };
   }
 
-  getDevice(key) {
-    return this.devices.get(key) || null;
+  getProfile(key) {
+    return this.profiles.get(key) || null;
   }
 
-  /** Resolve by exact id, id prefix, exact name (case-insensitive) or unique partial name. */
-  resolveDevice(key) {
+  /** 按 id、id 前缀、名称（忽略大小写）或唯一部分名称解析。 */
+  resolveProfile(key) {
     if (!key) return null;
-    if (this.devices.has(key)) return this.devices.get(key);
-    const byPrefix = [...this.devices.values()].filter((d) => d.id.startsWith(key));
+    if (this.profiles.has(key)) return this.profiles.get(key);
+    const byPrefix = [...this.profiles.values()].filter((p) => p.id.startsWith(key));
     if (byPrefix.length === 1) return byPrefix[0];
     const lower = String(key).toLowerCase();
-    const byName = [...this.devices.values()].filter((d) => d.name.toLowerCase() === lower);
+    const byName = [...this.profiles.values()].filter((p) => p.name.toLowerCase() === lower);
     if (byName.length === 1) return byName[0];
-    const byPartial = [...this.devices.values()].filter((d) => d.name.toLowerCase().includes(lower));
+    const byPartial = [...this.profiles.values()].filter((p) => p.name.toLowerCase().includes(lower));
     if (byPartial.length === 1) return byPartial[0];
     return null;
   }
 
-  /* ---------------- sources ---------------- */
+  /* ---------------- nodes ---------------- */
 
-  addSource(deviceKey, spec = {}) {
-    const device = this._device(deviceKey);
-    const src = createSource(spec);
-    if (src.kind === 'virtual-device') {
-      const target = this.devices.get(src.ref.id);
-      if (!target) throw new Error(`virtual device not found: ${src.ref.id}`);
-      if (target.id === device.id) throw new Error('a device cannot use itself as a source');
-      if (this._reaches(target.id, device.id)) {
-        throw new Error('adding this source would create a feedback loop between virtual devices');
-      }
-      src.ref.name = target.name;
+  addNode(profileKey, spec = {}) {
+    const profile = this._profile(profileKey);
+    const node = createNode(spec);
+    profile.nodes.push(node);
+    profile.updatedAt = Date.now();
+    this._changed();
+    return node;
+  }
+
+  updateNode(profileKey, nodeKey, patch = {}) {
+    const { profile, node } = this._node(profileKey, nodeKey);
+    const p = node.params;
+    if (patch.volume !== undefined) p.volume = Math.min(1, Math.max(0, Number(patch.volume) || 0));
+    if (patch.muted !== undefined) p.muted = !!patch.muted;
+    if (patch.mono !== undefined && node.type === 'source') p.mono = !!patch.mono;
+    if (patch.name !== undefined) {
+      const n = String(patch.name).trim();
+      if (!n) throw new Error('node name cannot be empty');
+      if (node.type === 'processor') p.name = n;
+      else node.ref = { ...(node.ref || {}), name: n };
     }
-    device.sources.push(src);
-    device.updatedAt = Date.now();
+    if (patch.muteOriginal !== undefined && node.kind === 'application') node.ref.muteOriginal = !!patch.muteOriginal;
+    if (patch.filterType !== undefined && node.kind === 'filter') {
+      if (!FILTER_TYPES.includes(patch.filterType)) throw new Error(`filterType must be one of ${FILTER_TYPES.join(', ')}`);
+      p.filterType = patch.filterType;
+    }
+    if (patch.freq !== undefined && node.kind === 'filter') {
+      p.freq = Math.min(20000, Math.max(20, Number(patch.freq) || 20));
+    }
+    if (patch.x !== undefined && node.type === 'processor') node.x = Math.round(Number(patch.x) || 0);
+    if (patch.y !== undefined && node.type === 'processor') node.y = Math.round(Number(patch.y) || 0);
+    if (patch.channels !== undefined) {
+      const ch = Math.round(Number(patch.channels));
+      if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('channels must be an integer between 1 and 64');
+      node.channels = ch;
+    }
+    if (patch.inChannels !== undefined && node.type === 'processor') {
+      const ch = Math.round(Number(patch.inChannels));
+      if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('inChannels must be an integer between 1 and 64');
+      node.inChannels = ch;
+    }
+    if (patch.channels !== undefined || patch.inChannels !== undefined) pruneEdges(profile);
+    profile.updatedAt = Date.now();
     this._changed();
-    return src;
+    return node;
   }
 
-  updateSource(deviceKey, sourceKey, patch = {}) {
-    const { device, source } = this._source(deviceKey, sourceKey);
-    const merged = validateSourcePatch(source, patch, device.channels);
-    Object.assign(source, merged);
-    if (patch.muteOriginal !== undefined && source.kind === 'application') source.ref.muteOriginal = !!patch.muteOriginal;
-    device.updatedAt = Date.now();
+  removeNode(profileKey, nodeKey) {
+    const { profile, node } = this._node(profileKey, nodeKey);
+    profile.nodes = profile.nodes.filter((n) => n.id !== node.id);
+    profile.edges = profile.edges.filter((e) => e.from.node !== node.id && e.to.node !== node.id);
+    delete (this.levels[profile.id]?.nodes || {})[node.id];
+    profile.updatedAt = Date.now();
     this._changed();
-    return source;
+    return { removed: node.id };
   }
 
-  removeSource(deviceKey, sourceKey) {
-    const { device, source } = this._source(deviceKey, sourceKey);
-    device.sources = device.sources.filter((s) => s.id !== source.id);
-    this.pending.delete(`${device.id}::${source.id}`);
-    delete (this.levels[device.id]?.sources || {})[source.id];
-    device.updatedAt = Date.now();
-    this._changed();
-    return { removed: source.id };
-  }
-
-  resolveSource(device, key) {
+  resolveNode(profile, key) {
     if (!key) return null;
-    const byId = device.sources.filter((s) => s.id.startsWith(key));
+    const byId = profile.nodes.filter((n) => n.id.startsWith(key));
     if (byId.length === 1) return byId[0];
     const idx = Number(key);
-    if (Number.isInteger(idx) && idx >= 1 && idx <= device.sources.length) {
-      return device.sources[idx - 1];
-    }
-    const byName = device.sources.filter((s) => s.ref.name.toLowerCase() === String(key).toLowerCase());
+    if (Number.isInteger(idx) && idx >= 1 && idx <= profile.nodes.length) return profile.nodes[idx - 1];
+    const byName = profile.nodes.filter((n) => {
+      const label = n.type === 'processor' ? n.params?.name : n.ref?.name;
+      return label && label.toLowerCase() === String(key).toLowerCase();
+    });
     if (byName.length === 1) return byName[0];
     return null;
   }
 
-  /* ---------------- outputs & monitor ---------------- */
-
-  addOutput(deviceKey, spec = {}) {
-    const device = this._device(deviceKey);
-    const out = createOutput(spec);
-    device.outputs.push(out);
-    device.updatedAt = Date.now();
-    this._changed();
-    return out;
-  }
-
-  updateOutput(deviceKey, outputKey, patch = {}) {
-    const { device, output } = this._output(deviceKey, outputKey);
-    if (patch.volume !== undefined) output.volume = Math.min(1, Math.max(0, Number(patch.volume) || 0));
-    if (patch.muted !== undefined) output.muted = !!patch.muted;
-    device.updatedAt = Date.now();
-    this._changed();
-    return output;
-  }
-
-  removeOutput(deviceKey, outputKey) {
-    const { device, output } = this._output(deviceKey, outputKey);
-    device.outputs = device.outputs.filter((o) => o.id !== output.id);
-    device.updatedAt = Date.now();
-    this._changed();
-    return { removed: output.id };
-  }
-
-  setMonitor(deviceKey, patch = {}) {
-    const device = this._device(deviceKey);
-    if (patch.deviceId !== undefined) device.monitor.deviceId = patch.deviceId || null;
-    if (patch.volume !== undefined) device.monitor.volume = Math.min(1, Math.max(0, Number(patch.volume) || 0));
-    if (patch.muted !== undefined) device.monitor.muted = !!patch.muted;
-    device.updatedAt = Date.now();
-    this._changed();
-    return device.monitor;
-  }
-
-  /* ---------------- audio path ---------------- */
-
-  /** Inject an interleaved buffer for one source (or every source of the device). */
-  inject(deviceKey, { sourceId, buffer }) {
-    const device = this._device(deviceKey);
-    let targets;
-    if (sourceId) {
-      const source = this.resolveSource(device, sourceId);
-      if (!source) throw new Error(`source not found: ${sourceId}`);
-      targets = [source];
-    } else {
-      if (device.sources.length === 0) throw new Error('device has no sources; add a source first');
-      targets = device.sources;
+  /** 全局查找节点（录音等跨 profile 操作用）。 */
+  findNode(nodeId) {
+    for (const profile of this.profiles.values()) {
+      const node = profile.nodes.find((n) => n.id === nodeId);
+      if (node) return { profile, node };
     }
-    const ts = nowMs();
-    for (const s of targets) this.pending.set(`${device.id}::${s.id}`, { buffer, ts });
-    this.tick(); // process immediately so taps/meters reflect the new audio
-    return { injected: targets.map((s) => s.id), frames: buffer.frames, channels: buffer.channels };
+    return null;
   }
 
-  /** Generate and inject a test tone. Returns tone metadata. */
-  tone(deviceKey, { sourceId, freq = 440, ms = 1000, amp = 0.9 } = {}) {
-    const device = this._device(deviceKey);
-    const channels = device.channels;
-    const buffer = makeTone({ freq, ms, channels, rate: this.blockRate, amp });
-    const res = this.inject(device.id, { sourceId, buffer });
-    return { ...res, freq, ms, amp };
-  }
+  /* ---------------- edges（声道级连线） ---------------- */
 
-  /**
-   * Run one mixing pass. Devices are processed in dependency order so a
-   * virtual device can be used as a source by another device.
-   */
-  tick() {
-    this._tickCounter = (this._tickCounter || 0) + 1;
-    const order = this._topoOrder();
-    for (const device of order) {
-      const activeInputs = [];
-      const now = nowMs();
-      // Real hardware (HardwareLoop) injects freshly captured PCM here.
-      if (typeof this.audioFeeder === 'function') {
-        try {
-          for (const inj of this.audioFeeder() || []) {
-            if (inj && inj.buffer && inj.buffer.frames > 0) {
-              this.pending.set(`${inj.deviceId}::${inj.sourceId}`, { buffer: inj.buffer, ts: now });
-            }
-          }
-        } catch (err) {
-          this.emit('error', err);
-        }
-      }
-      for (const source of device.sources) {
-        let entry = this.pending.get(`${device.id}::${source.id}`);
-        if (source.kind === 'virtual-device') {
-          // Only consume the upstream bus if it was mixed in this very tick,
-          // otherwise a silent upstream would keep replaying stale audio.
-          const upstream = this.taps.get(source.ref.id);
-          if (upstream && upstream.tickId === this._tickCounter && upstream.frames > 0) {
-            entry = { buffer: { channels: upstream.channels, frames: upstream.frames, data: upstream.deviceBus }, ts: now };
-          }
-        }
-        if (entry && now - entry.ts > HOLD_MS) {
-          this.pending.delete(`${device.id}::${source.id}`);
-          entry = null;
-        }
-        if (entry) activeInputs.push({ source, buffer: entry.buffer });
-      }
-      const frames = activeInputs.reduce((m, { buffer }) => Math.max(m, buffer.frames || 0), 0);
-      const D = device.channels;
-      const deviceBus = makeBus(D, frames);
-      const outputBus = makeBus(D, frames);
-      for (const { source, buffer } of activeInputs) {
-        mixSourceIntoBus(deviceBus, D, Math.min(frames, buffer.frames), source, buffer);
-        if (source.passThru) {
-          mixSourceIntoBus(outputBus, D, Math.min(frames, buffer.frames), source, buffer);
-        }
-      }
-      // Content serial: increments only when any input buffer object changed,
-      // so playback/recording can skip re-consuming identical mixes.
-      let changed = false;
-      if (!this._lastInput) this._lastInput = new Map();
-      if (!this._busSerial) this._busSerial = new Map();
-      for (const { source, buffer } of activeInputs) {
-        const key = `${device.id}::${source.id}`;
-        if (this._lastInput.get(key) !== buffer) {
-          this._lastInput.set(key, buffer);
-          changed = true;
-        }
-      }
-      const serial = (this._busSerial.get(device.id) || 0) + (changed ? 1 : 0);
-      this._busSerial.set(device.id, serial);
-
-      this.taps.set(device.id, { deviceBus, outputBus, ts: now, tickId: this._tickCounter, serial, frames, channels: D });
-      this._updateLevels(device, activeInputs, { deviceBus, outputBus, frames });
-
-      const rec = this.recorders?.get(device.id);
-      if (rec && frames > 0) {
-        // consume the device bus like a stream: record only unseen frames,
-        // tracking content serials so identical mixes are not re-recorded
-        if (rec.lastSerial !== serial) {
-          rec.lastSerial = serial;
-          rec.offset = 0;
-        }
-        if (rec.offset < frames) {
-          const start = rec.offset * D;
-          const end = frames * D;
-          rec.chunks.push(new Float32Array(deviceBus.subarray(start, end)));
-          rec.frames += frames - rec.offset;
-          rec.offset = frames;
-        }
-      }
+  addEdge(profileKey, spec = {}) {
+    const profile = this._profile(profileKey);
+    const edge = createEdge(spec);
+    const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+    const from = byId.get(edge.from.node);
+    const to = byId.get(edge.to.node);
+    if (!from) throw new Error(`node not found: ${edge.from.node}`);
+    if (!to) throw new Error(`node not found: ${edge.to.node}`);
+    if (outPortCount(from) === 0) throw new Error(`${from.kind} 节点没有输出端口`);
+    if (inPortCount(to) === 0) throw new Error(`${to.kind} 节点没有输入端口`);
+    if (edge.from.ch >= outPortCount(from)) throw new Error(`源端口越界: ${edge.from.ch}（共 ${outPortCount(from)} 个输出端口）`);
+    if (edge.to.ch >= inPortCount(to)) throw new Error(`目标端口越界: ${edge.to.ch}（共 ${inPortCount(to)} 个输入端口）`);
+    if (profile.edges.some((e) => edgeKey(e) === edgeKey(edge))) throw new Error('连线已存在');
+    if (this._reaches(profile, edge.to.node, edge.from.node)) {
+      throw new Error('adding this edge would create a feedback loop');
     }
-    this._lastTickTs = nowMs();
-    this.emit('afterTick');
-    this.emit('levels', this.levelsSnapshot());
-    return this.levelsSnapshot();
+    profile.edges.push(edge);
+    profile.updatedAt = Date.now();
+    this._changed();
+    return edge;
   }
 
-  processNow() {
-    return this.tick();
+  removeEdge(profileKey, edgeSpec) {
+    const profile = this._profile(profileKey);
+    let target = null;
+    if (typeof edgeSpec === 'string') {
+      target = profile.edges.find((e) => e.id === edgeSpec || e.id.startsWith(edgeSpec));
+    }
+    if (!target && edgeSpec && edgeSpec.from && edgeSpec.to) {
+      const key = edgeKey({ from: edgeSpec.from, to: edgeSpec.to });
+      target = profile.edges.find((e) => edgeKey(e) === key);
+    }
+    if (!target) throw new Error(`edge not found: ${JSON.stringify(edgeSpec)}`);
+    profile.edges = profile.edges.filter((e) => e.id !== target.id);
+    profile.updatedAt = Date.now();
+    this._changed();
+    return { removed: target.id };
   }
 
-  tap(deviceKey) {
-    const device = this._device(deviceKey);
-    const t = this.taps.get(device.id);
-    const toArr = (bus, D, frames) =>
-      t && frames > 0 ? Array.from(bus.slice(0, frames * D)) : [];
-    const frames = t ? t.frames : 0;
-    const D = device.channels;
-    const deviceAnalysis = t && frames > 0 ? analyze({ channels: D, frames, data: t.deviceBus }) : { rms: [], peak: [], overall: 0 };
-    const outputAnalysis = t && frames > 0 ? analyze({ channels: D, frames, data: t.outputBus }) : { rms: [], peak: [], overall: 0 };
-    return {
-      deviceId: device.id,
-      frames,
-      channels: D,
-      deviceBus: { rms: deviceAnalysis.rms, peak: deviceAnalysis.peak, overall: deviceAnalysis.overall, data: toArr(t?.deviceBus, D, frames) },
-      outputBus: { rms: outputAnalysis.rms, peak: outputAnalysis.peak, overall: outputAnalysis.overall, data: toArr(t?.outputBus, D, frames) },
-      outputs: device.outputs.map((o) => ({
-        id: o.id,
-        ref: o.ref,
-        muted: o.muted,
-        volume: o.volume,
-        rms: o.muted ? 0 : outputAnalysis.overall * o.volume,
-      })),
-      monitor: {
-        deviceId: device.monitor.deviceId,
-        muted: device.monitor.muted,
-        volume: device.monitor.volume,
-        rms: device.monitor.deviceId && !device.monitor.muted ? outputAnalysis.overall * device.monitor.volume : 0,
-      },
-    };
-  }
+  /* ---------------- levels（由 audio core 回填） ---------------- */
 
   levelsSnapshot() {
     return JSON.parse(JSON.stringify(this.levels));
   }
 
-  /* ---------------- recording to WAV ---------------- */
-
-  startRecording(deviceKey) {
-    const device = this._device(deviceKey);
-    if (!this.recorders) this.recorders = new Map();
-    if (this.recorders.has(device.id)) throw new Error('recording already in progress for this device');
-    const rec = { id: `rec_${Date.now().toString(36)}`, channels: device.channels, chunks: [], frames: 0, startedAt: Date.now() };
-    this.recorders.set(device.id, rec);
-    return { id: rec.id, deviceId: device.id, channels: rec.channels };
-  }
-
-  stopRecording(deviceKey) {
-    const device = this._device(deviceKey);
-    const rec = this.recorders?.get(device.id);
-    if (!rec) throw new Error('no recording in progress for this device');
-    this.recorders.delete(device.id);
-    const total = rec.chunks.reduce((n, c) => n + c.length, 0);
-    const data = new Float32Array(total);
-    let off = 0;
-    for (const c of rec.chunks) {
-      data.set(c, off);
-      off += c.length;
+  /** 供 GUI/调试：从 levels 派生每个节点的 in/out RMS。 */
+  tap(profileKey) {
+    const profile = this._profile(profileKey);
+    const lv = this.levels[profile.id]?.nodes || {};
+    const nodes = {};
+    for (const node of profile.nodes) {
+      const e = lv[node.id] || { in: 0, out: 0 };
+      nodes[node.id] = { id: node.id, kind: node.kind, in: e.in || 0, out: e.out || 0 };
     }
-    return { id: rec.id, deviceId: device.id, channels: rec.channels, frames: rec.frames, data, ms: Date.now() - rec.startedAt };
-  }
-
-  recordingStatus() {
-    const out = [];
-    for (const [deviceId, rec] of this.recorders || []) {
-      out.push({ id: rec.id, deviceId, channels: rec.channels, frames: rec.frames, ms: Date.now() - rec.startedAt });
-    }
-    return out;
+    return { profileId: profile.id, nodes };
   }
 
   snapshot() {
-    return { devices: JSON.parse(JSON.stringify([...this.devices.values()])), meta: JSON.parse(JSON.stringify(this.meta || {})) };
+    return { version: CONFIG_VERSION, profiles: JSON.parse(JSON.stringify([...this.profiles.values()])), meta: JSON.parse(JSON.stringify(this.meta || {})) };
   }
 
   /* ---------------- internals ---------------- */
 
-  _updateLevels(device, activeInputs, buses) {
-    const prev = this.levels[device.id] || { sources: {} };
-    const sources = {};
-    const activeIds = new Set(activeInputs.map((a) => a.source.id));
-    for (const source of device.sources) {
-      const prevRms = prev.sources?.[source.id] ?? 0;
-      let rms = prevRms * 0.55;
-      const hit = activeInputs.find((a) => a.source.id === source.id);
-      if (hit) {
-        const gain = source.muted ? 0 : source.volume;
-        const a = analyze(hit.buffer);
-        rms = a.overall * gain;
-      }
-      sources[source.id] = Number(rms.toFixed(5));
+  /** True if `from` 经由现有连线可达 `to`（用于加边防环）。 */
+  _reaches(profile, fromId, toId) {
+    const adj = new Map();
+    for (const e of profile.edges) {
+      if (!adj.has(e.from.node)) adj.set(e.from.node, []);
+      adj.get(e.from.node).push(e.to.node);
     }
-    for (const id of Object.keys(prev.sources || {})) {
-      if (!activeIds.has(id) && !sources[id]) sources[id] = 0;
-    }
-    const busA = buses.frames > 0 ? analyze({ channels: device.channels, frames: buses.frames, data: buses.deviceBus }) : { overall: 0, rms: [] };
-    const outA = buses.frames > 0 ? analyze({ channels: device.channels, frames: buses.frames, data: buses.outputBus }) : { overall: 0, rms: [] };
-    this.levels[device.id] = {
-      sources,
-      device: Number((prev.device ? Math.max(busA.overall, prev.device * 0.55) : busA.overall).toFixed(5)),
-      output: Number((prev.output ? Math.max(outA.overall, prev.output * 0.55) : outA.overall).toFixed(5)),
-      // per-channel rms (capped) for L/R meters in the GUI
-      channels: (busA.rms || []).slice(0, 8).map((v) => Number(v.toFixed(4))),
-      outChannels: (outA.rms || []).slice(0, 8).map((v) => Number(v.toFixed(4))),
-      ts: nowMs(),
-    };
-  }
-
-  /** True if `from` device graph reaches `to` via virtual-device sources. */
-  _reaches(fromId, toId) {
     const seen = new Set();
     const stack = [fromId];
     while (stack.length) {
@@ -429,55 +258,26 @@ export class RoutingEngine extends EventEmitter {
       if (cur === toId) return true;
       if (seen.has(cur)) continue;
       seen.add(cur);
-      const dev = this.devices.get(cur);
-      if (!dev) continue;
-      for (const s of dev.sources) if (s.kind === 'virtual-device') stack.push(s.ref.id);
+      for (const next of adj.get(cur) || []) stack.push(next);
     }
     return false;
   }
 
-  _topoOrder() {
-    const order = [];
-    const state = new Map(); // id -> 'visiting' | 'done'
-    const visit = (device) => {
-      if (!device || state.get(device.id) === 'done') return;
-      if (state.get(device.id) === 'visiting') return; // cycle guard (prevented at add time)
-      state.set(device.id, 'visiting');
-      for (const s of device.sources) {
-        if (s.kind === 'virtual-device') visit(this.devices.get(s.ref.id));
-      }
-      state.set(device.id, 'done');
-      order.push(device);
-    };
-    for (const d of this.devices.values()) visit(d);
-    return order;
+  _profile(key) {
+    const profile = this.resolveProfile(key);
+    if (!profile) throw new Error(`profile not found: ${key}`);
+    return profile;
   }
 
-  _device(key) {
-    const device = this.resolveDevice(key);
-    if (!device) throw new Error(`device not found: ${key}`);
-    return device;
-  }
-
-  _source(deviceKey, sourceKey) {
-    const device = this._device(deviceKey);
-    const source = this.resolveSource(device, sourceKey);
-    if (!source) throw new Error(`source not found: ${sourceKey}`);
-    return { device, source };
-  }
-
-  _output(deviceKey, outputKey) {
-    const device = this._device(deviceKey);
-    const byId = device.outputs.filter((o) => o.id.startsWith(outputKey));
-    const idx = Number(outputKey);
-    const byIndex = Number.isInteger(idx) && idx >= 1 && idx <= device.outputs.length ? [device.outputs[idx - 1]] : [];
-    const output = byId.length === 1 ? byId[0] : byIndex[0];
-    if (!output) throw new Error(`output not found: ${outputKey}`);
-    return { device, output };
+  _node(profileKey, nodeKey) {
+    const profile = this._profile(profileKey);
+    const node = this.resolveNode(profile, nodeKey);
+    if (!node) throw new Error(`node not found: ${nodeKey}`);
+    return { profile, node };
   }
 
   _changed() {
-    this.emit('devices', this.snapshot());
+    this.emit('profiles', this.snapshot());
     this._scheduleSave();
   }
 
@@ -501,7 +301,6 @@ export class RoutingEngine extends EventEmitter {
   }
 
   stop() {
-    if (this._timer) clearInterval(this._timer);
     this.flushSync();
   }
 }

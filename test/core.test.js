@@ -1,244 +1,238 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RoutingEngine } from '../src/core/engine.js';
-import { tone, analyze } from '../src/core/util.js';
-import { mixSourceIntoBus, makeBus } from '../src/core/mixer.js';
-import { effectiveMap } from '../src/core/model.js';
-
-function buf(channels, frames, fill) {
-  const data = new Float32Array(frames * channels);
-  if (typeof fill === 'function') {
-    for (let f = 0; f < frames; f++) for (let c = 0; c < channels; c++) data[f * channels + c] = fill(f, c);
-  } else if (typeof fill === 'number') data.fill(fill);
-  return { channels, frames, data };
-}
+import {
+  createNode,
+  createProfile,
+  inPortCount,
+  outPortCount,
+  migrateDevice,
+  edgeKey,
+} from '../src/core/model.js';
 
 function tempHome() {
   return mkdtempSync(join(tmpdir(), 'wavway-test-'));
 }
 
-/* ---------------- mixer math ---------------- */
+/* ---------------- 模型：节点与端口 ---------------- */
 
-test('mixer: identity stereo pass-through', () => {
-  const D = 2, frames = 4;
-  const src = { channels: 2, volume: 1, muted: false, mono: false, channelMap: null };
-  const input = buf(2, frames, (f, c) => (c === 0 ? 0.5 : -0.25));
-  const bus = makeBus(D, frames);
-  mixSourceIntoBus(bus, D, frames, src, input);
-  assert.deepEqual(Array.from(bus), [0.5, -0.25, 0.5, -0.25, 0.5, -0.25, 0.5, -0.25]);
+test('model: 端口数量 = 声道数（源只有出，输出只有入，处理有入有出）', () => {
+  const src = createNode({ kind: 'input', device: { id: 'hw_mic', name: 'Mic' }, channels: 4 });
+  assert.equal(outPortCount(src), 4);
+  assert.equal(inPortCount(src), 0);
+
+  const out = createNode({ kind: 'device', device: { id: 'hw_spk', name: 'Spk' }, channels: 6 });
+  assert.equal(inPortCount(out), 6);
+  assert.equal(outPortCount(out), 0);
+
+  const mixer = createNode({ kind: 'mixer', channels: 2, inChannels: 4 });
+  assert.equal(outPortCount(mixer), 2);
+  assert.equal(inPortCount(mixer), 4);
+
+  const rec = createNode({ kind: 'recorder', inChannels: 2 });
+  assert.equal(outPortCount(rec), 0, '录音机是终端节点');
+  assert.equal(inPortCount(rec), 2);
+
+  const filter = createNode({ kind: 'filter', channels: 2, inChannels: 8 });
+  assert.equal(filter.inChannels, 2, '滤波器输入声道数固定等于输出声道数');
 });
 
-test('mixer: volume scales signal, mute kills it', () => {
-  const D = 1, frames = 3;
-  const bus = makeBus(D, frames);
-  mixSourceIntoBus(bus, D, frames, { channels: 1, volume: 0.5, muted: false, mono: false, channelMap: null }, buf(1, frames, 0.8));
-  assert.ok(Math.abs(bus[0] - 0.4) < 1e-6);
-  const bus2 = makeBus(D, frames);
-  mixSourceIntoBus(bus2, D, frames, { channels: 1, volume: 1, muted: true, mono: false, channelMap: null }, buf(1, frames, 0.8));
-  assert.deepEqual(Array.from(bus2), [0, 0, 0]);
+test('model: node 校验（kind/channels/ref）', () => {
+  assert.throws(() => createNode({ kind: 'bogus' }), /kind/);
+  assert.throws(() => createNode({ kind: 'mixer', channels: 99 }), /channels/);
+  assert.throws(() => createNode({ kind: 'input' }), /device/);
+  assert.throws(() => createNode({ kind: 'application' }), /app/);
+  const app = createNode({ kind: 'application', app: 'QQMusic' });
+  assert.equal(app.ref.id, 'app:QQMusic');
+  assert.equal(app.ref.muteOriginal, undefined, '默认不改变原应用播放');
+  assert.equal(app.type, 'source');
 });
 
-test('mixer: channel map routes source ch0 -> device ch1 and drops ch1', () => {
-  const D = 2, frames = 2;
-  const bus = makeBus(D, frames);
-  mixSourceIntoBus(bus, D, frames,
-    { channels: 2, volume: 1, muted: false, mono: false, channelMap: [1, -1] },
-    buf(2, frames, (f, c) => (c === 0 ? 0.3 : 0.9)));
-  // device ch0 silent, device ch1 carries source ch0
-  const got = Array.from(bus);
-  assert.ok(Math.abs(got[1] - 0.3) < 1e-6 && Math.abs(got[3] - 0.3) < 1e-6);
-  assert.equal(got[0], 0);
-  assert.equal(got[2], 0);
-});
+/* ---------------- 引擎：profile / node / edge CRUD ---------------- */
 
-test('mixer: mono averages channels and duplicates to mapped device channels', () => {
-  const D = 2, frames = 1;
-  const bus = makeBus(D, frames);
-  mixSourceIntoBus(bus, D, frames,
-    { channels: 2, volume: 1, muted: false, mono: true, channelMap: null },
-    buf(2, frames, (f, c) => (c === 0 ? 1 : 0.5)));
-  assert.deepEqual(Array.from(bus), [0.75, 0.75]);
-});
-
-test('mixer: multiple sources sum (mixing board behaviour)', () => {
-  const D = 1, frames = 1;
-  const bus = makeBus(D, frames);
-  mixSourceIntoBus(bus, D, frames, { channels: 1, volume: 1, muted: false, mono: false, channelMap: null }, buf(1, 1, 0.25));
-  mixSourceIntoBus(bus, D, frames, { channels: 1, volume: 0.5, muted: false, mono: false, channelMap: null }, buf(1, 1, 0.5));
-  assert.ok(Math.abs(bus[0] - 0.5) < 1e-6);
-});
-
-test('mixer: channels beyond device channels are dropped via identity map', () => {
-  const map = effectiveMap({ channels: 6, mono: false, channelMap: null }, 2);
-  assert.deepEqual(map, [0, 1, -1, -1, -1, -1]);
-});
-
-/* ---------------- engine: device + source CRUD ---------------- */
-
-test('engine: device CRUD, resolve by prefix and name', () => {
+test('engine: profile CRUD 与解析', () => {
   const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'Podcast Mix', channels: 4 });
-  assert.equal(d.channels, 4);
-  assert.equal(e.resolveDevice('Podcast mix').id, d.id);
-  assert.equal(e.resolveDevice(d.id.slice(0, 8)).id, d.id);
-  e.updateDevice(d.id, { name: 'Show Mix', channels: 8, enabled: false });
-  assert.equal(e.getDevice(d.id).name, 'Show Mix');
-  assert.equal(e.getDevice(d.id).channels, 8);
-  assert.equal(e.getDevice(d.id).enabled, false);
-  e.removeDevice(d.id);
-  assert.equal(e.getDevice(d.id), null);
-  assert.throws(() => e.addDevice({ name: '' }), /name/);
-  assert.throws(() => e.addDevice({ name: 'x', channels: 100 }), /channels/);
+  const p = e.addProfile({ name: 'Podcast' });
+  assert.equal(e.resolveProfile('podcast').id, p.id);
+  assert.equal(e.resolveProfile(p.id.slice(0, 8)).id, p.id);
+  e.updateProfile(p.id, { name: 'Show', enabled: false });
+  assert.equal(e.getProfile(p.id).name, 'Show');
+  assert.equal(e.getProfile(p.id).enabled, false);
+  e.removeProfile(p.id);
+  assert.equal(e.getProfile(p.id), null);
+  assert.throws(() => e.addProfile({ name: '' }), /name/);
 });
 
-test('engine: source CRUD with volume/mute/mono/map/passthru patches', () => {
+test('engine: node CRUD + patch（音量/滤波/位置/声道裁剪连线）', () => {
   const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'D' });
-  const s = e.addSource(d.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' }, channels: 2 });
-  e.updateSource(d.id, s.id, { volume: 0.3, mono: true, passThru: false, channelMap: [0, 1] });
-  const got = e.getDevice(d.id).sources[0];
-  assert.equal(got.volume, 0.3);
-  assert.equal(got.mono, true);
-  assert.equal(got.passThru, false);
-  e.updateSource(d.id, s.id, { channelMap: [1, -1] });
-  assert.deepEqual(e.getDevice(d.id).sources[0].channelMap, [1, -1]);
-  e.removeSource(d.id, s.id);
-  assert.equal(e.getDevice(d.id).sources.length, 0);
-  assert.throws(() => e.addSource(d.id, { kind: 'bogus' }), /kind/);
+  const p = e.addProfile({ name: 'P' });
+  const src = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
+  const mix = e.addNode(p.id, { kind: 'mixer', channels: 2 });
+  const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_spk', name: 'Spk' } });
+  e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  e.addEdge(p.id, { from: { node: mix.id, ch: 1 }, to: { node: out.id, ch: 1 } });
+
+  e.updateNode(p.id, mix.id, { volume: 0.3, muted: true, x: 120, y: 40, name: '主混音' });
+  const m = e.getProfile(p.id).nodes.find((n) => n.id === mix.id);
+  assert.equal(m.params.volume, 0.3);
+  assert.equal(m.params.muted, true);
+  assert.equal(m.x, 120);
+  assert.equal(m.params.name, '主混音');
+
+  // 声道数收缩 → 越界连线被裁剪
+  e.updateNode(p.id, mix.id, { channels: 1, inChannels: 1 });
+  const edges = e.getProfile(p.id).edges;
+  assert.equal(edges.length, 1, '越界连线已裁剪');
+  assert.equal(edges[0].to.ch, 0);
+
+  e.removeNode(p.id, mix.id);
+  assert.equal(e.getProfile(p.id).edges.length, 0, '删除节点连带删除连线');
+  assert.throws(() => e.addNode(p.id, { kind: 'nope' }), /kind/);
 });
 
-test('engine: outputs and monitor', () => {
+test('engine: 连线语义 — 重复/越界/自连/成环均拒绝', () => {
   const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'D' });
-  const o = e.addOutput(d.id, { device: { id: 'hw_out', name: 'Speakers' }, volume: 0.8 });
-  e.updateOutput(d.id, o.id, { volume: 0.1, muted: true });
-  assert.equal(e.getDevice(d.id).outputs[0].muted, true);
-  e.removeOutput(d.id, o.id);
-  assert.equal(e.getDevice(d.id).outputs.length, 0);
-  const m = e.setMonitor(d.id, { deviceId: 'hw_out', volume: 0.5, muted: true });
-  assert.deepEqual(m, { deviceId: 'hw_out', volume: 0.5, muted: true });
-  e.setMonitor(d.id, { deviceId: null });
-  assert.equal(e.getDevice(d.id).monitor.deviceId, null);
+  const p = e.addProfile({ name: 'P' });
+  const a = e.addNode(p.id, { kind: 'input', device: { id: 'hw_a', name: 'A' } });
+  const m1 = e.addNode(p.id, { kind: 'mixer', channels: 2 });
+  const m2 = e.addNode(p.id, { kind: 'filter', channels: 2 });
+  const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_o', name: 'O' } });
+
+  const edge = e.addEdge(p.id, { from: { node: a.id, ch: 0 }, to: { node: m1.id, ch: 0 } });
+  assert.throws(() => e.addEdge(p.id, { from: { node: a.id, ch: 0 }, to: { node: m1.id, ch: 0 } }), /已存在/);
+  assert.throws(() => e.addEdge(p.id, { from: { node: a.id, ch: 5 }, to: { node: m1.id, ch: 0 } }), /端口越界/);
+  assert.throws(() => e.addEdge(p.id, { from: { node: a.id, ch: 0 }, to: { node: a.id, ch: 0 } }), /itself/);
+  assert.throws(() => e.addEdge(p.id, { from: { node: out.id, ch: 0 }, to: { node: m1.id, ch: 0 } }), /没有输出端口/);
+
+  e.addEdge(p.id, { from: { node: m1.id, ch: 0 }, to: { node: m2.id, ch: 0 } });
+  e.addEdge(p.id, { from: { node: m2.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+  // a → m1 → m2 → out 已成链，反向连线成环
+  assert.throws(() => e.addEdge(p.id, { from: { node: m2.id, ch: 1 }, to: { node: m1.id, ch: 1 } }), /feedback loop/);
+  assert.throws(() => e.addEdge(p.id, { from: { node: out.id, ch: 0 }, to: { node: m1.id, ch: 0 } }), /没有输出端口|没有输入端口|self/);
+
+  // 断开
+  e.removeEdge(p.id, edge.id);
+  assert.equal(e.getProfile(p.id).edges.length, 2);
+  assert.throws(() => e.removeEdge(p.id, 'ed_nope'), /edge not found/);
 });
 
-/* ---------------- engine: audio path ---------------- */
-
-test('engine: tone injection flows to device bus, output bus and monitor', () => {
+test('engine: 同一输入端口可接收多条连线（这就是混音）', () => {
   const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'Live', channels: 2 });
-  e.addSource(d.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
-  e.addOutput(d.id, { device: { id: 'hw_spk', name: 'Speakers' }, volume: 1 });
-  e.setMonitor(d.id, { deviceId: 'hw_spk', volume: 1 });
-  e.tone(d.id, { freq: 1000, ms: 200, amp: 0.8 });
-  e.processNow();
-  const tap = e.tap(d.id);
-  assert.ok(tap.frames > 0);
-  const expectedRms = analyze(tone({ freq: 1000, ms: 200, channels: 2, amp: 0.8 })).overall;
-  assert.ok(Math.abs(tap.deviceBus.overall - expectedRms) < 1e-4, `device bus rms ${tap.deviceBus.overall} ~= ${expectedRms}`);
-  assert.ok(Math.abs(tap.outputBus.overall - expectedRms) < 1e-4);
-  assert.ok(tap.outputs[0].rms > 0.1);
-  assert.ok(tap.monitor.rms > 0.1);
-  const levels = e.levelsSnapshot();
-  assert.ok(levels[d.id].device > 0.1);
-  assert.ok(levels[d.id].sources[Object.keys(levels[d.id].sources)[0]] > 0.1);
+  const p = e.addProfile({ name: 'P' });
+  const a = e.addNode(p.id, { kind: 'input', device: { id: 'hw_a', name: 'A' } });
+  const b = e.addNode(p.id, { kind: 'input', device: { id: 'hw_b', name: 'B' } });
+  const mix = e.addNode(p.id, { kind: 'mixer', channels: 2 });
+  const e1 = e.addEdge(p.id, { from: { node: a.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  const e2 = e.addEdge(p.id, { from: { node: b.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  assert.equal(edgeKey(e1) !== edgeKey(e2), true);
+  assert.equal(e.getProfile(p.id).edges.length, 2);
 });
 
-test('engine: passThru=false keeps device bus hot but output bus silent', () => {
+test('engine: 变更事件与快照', () => {
   const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'Rec Only' });
-  const s = e.addSource(d.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' }, passThru: false });
-  e.tone(d.id, { sourceId: s.id, ms: 100 });
-  e.processNow();
-  const tap = e.tap(d.id);
-  assert.ok(tap.deviceBus.overall > 0.1);
-  assert.equal(tap.outputBus.overall, 0);
-  assert.equal(tap.monitor.rms, 0); // no monitor device set anyway
+  let events = 0;
+  e.on('profiles', (snap) => {
+    events++;
+    assert.ok(Array.isArray(snap.profiles));
+  });
+  e.addProfile({ name: 'E' });
+  assert.ok(events >= 1);
 });
 
-test('engine: per-output volume scales the output level', () => {
-  const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'Vol' });
-  e.addSource(d.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
-  e.addOutput(d.id, { device: { id: 'hw_a', name: 'A' }, volume: 1 });
-  e.addOutput(d.id, { device: { id: 'hw_b', name: 'B' }, volume: 0.25 });
-  e.tone(d.id, { ms: 100 });
-  e.processNow();
-  const tap = e.tap(d.id);
-  const [a, b] = tap.outputs;
-  assert.ok(Math.abs(a.rms * 0.25 - b.rms) < 1e-4);
-  e.updateOutput(d.id, '2', { muted: true });
-  e.processNow();
-  assert.equal(e.tap(d.id).outputs[1].rms, 0);
+/* ---------------- v1 迁移 ---------------- */
+
+test('migration: v1 device（channelMap/monitor）→ v2 profile 图', () => {
+  const legacy = {
+    id: 'vd_legacy',
+    name: 'Legacy Mix',
+    channels: 2,
+    enabled: true,
+    sources: [
+      { id: 'src_mic', kind: 'input', ref: { id: 'hw_mic', name: 'Mic' }, channels: 2, volume: 0.5, muted: false, mono: false, passThru: true, channelMap: [1, -1] },
+      { id: 'src_app', kind: 'application', ref: { id: 'app:Music', name: 'Music', muteOriginal: true }, channels: 2, volume: 1, muted: false, mono: false, passThru: true },
+      { id: 'src_vd', kind: 'virtual-device', ref: { id: 'vd_x', name: 'Other' }, channels: 2, volume: 1, muted: false, mono: false, passThru: true },
+    ],
+    outputs: [{ id: 'out_1', ref: { id: 'hw_spk', name: 'Speakers' }, volume: 0.8, muted: false }],
+    monitor: { deviceId: 'hw_hp', volume: 0.6, muted: false },
+  };
+  const p = migrateDevice(legacy);
+  assert.equal(p.id, 'vd_legacy', 'profile id 保持稳定');
+  const mixers = p.nodes.filter((n) => n.kind === 'mixer');
+  assert.equal(mixers.length, 1);
+  const inputs = p.nodes.filter((n) => n.kind === 'input');
+  const apps = p.nodes.filter((n) => n.kind === 'application');
+  const devices = p.nodes.filter((n) => n.kind === 'device');
+  assert.equal(inputs.length, 1);
+  assert.equal(apps.length, 1);
+  assert.equal(apps[0].ref.muteOriginal, true);
+  assert.equal(devices.length, 2, '输出 + 监听各一个输出节点');
+  assert.equal(p.nodes.filter((n) => n.kind === 'virtual-device').length, 0, '旧 virtual-device 源被丢弃');
+
+  // channelMap [1,-1]: src ch0 → mixer in1，src ch1 断开
+  const micEdges = p.edges.filter((e2) => e2.from.node === inputs[0].id);
+  assert.equal(micEdges.length, 1);
+  assert.equal(micEdges[0].to.node, mixers[0].id);
+  assert.equal(micEdges[0].to.ch, 1);
+  // mixer → 两个输出节点按声道直连
+  assert.equal(p.edges.filter((e2) => e2.from.node === mixers[0].id).length, 4);
 });
 
-test('engine: nested virtual devices mix downstream; cycles rejected', () => {
-  const e = new RoutingEngine({});
-  const upstream = e.addDevice({ name: 'Up', channels: 2 });
-  e.addSource(upstream.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
-  const downstream = e.addDevice({ name: 'Down', channels: 2 });
-  e.addSource(downstream.id, { kind: 'virtual-device', virtualDevice: upstream.id });
-  e.tone(upstream.id, { ms: 100, amp: 0.5 });
-  e.processNow();
-  const tap = e.tap(downstream.id);
-  assert.ok(tap.frames > 0, 'downstream sees frames from upstream device bus');
-  assert.ok(tap.deviceBus.overall > 0.1);
-
-  // A -> B, then B -> A must fail
-  assert.throws(() => e.addSource(upstream.id, { kind: 'virtual-device', virtualDevice: downstream.id }), /feedback loop/);
-  // self source rejected
-  assert.throws(() => e.addSource(downstream.id, { kind: 'virtual-device', virtualDevice: downstream.id }), /itself/);
-  // deleting upstream removes the dangling source
-  e.removeDevice(upstream.id);
-  assert.equal(e.getDevice(downstream.id).sources.length, 0);
+test('engine: v1 config.json 加载时自动迁移并持久化为 v2', () => {
+  const home = tempHome();
+  writeFileSync(
+    join(home, 'config.json'),
+    JSON.stringify({
+      version: 1,
+      devices: [{ id: 'vd_old', name: 'Old', channels: 2, sources: [], outputs: [], monitor: { deviceId: null } }],
+      meta: { systemAudioActive: false },
+    })
+  );
+  const e = new RoutingEngine({ home });
+  assert.ok(e.resolveProfile('Old'), 'v1 设备迁移为 profile');
+  assert.equal(e.snapshot().version, 2);
+  e.flushSync();
+  const saved = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+  assert.equal(saved.version, 2);
+  assert.ok(Array.isArray(saved.profiles));
+  rmSync(home, { recursive: true, force: true });
 });
 
-test('engine: deleting a device cleans up state', () => {
-  const e = new RoutingEngine({});
-  const d = e.addDevice({ name: 'X' });
-  const s = e.addSource(d.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
-  e.tone(d.id, { sourceId: s.id, ms: 50 });
-  e.processNow();
-  e.removeDevice(d.id);
-  assert.equal(e.taps.size, 0);
-  assert.equal(e.levelsSnapshot()[d.id], undefined);
-  assert.equal(e.pending.size, 0);
-});
+/* ---------------- 持久化（v2 原生） ---------------- */
 
-/* ---------------- persistence ---------------- */
-
-test('engine: devices persist across restart', async () => {
+test('engine: profile 图持久化并在重启后恢复', async () => {
   const home = tempHome();
   {
     const e = new RoutingEngine({ home });
-    const d = e.addDevice({ name: 'Persistent', channels: 6 });
-    e.addSource(d.id, { kind: 'application', app: 'Music', volume: 0.4 });
-    e.addOutput(d.id, { device: { id: 'hw_out', name: 'Speakers' } });
-    e.setMonitor(d.id, { deviceId: 'hw_out' });
-    e.updateDevice(d.id, { enabled: false });
+    const p = e.addProfile({ name: 'Persistent' });
+    const src = e.addNode(p.id, { kind: 'application', app: 'Music', volume: 0.4 });
+    const mix = e.addNode(p.id, { kind: 'mixer', channels: 4, name: 'Bus', x: 10, y: 20 });
+    const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_out', name: 'Speakers' } });
+    e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+    e.addEdge(p.id, { from: { node: mix.id, ch: 1 }, to: { node: out.id, ch: 1 } });
+    e.updateProfile(p.id, { enabled: false });
     e.flushSync();
     e.stop();
   }
   {
     const e = new RoutingEngine({ home });
-    const d = e.resolveDevice('Persistent');
-    assert.ok(d, 'device survived restart');
-    assert.equal(d.channels, 6);
-    assert.equal(d.enabled, false);
-    assert.equal(d.sources[0].ref.name, 'Music');
-    assert.equal(d.sources[0].volume, 0.4);
-    assert.equal(d.outputs[0].ref.id, 'hw_out');
-    assert.equal(d.monitor.deviceId, 'hw_out');
+    const p = e.resolveProfile('Persistent');
+    assert.ok(p);
+    assert.equal(p.enabled, false);
+    assert.equal(p.nodes.length, 3);
+    assert.equal(p.edges.length, 2);
+    const mix = p.nodes.find((n) => n.kind === 'mixer');
+    assert.deepEqual([mix.x, mix.y], [10, 20]);
+    assert.equal(mix.params.name, 'Bus');
   }
   rmSync(home, { recursive: true, force: true });
 });
 
-test('engine: mutation events emitted', () => {
+test('engine: 纯控制面 — 无音频方法（DSP 全在 Swift 核）', () => {
   const e = new RoutingEngine({});
-  let events = 0;
-  e.on('devices', () => events++);
-  e.addDevice({ name: 'E' });
-  assert.ok(events >= 1);
+  assert.equal(typeof e.tick, 'undefined');
+  assert.equal(typeof e.inject, 'undefined');
+  assert.deepEqual(e.levelsSnapshot(), {});
 });

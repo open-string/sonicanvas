@@ -2,14 +2,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/api/server.js';
 
 const exec = promisify(execFile);
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'wavway.js');
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BIN = join(HERE, '..', 'bin', 'wavway.js');
+const HELPER = [process.execPath, join(HERE, 'fixtures', 'fake-audio-helper.mjs')];
 
 let server;
 let home;
@@ -18,18 +20,22 @@ let base;
 
 before(async () => {
   home = mkdtempSync(join(tmpdir(), 'wavway-cli-'));
-  ({ server, url: base } = await startServer({ port: 0, home, webRoot: join(home, 'noweb'), useHardware: false }));
+  const wrapper = join(home, 'fake-helper.sh');
+  writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
+  process.env.WAVWAY_AUDIO_HELPER = wrapper;
+  ({ server, url: base } = await startServer({ port: 0, home, webRoot: join(home, 'noweb'), helperCmd: HELPER }));
   env = { ...process.env, WAVWAY_URL: base, NO_COLOR: '1' };
 });
 
 after(async () => {
+  server.closeAllConnections?.();
   await server.shutdown();
   rmSync(home, { recursive: true, force: true });
 });
 
 async function cli(args, { expectOk = true } = {}) {
   const { stdout, stderr } = await exec('node', [BIN, ...args], { env });
-  if (expectOk && stderr.trim()) throw new Error(`unexpected stderr: ${stderr}`);
+  if (expectOk && stderr.trim()) throw new Error(`unexpected stderr: ${stderr}\nstdout: ${stdout}`);
   return { stdout, stderr };
 }
 
@@ -41,124 +47,114 @@ async function cliFails(args) {
 
 test('help lists all command groups', async () => {
   const { stdout } = await cli(['help']);
-  for (const kw of ['serve', 'status', 'device', 'source', 'output', 'monitor', 'physical', 'tone', 'tap', 'doctor']) {
+  for (const kw of ['serve', 'status', 'profile', 'node', 'connect', 'disconnect', 'physical', 'tone', 'tap', 'doctor', 'dsp-test']) {
     assert.ok(stdout.includes(kw), `help mentions ${kw}`);
   }
-  assert.equal((await cli([])).stdout, stdout); // no args = help
+  assert.equal((await cli([])).stdout, stdout);
 });
 
-test('status reports daemon + devices', async () => {
+test('status reports daemon + profiles', async () => {
   const { stdout } = await cli(['status']);
   assert.match(stdout, /daemon: .*ok/);
-  assert.match(stdout, /devices: \d+/);
+  assert.match(stdout, /profiles: \d+/);
   const json = JSON.parse((await cli(['status', '--json'])).stdout);
   assert.equal(json.ok, true);
-  assert.ok(Array.isArray(json.devices));
+  assert.ok(Array.isArray(json.profiles));
 });
 
-test('device lifecycle: create -> list -> info -> rename -> on/off -> rm', async () => {
-  const created = await cli(['device', 'create', 'CLI Mix', '--channels', '4']);
-  assert.match(created.stdout, /created CLI Mix \(4ch\)/);
+test('profile lifecycle: create -> list -> info -> rename -> on/off -> rm', async () => {
+  const created = await cli(['profile', 'create', 'CLI Mix']);
+  assert.match(created.stdout, /created CLI Mix/);
 
-  const listed = await cli(['device', 'list']);
+  const listed = await cli(['profile', 'list']);
   assert.match(listed.stdout, /CLI Mix/);
-  assert.match(listed.stdout, new RegExp('4'));
 
-  const info = await cli(['device', 'info', 'CLI Mix']);
+  const info = await cli(['profile', 'info', 'CLI Mix']);
   assert.match(info.stdout, /CLI Mix/);
   assert.match(info.stdout, /\[on\]/);
+  assert.match(info.stdout, /no nodes/);
 
-  const jsonInfo = JSON.parse((await cli(['device', 'info', 'CLI Mix', '--json'])).stdout);
-  assert.equal(jsonInfo.channels, 4);
+  await cli(['profile', 'rename', 'CLI Mix', 'Studio Mix']);
+  assert.match((await cli(['profile', 'info', 'Studio Mix'])).stdout, /Studio Mix/);
 
-  await cli(['device', 'rename', 'CLI Mix', 'Studio Mix']);
-  assert.match((await cli(['device', 'info', 'Studio Mix'])).stdout, /Studio Mix/);
+  await cli(['profile', 'off', 'Studio Mix']);
+  assert.match((await cli(['profile', 'info', 'Studio Mix'])).stdout, /\[off\]/);
+  await cli(['profile', 'on', 'Studio Mix']);
+  assert.match((await cli(['profile', 'info', 'Studio Mix'])).stdout, /\[on\]/);
 
-  await cli(['device', 'off', 'Studio Mix']);
-  assert.match((await cli(['device', 'info', 'Studio Mix'])).stdout, /\[off\]/);
-  await cli(['device', 'on', 'Studio Mix']);
-  assert.match((await cli(['device', 'info', 'Studio Mix'])).stdout, /\[on\]/);
-
-  const dry = await cli(['device', 'rm', 'Studio Mix']);
+  const dry = await cli(['profile', 'rm', 'Studio Mix']);
   assert.match(dry.stdout, /pass -y to confirm/);
-  await cli(['device', 'rm', 'Studio Mix', '-y']);
-  const after = JSON.parse((await cli(['device', 'list', '--json'])).stdout);
-  assert.ok(!after.some((d) => d.name === 'Studio Mix'));
+  await cli(['profile', 'rm', 'Studio Mix', '-y']);
+  const after = JSON.parse((await cli(['profile', 'list', '--json'])).stdout);
+  assert.ok(!after.some((p) => p.name === 'Studio Mix'));
 });
 
-test('source add/list/set/rm for input, app and virtual kinds', async () => {
-  const dev = JSON.parse((await cli(['device', 'create', 'Src CLI', '--json'])).stdout);
-  const other = JSON.parse((await cli(['device', 'create', 'Other CLI', '--json'])).stdout);
-
+test('node add（input/app/mixer/filter/recorder/output）+ set + rm', async () => {
+  const p = JSON.parse((await cli(['profile', 'create', 'Src CLI', '--json'])).stdout);
   const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
-  await cli(['source', 'add', dev.id, '--input', phys.inputs[0].id]);
-  await cli(['source', 'add', dev.id, '--app', 'Music', '--volume', '0.4']);
-  await cli(['source', 'add', other.id, '--virtual', dev.name]);
 
-  const sources = JSON.parse((await cli(['source', 'list', dev.id, '--json'])).stdout);
-  assert.equal(sources.length, 2);
-  assert.equal(sources[0].kind, 'input');
-  assert.equal(sources[1].ref.name, 'Music');
-  assert.equal(sources[1].volume, 0.4);
+  await cli(['node', 'add', p.id, '--input', phys.inputs[0].id]);
+  await cli(['node', 'add', p.id, '--app', 'Music', '--volume', '0.4']);
+  await cli(['node', 'add', p.id, '--mixer', '--name', 'Bus']);
+  await cli(['node', 'add', p.id, '--filter', '--type', 'lowpass', '--freq', '800']);
+  await cli(['node', 'add', p.id, '--recorder']);
+  await cli(['node', 'add', p.id, '--to', phys.outputs[0].id, '--volume', '0.6']);
 
-  const listed = await cli(['source', 'list', dev.id]);
-  assert.match(listed.stdout, /\binput\b/);
+  const nodes = JSON.parse((await cli(['node', 'list', p.id, '--json'])).stdout);
+  assert.equal(nodes.length, 6);
+  assert.equal(nodes[0].kind, 'input');
+  assert.equal(nodes[1].ref.name, 'Music');
+  assert.equal(nodes[1].params.volume, 0.4);
+  assert.equal(nodes[3].params.filterType, 'lowpass');
+  assert.equal(nodes[5].kind, 'device');
+  assert.equal(nodes[5].params.volume, 0.6);
+
+  const listed = await cli(['node', 'list', p.id]);
   assert.match(listed.stdout, /Music/);
+  assert.match(listed.stdout, /lowpass|filter/);
 
-  await cli(['source', 'set', dev.id, '1', '--volume', '0.25', '--mono', '--no-passthru', '--map', '0,1']);
-  const patched = JSON.parse((await cli(['source', 'list', dev.id, '--json'])).stdout);
-  assert.equal(patched[0].volume, 0.25);
-  assert.equal(patched[0].mono, true);
-  assert.equal(patched[0].passThru, false);
-  assert.deepEqual(patched[0].channelMap, [0, 1]);
+  await cli(['node', 'set', p.id, '2', '--volume', '0.25', '--mute']);
+  const patched = JSON.parse((await cli(['node', 'list', p.id, '--json'])).stdout);
+  assert.equal(patched[1].params.volume, 0.25);
+  assert.equal(patched[1].params.muted, true);
 
-  await cli(['source', 'set', dev.id, '1', '--stereo', '--passthru', '--unmute']);
-  const unmono = JSON.parse((await cli(['source', 'list', dev.id, '--json'])).stdout);
-  assert.equal(unmono[0].mono, false);
-  assert.equal(unmono[0].passThru, true);
-
-  await cli(['source', 'set', dev.id, '1', '--mute']);
-  assert.match((await cli(['source', 'set', dev.id, '1', '--unmute'])).stdout, /mute=off/);
-
-  await cli(['source', 'rm', dev.id, '2']);
-  const afterRm = JSON.parse((await cli(['source', 'list', dev.id, '--json'])).stdout);
-  assert.equal(afterRm.length, 1);
-
-  await cli(['device', 'rm', other.id, '-y']);
-  await cli(['device', 'rm', dev.id, '-y']);
+  await cli(['node', 'rm', p.id, '4']);
+  const afterRm = JSON.parse((await cli(['node', 'list', p.id, '--json'])).stdout);
+  assert.equal(afterRm.length, 5);
+  await cli(['profile', 'rm', p.id, '-y']);
 });
 
-test('output add/list/set/rm and monitor', async () => {
-  const dev = JSON.parse((await cli(['device', 'create', 'Out CLI', '--json'])).stdout);
+test('connect/disconnect：声道级与自动对齐', async () => {
+  const p = JSON.parse((await cli(['profile', 'create', 'Conn CLI', '--json'])).stdout);
   const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
-  const hw = phys.outputs[0];
+  const src = JSON.parse((await cli(['node', 'add', p.id, '--input', phys.inputs[0].id, '--json'])).stdout);
+  const mix = JSON.parse((await cli(['node', 'add', p.id, '--mixer', '--json'])).stdout);
+  const out = JSON.parse((await cli(['node', 'add', p.id, '--to', phys.outputs[0].id, '--json'])).stdout);
 
-  await cli(['output', 'add', dev.id, '--to', hw.id, '--volume', '0.6']);
-  const outputs = JSON.parse((await cli(['output', 'list', dev.id, '--json'])).stdout);
-  assert.equal(outputs.length, 1);
-  assert.equal(outputs[0].volume, 0.6);
+  const auto = await cli(['connect', p.id, src.id, mix.id]);
+  assert.match(auto.stdout, /2 edge/);
 
-  const listed = await cli(['output', 'list', dev.id]);
-  assert.ok(listed.stdout.includes(hw.name), `output list shows ${hw.name}`);
+  const ch = await cli(['connect', p.id, `${mix.id}:1`, `${out.id}:1`]);
+  assert.match(ch.stdout, /1 edge/);
 
-  await cli(['output', 'set', dev.id, '1', '--volume', '0.9']);
-  await cli(['output', 'set', dev.id, '1', '--mute']);
-  const muted = JSON.parse((await cli(['output', 'list', dev.id, '--json'])).stdout);
-  assert.equal(muted[0].muted, true);
-  assert.equal(muted[0].volume, 0.9);
-  await cli(['output', 'set', dev.id, '1', '--unmute']);
+  let info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
+  assert.equal(info.edges.length, 3);
 
-  await cli(['monitor', dev.id, '--to', hw.id, '--volume', '0.5']);
-  const mon = await cli(['monitor', dev.id]);
-  assert.match(mon.stdout, /monitor: .*(hw_|out)/i);
-  assert.match(mon.stdout, /50%/);
+  // 重复连线被拒
+  await cliFails(['connect', p.id, `${mix.id}:1`, `${out.id}:1`]);
 
-  await cli(['monitor', dev.id, '--off']);
-  assert.match((await cli(['monitor', dev.id])).stdout, /monitor: off/);
+  // 成环被拒（输出 → 混音器会构成环路，同时输出无输出端口）
+  await cliFails(['connect', p.id, out.id, mix.id]);
 
-  await cli(['output', 'rm', dev.id, '1']);
-  assert.match((await cli(['output', 'list', dev.id])).stdout, /no outputs/);
-  await cli(['device', 'rm', dev.id, '-y']);
+  const disc = await cli(['disconnect', p.id, src.id, mix.id]);
+  assert.match(disc.stdout, /2 edge/);
+  info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
+  assert.equal(info.edges.length, 1);
+
+  await cli(['disconnect', p.id, `${mix.id}:1`, `${out.id}:1`]);
+  info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
+  assert.equal(info.edges.length, 0);
+  await cli(['profile', 'rm', p.id, '-y']);
 });
 
 test('physical and apps listing', async () => {
@@ -169,27 +165,35 @@ test('physical and apps listing', async () => {
   assert.ok(apps.length > 0);
 });
 
-test('tone + tap end-to-end via CLI', async () => {
-  const dev = JSON.parse((await cli(['device', 'create', 'Tap CLI', '--json'])).stdout);
-  await cli(['source', 'add', dev.id, '--app', 'Music']);
+test('tone + tap 端到端（经 fake 音频核）', async () => {
+  const p = JSON.parse((await cli(['profile', 'create', 'Tap CLI', '--json'])).stdout);
   const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
-  await cli(['output', 'add', dev.id, '--to', phys.outputs[0].id]);
-  await cli(['monitor', dev.id, '--to', phys.outputs[0].id]);
+  const src = JSON.parse((await cli(['node', 'add', p.id, '--input', phys.inputs[0].id, '--json'])).stdout);
+  const out = JSON.parse((await cli(['node', 'add', p.id, '--to', phys.outputs[0].id, '--json'])).stdout);
+  await cli(['connect', p.id, src.id, out.id]);
 
-  const tone = await cli(['tone', dev.id, '--freq', '1000', '--ms', '150']);
-  assert.match(tone.stdout, /tone 1000Hz \/ 150ms/);
-  assert.match(tone.stdout, /frames mixed/);
+  const tone = await cli(['tone', p.id, '--freq', '1000', '--ms', '400']);
+  assert.match(tone.stdout, /tone 1000Hz \/ 400ms/);
 
-  const tap = JSON.parse((await cli(['tap', dev.id, '--json'])).stdout);
-  assert.ok(tap.deviceBus.overall > 0.05);
-  assert.ok(tap.outputs[0].rms > 0.05);
-  assert.ok(tap.monitor.rms > 0.05);
+  await new Promise((r) => setTimeout(r, 500));
+  const tap = JSON.parse((await cli(['tap', p.id, '--json'])).stdout);
+  assert.ok(tap.nodes[src.id].out > 0.05, '源电平 > 0');
+  assert.ok(tap.nodes[out.id].in > 0.05, '输出节点输入电平 > 0');
 
-  const human = await cli(['tap', dev.id]);
-  assert.match(human.stdout, /device bus : rms=/);
-  assert.match(human.stdout, /output bus : rms=/);
+  const human = await cli(['tap', p.id]);
+  assert.match(human.stdout, /out=/);
+  await cli(['profile', 'rm', p.id, '-y']);
+});
 
-  await cli(['device', 'rm', dev.id, '-y']);
+test('record：recorder 节点录制并保存 WAV', async () => {
+  const p = JSON.parse((await cli(['profile', 'create', 'Rec CLI', '--json'])).stdout);
+  const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
+  const src = JSON.parse((await cli(['node', 'add', p.id, '--input', phys.inputs[0].id, '--json'])).stdout);
+  const rec = JSON.parse((await cli(['node', 'add', p.id, '--recorder', '--json'])).stdout);
+  await cli(['connect', p.id, src.id, rec.id]);
+  const res = await cli(['record', p.id, rec.id, '--ms', '700', '-o', 'cli-rec.wav']);
+  assert.match(res.stdout, /saved .*cli-rec\.wav/);
+  await cli(['profile', 'rm', p.id, '-y']);
 });
 
 test('doctor passes all end-to-end checks', async () => {
@@ -198,21 +202,21 @@ test('doctor passes all end-to-end checks', async () => {
   assert.ok(!stdout.includes('✖'), stdout);
 });
 
-test('errors: unknown device, bad flags, unreachable daemon', async () => {
-  const e1 = await cliFails(['device', 'info', 'nope']);
+test('errors: unknown profile, bad flags, unreachable daemon, 旧命令提示', async () => {
+  const e1 = await cliFails(['profile', 'info', 'nope']);
   assert.match(e1.stderr, /not found/);
 
-  const e2 = await cliFails(['source', 'add', 'nope', '--app', 'X']);
+  const e2 = await cliFails(['node', 'add', 'nope', '--app', 'X']);
   assert.match(e2.stderr, /not found/);
 
-  const e3 = await cliFails(['source', 'set', 'nope', '1', '--volume', '1']);
+  const e3 = await cliFails(['connect', 'nope', 'a', 'b']);
   assert.match(e3.stderr, /not found/);
 
-  const e4 = await cliFails(['device', 'create', 'x', '--channels', 'abc']);
-  assert.match(e4.stderr, /channels/);
+  const e4 = await cliFails(['bogus-command']);
+  assert.match(e4.stderr, /unknown command/);
 
-  const e5 = await cliFails(['bogus-command']);
-  assert.match(e5.stderr, /unknown command/);
+  const e5 = await cliFails(['device', 'list']);
+  assert.match(e5.stderr, /profile\/node\/connect/);
 
   const e6 = await exec('node', [BIN, 'status'], { env: { ...env, WAVWAY_URL: 'http://127.0.0.1:1' } }).catch((e) => e);
   assert.notEqual(e6.code, 0);

@@ -232,3 +232,68 @@ HTTP/SSE/JSON/CLI/child_process/测试（node:test）全部标准库覆盖，`np
 | scope 配错后设备拉取率 | 25,088 帧/s（名义 48,000） |
 | 权限静音签名 | 数据流帧数正常、内容全零（RMS=0.0000） |
 | 测试 | 50/50（core 16 / api 10 / cli 9 / hardware 11 / sysroute 4） |
+
+---
+
+## 8. v3 重构：Profile 图模型 + DSP 全下沉 Swift（2026-08）
+
+> 需求演进：配置单元从「虚拟设备」改为 **Profile**（一个路由配置集合）；主界面改为
+> 源 → 处理（自由画布）→ 输出；节点引入**按声道展开的端口**，连线是声道级的；
+> **JS 不再做任何 DSP**，混音/滤波全部在 Swift 核内执行。
+
+### 8.1 概念统一（先统一语言再写代码）
+
+| v2 | v3 | 动机 |
+|---|---|---|
+| device（虚拟设备）= 配置单元 | **Profile** = 节点+连线的图 | 「虚拟设备」回归硬件语义（BlackHole 等），不再既是驱动又是配置 |
+| sources[].channelMap + hub 总线 | **Edge {from:{node,ch}, to:{node,ch}}** | 声道映射与混音统一为一种原语：多线进同一输入端口 = 求和 |
+| monitor 特殊通道 | 输出节点（无差别） | 监听就是又一个输出设备 |
+| passThru 开关 | 图连线（连或不连） | 显式路由，无双隐含总线 |
+| virtual-device 源（嵌套） | 虚拟声卡**转发节点**（处理面板） | 概念归位：转发是处理，不是源 |
+
+**教训**：channelMap/passthru/monitor 三套机制其实都是同一件事（声道 X 去哪儿）。
+端口连线模型一个原语覆盖全部，且校验（越界/重复/成环）集中在一处。
+
+### 8.2 DSP 下沉：JS 控制面 + Swift 数据面
+
+- engine.js 从「模拟混音引擎」瘦身为**纯控制面**（CRUD/校验/持久化/事件），
+  删除 JS tick、混音、滤波、tap 缓冲 —— 曾经的"模拟路径"是测试债（两套 DSP 语义要同步维护）
+- Swift 核 mix.set 升级 v2：`{nodes:[{key,kind,channels,inChannels,gain,filter...}], edges:[{from,to}]}`
+  拓扑序执行：源拉流 → 连线求和 → 节点处理（RBJ biquad）→ 终端扇出（硬件/录音）
+- **graph-selftest 模式**：核内消费 stdin 的图 JSON，跑 N 拍输出各节点 RMS ——
+  让 CI 用**真实二进制**密闭验证 DSP（混音≈2×、低通/高通频响、静音、声道路由），零 CoreAudio 依赖
+- 回退的逐流子进程模式（hardware.js）删除：JS 混音违背"JS 只做 UI"的分工，维护两套数据面不值
+
+### 8.3 应用路由的 PID 无关恢复
+
+应用源配置只存**应用名**；AudioCore 每 3s `listApps()` 刷新 名字→PID 表，
+每次图编译时按当前表解析（tap.start 参数 pid），PID 变化自动重启端点。
+应用重启 → 新 PID → 下一拍图编译自动重挂 → 路由不断。
+默认 `muteOriginal=false`（新建 Profile 不改变系统现有路由）。
+
+### 8.4 GUI v3 的坑（浏览器实测）
+
+- **端口 sticky 连线的完成事件**：pointerdown 对兼容端口提前 return → pointerup 因
+  connectDrag 为空也 return → 完成分支永远不可达。完成逻辑放 **click** 事件才稳定；
+  且 pointerup 设置 sticky 后紧随的同一次 click 不能把 sticky 取消掉（自己吃自己）
+- **连线层 z-index**：自由画布容器（z2）盖住了 SVG 连线层（z1）→ 点击线缆永远命中画布背景。
+  连线层必须置顶（z3，pointer-events 只开在 .flow-hit 上）
+- meters 的 in/out 要**各自计数**：共用样本数会把 RMS 稀释 √2 倍（devices.device 与 output 同帧数但分母翻倍）
+- fs/promises **没有 copyFileSync**（只有 `cp`）；同步版在 node:fs —— import 混用直接模块级崩
+- `mkdir(dirname)` 忘 await → 目录未建好就 copyFileSync → 偶发 ENOENT（时序 bug，老代码里
+  `await import('node:fs')` 的微任务间隙恰好掩盖了它）
+- execFile + input 选项在部分沙箱环境连 `/bin/cat` 都挂起（spawn+write+end 与 spawnSync 正常）
+  —— doctor 的自检改用 spawnSync 后痊愈；遇到"child_process 玄学"先换 API 再怀疑人生
+
+### 8.5 v1→v2 迁移
+
+启动时 devices → profiles 一次性迁移：device 变 profile + mixer 节点（承担原总线），
+channelMap 变连线，outputs/monitor 变输出节点，virtual-device 源丢弃（语义由虚拟声卡节点接管），
+profile.id 沿用 device.id 保持稳定。迁移后立即以 v2 落盘。
+
+| 项 | v3 实测 |
+|---|---|
+| 测试 | 49/49（core 11 / dsp 7 / api 9 / cli 10 / hardware 8 / sysroute 4） |
+| graph-selftest 双源求和 | ratio 2.00（±0.25 容差内） |
+| 低通 300Hz @4kHz | < 35% 原电平；高通 12kHz @4kHz < 50% |
+| GUI 浏览器验证 | 模板接线/autoWire/端口 sticky+拖拽连线/线缆点击删除/节点拖拽/录音机 REC→WAV 全通过 |
