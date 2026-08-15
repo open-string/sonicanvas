@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../api/server.js';
 import { api, ApiError, findPhysical, DEFAULT_URL } from './client.js';
@@ -168,6 +169,7 @@ connections（声道级连线，多条线进同一输入端口即混音）:
 hardware & audio tools:
   physical [--json]        list audio hardware (inputs / outputs)
   apps                     list applications usable as sources (with pid)
+  graph [profile] [--json] 当前音频流拓扑图（节点/连线 + 录音来源/播放去向）
   hardware [--json]        audio core status
   sysroute <profile> [--off]   捕获系统音频（切环回设备并自动接线）
   tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]
@@ -183,7 +185,8 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   async serve({ flags }) {
     const port = Number(flags.port || process.env.WAVWAY_PORT || 7788);
     const host = flags.host || '127.0.0.1';
-    const home = flags.home || process.env.WAVWAY_HOME;
+    // 默认落到 ~/.wavway（否则引擎无存储：不加载也不持久化配置）
+    const home = flags.home || process.env.WAVWAY_HOME || join(homedir(), '.wavway');
     const webRoot = new URL('../../web/', import.meta.url).pathname;
     const { url, engine, hardware, server } = await startServer({
       port,
@@ -442,7 +445,76 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
   async apps() {
     const apps = await api('/api/apps');
-    for (const a of apps) console.log(`${String(a.pid ?? '-').padStart(7)}  ${a.name}${a.audioActive ? '  🔊' : ''}`);
+    for (const a of apps) console.log(`${String(a.pid ?? '-').padStart(7)}  ${a.name}${a.audioActive ? '  🔊' : ''}${a.recording ? '  ●REC' : ''}`);
+  },
+
+  /** 当前音频流拓扑图：profile 节点/连线 + 系统实时（录音来源/播放去向/声卡静音）。 */
+  async graph({ words, flags }) {
+    const [profiles, apps, physical] = await Promise.all([
+      api('/api/profiles'),
+      api('/api/apps').catch(() => []),
+      api('/api/physical').catch(() => ({ inputs: [], outputs: [] })),
+    ]);
+    const list = profiles.profiles ?? profiles;
+    const key = words[0];
+    const sel = key
+      ? list.filter((p) => p.id === key || p.id.startsWith(key) || p.name === key)
+      : list;
+    if (key && !sel.length) throw new Error(`profile not found: ${key}`);
+    if (flags.json) {
+      console.log(JSON.stringify({ profiles: sel, apps, physical }, null, 2));
+      return;
+    }
+    const appBy = (name) => apps.find((a) => a.name === name);
+    const inByHw = (hwId) => physical.inputs.find((x) => x.hwId === hwId);
+    const kindTag = { input: '输入', application: '应用', system: '系统', mixer: '混音', filter: '滤波', virtual: '虚拟卡', recorder: '录音机', device: '输出' };
+    for (const p of sel) {
+      console.log(`\n◆ ${p.name} [${onOff(p.enabled)}] ${p.nodes.length}n/${p.edges.length}e`);
+      if (!p.nodes.length) { console.log('  (空)'); continue; }
+      const byId = new Map(p.nodes.map((n) => [n.id, n]));
+      const incoming = new Map();
+      for (const e of p.edges) {
+        if (!incoming.has(e.to.node)) incoming.set(e.to.node, []);
+        incoming.get(e.to.node).push(e);
+      }
+      const lane = (n) => (n.type === 'source' ? 0 : n.type === 'processor' ? 1 : 2);
+      const chOf = (n) => (n.type === 'source' ? `${n.channels}出` : n.type === 'output' ? `${n.channels}入` : `${n.inChannels}入/${n.channels}出`);
+      for (const n of [...p.nodes].sort((a, b) => lane(a) - lane(b) || a.kind.localeCompare(b.kind))) {
+        let live = '';
+        if (n.kind === 'application') {
+          const a = appBy(n.ref?.name);
+          if (a?.recording) {
+            const src = a.inputDeviceInfo?.[0];
+            live = `  ●REC ← ${src ? `${src.name} ${src.channels}ch@${src.rate}` : '?'}`;
+          } else if (a?.playing) live = '  ▶播放';
+        } else if (n.kind === 'input') {
+          const hw = physical.inputs.find((x) => x.id === n.ref?.id);
+          if (hw?.running) live = hw.inputMuted ? '  ●使用中(已静音)' : '  ●使用中';
+        }
+        console.log(`  [${kindTag[n.kind] || n.kind}] ${nodeLabel(n)}  (${chOf(n)})${live}`);
+        for (const e of incoming.get(n.id) || []) {
+          const f = byId.get(e.from.node);
+          console.log(`      ${nodeLabel(f)} ch${e.from.ch + 1} ──▶ ch${e.to.ch + 1}`);
+        }
+      }
+    }
+    console.log('\n◇ 系统实时');
+    const shown = new Set();
+    for (const a of apps.filter((x) => x.recording)) {
+      for (const src of a.inputDeviceInfo || []) {
+        const key2 = `${a.name}|${src.id}`;
+        if (shown.has(key2)) continue;
+        shown.add(key2);
+        const hw = inByHw(src.id);
+        console.log(`  ● ${a.name} (pid ${a.pid}) 录音 ← ${src.name} · ${src.channels}ch @ ${src.rate}Hz${hw?.inputMuted ? '  [已静音]' : ''}`);
+      }
+    }
+    for (const a of apps.filter((x) => x.playing)) {
+      const outs = (a.outputDeviceInfo || []).map((d) => d.name).join(', ');
+      console.log(`  ▶ ${a.name} (pid ${a.pid}) 播放${outs ? ` → ${outs}` : ''}`);
+    }
+    for (const d of physical.inputs.filter((x) => x.inputMuted)) console.log(`  ■ ${d.name} 输入已静音`);
+    if (!apps.some((x) => x.recording || x.playing) && !physical.inputs.some((x) => x.inputMuted)) console.log('  (无活动音频流)');
   },
 
   async tone({ words, flags }) {

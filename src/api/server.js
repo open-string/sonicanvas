@@ -30,8 +30,21 @@ const ROUTES = [
   ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.removeNode(c.params[0], c.params[1]))],
   ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => ok(c.engine.addEdge(c.params[0], c.body), 201)],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
-  ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.refresh === '1' }))],
-  ['GET', /^\/api\/apps$/, async (c) => ok(await listApps())],
+  ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
+  ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
+  ['POST', /^\/api\/devices\/mute$/, async (c) => {
+    const { hwId, mute } = c.body || {};
+    if (!c.hardware?.setDeviceInputMute) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (hwId === undefined) throw new Error('hwId is required');
+    return ok(await c.hardware.setDeviceInputMute(Number(hwId), mute !== false));
+  }],
+  ['POST', /^\/api\/devices\/control$/, async (c) => {
+    const { hwId, scope = 'output', volume, mute } = c.body || {};
+    if (!c.hardware?.setDeviceControl) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (hwId === undefined) throw new Error('hwId is required');
+    if (volume === undefined && mute === undefined) throw new Error('volume or mute is required');
+    return ok(await c.hardware.setDeviceControl(Number(hwId), scope === 'input' ? 'input' : 'output', { volume, mute }));
+  }],
   ['POST', /^\/api\/audio\/tone$/, async (c) => {
     const { profileId, freq = 440, ms = 1500, amp = 0.85 } = c.body || {};
     if (!profileId) throw new Error('profileId is required');
@@ -249,13 +262,13 @@ export function createApiServer({ engine, webRoot, hardware, homeDir }) {
       return;
     }
 
-    // static GUI
+    // static GUI（no-cache：始终回源校验，改版后刷新即生效）
     try {
       const rel = path === '/' ? 'index.html' : normalize(path).replace(/^(\.\.[/\\])+/, '').replace(/^\/+/, '');
       const file = join(webRoot, rel);
       if (!file.startsWith(webRoot)) throw new Error('forbidden');
       const data = await readFile(file);
-      res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
       res.end(data);
     } catch {
       res.writeHead(404, { 'Content-Type': 'text/plain' });

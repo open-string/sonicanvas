@@ -17,13 +17,13 @@ const args = process.argv.slice(2);
 const mode = args[0];
 
 const DEVICES = [
-  { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false, runningInput: true, runningOutput: false },
-  { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true, runningInput: false, runningOutput: true },
-  { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false },
+  { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false, runningInput: true, runningOutput: false, inputMuted: false, outMuted: false, inVolume: null, outVolume: null },
+  { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true, runningInput: false, runningOutput: true, inputMuted: false, outMuted: false, inVolume: null, outVolume: 0.8 },
+  { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1 },
 ];
 const PROCESSES = [
-  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, devices: [51], inputDevices: [], bundleId: 'com.fake.music' },
-  { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, devices: [50], inputDevices: [50], bundleId: null },
+  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music' },
+  { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, devices: [50], inputDevices: [50], outputDevices: [], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [], bundleId: null },
 ];
 
 function streamSine(channels, rate) {
@@ -49,6 +49,8 @@ async function runFakeCore() {
   const sources = new Map(); // key -> params
   const outputs = new Map(); // key -> params
   const records = new Map(); // key -> {file, channels, startedAt}
+  const mutedInputs = new Set(); // device.inputMute / device.control 维护的输入静音设备
+  const devState = new Map(); // device.control 维护的音量/静音（`${id}:${scope}` -> {volume, mute}）
   let graph = { nodes: [], edges: [] };
   const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   const respond = (id, result, error) => (error ? emit({ id, ok: false, error }) : emit({ id, ok: true, result }));
@@ -92,8 +94,51 @@ async function runFakeCore() {
     const params = req.params || {};
     switch (method) {
       case 'core.hello':
-        respond(id, { pid: process.pid, version: 3, rate: 48000, devices: DEVICES });
+        respond(id, { pid: process.pid, version: 3, rate: 48000, devices: DEVICES, defaults: { input: 50, output: 51 } });
         break;
+      case 'core.processes':
+        respond(id, { processes: PROCESSES });
+        break;
+      case 'core.devices': {
+        // inputMuted / 音量由 device.* 维护（快照返回）
+        const snapshot = DEVICES.map((d) => {
+          const inCtl = devState.get(`${d.id}:input`) || {};
+          const outCtl = devState.get(`${d.id}:output`) || {};
+          const inputMuted = mutedInputs.has(d.id) || !!inCtl.mute;
+          return { ...d, inputMuted, outMuted: !!outCtl.mute, inVolume: d.inVolume === null ? null : (inCtl.volume ?? d.inVolume), outVolume: d.outVolume === null ? null : (outCtl.volume ?? d.outVolume) };
+        });
+        respond(id, { devices: snapshot });
+        break;
+      }
+      case 'device.control': {
+        const hwId = Number(params.hwId);
+        const dev = DEVICES.find((d) => d.id === hwId);
+        const scope = params.scope === 'input' ? 'input' : 'output';
+        if (!dev || (scope === 'input' ? dev.inputs : dev.outputs) === 0) return respond(id, null, 'device not found');
+        const st = devState.get(`${hwId}:${scope}`) || {};
+        if (params.volume !== undefined) {
+          const base = scope === 'input' ? dev.inVolume : dev.outVolume;
+          if (base === null) return respond(id, null, 'device volume not supported');
+          st.volume = Math.max(0, Math.min(1, Number(params.volume)));
+        }
+        if (params.mute !== undefined) {
+          st.mute = !!params.mute;
+          if (scope === 'input' && params.mute) mutedInputs.add(hwId);
+          if (scope === 'input' && !params.mute) mutedInputs.delete(hwId);
+        }
+        devState.set(`${hwId}:${scope}`, st);
+        const base = scope === 'input' ? dev.inVolume : dev.outVolume;
+        respond(id, { hwId, volume: st.volume ?? base, mute: st.mute ?? false });
+        break;
+      }
+      case 'device.inputMute': {
+        const hwId = Number(params.hwId);
+        const dev = DEVICES.find((d) => d.id === hwId);
+        if (!dev || dev.inputs === 0) return respond(id, null, 'device input mute not supported');
+        if (params.mute === false) mutedInputs.delete(hwId); else mutedInputs.add(hwId);
+        respond(id, { hwId, inputMuted: mutedInputs.has(hwId) });
+        break;
+      }
       case 'tap.start':
       case 'capture.start':
       case 'tone.start':

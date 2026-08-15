@@ -222,3 +222,23 @@ test('errors: unknown profile, bad flags, unreachable daemon, 旧命令提示', 
   assert.notEqual(e6.code, 0);
   assert.match(e6.stderr, /wavway serve/);
 });
+
+test('graph 输出音频流拓扑图（profile 图 + 系统实时归因）', async () => {
+  const p = await api2(['profile', 'create', 'GraphView', '--json']);
+  const { stdout } = await cli(['graph']);
+  assert.ok(stdout.includes('GraphView'), '含 profile 段');
+  assert.ok(stdout.includes('系统实时'), '含系统实时段');
+  assert.match(stdout, /FakeCall \(pid 4243\) 录音 ← Fake Mic · 2ch @ 48000Hz/, '录音来源归因行');
+  assert.match(stdout, /FakeMusic \(pid 4242\) 播放 → Fake Speakers/, '播放去向行');
+  const json = JSON.parse((await cli(['graph', '--json'])).stdout);
+  assert.ok(Array.isArray(json.profiles) && json.profiles.length >= 1);
+  assert.ok(json.apps.some((a) => a.name === 'FakeCall' && a.recording));
+  const scoped = await cli(['graph', 'GraphView']);
+  assert.ok(scoped.stdout.includes('GraphView') && !scoped.stdout.includes('HW Pass'));
+  await cli(['profile', 'rm', 'GraphView', '-y']);
+});
+
+async function api2(args) {
+  const { stdout } = await cli(args);
+  return stdout ? JSON.parse(stdout) : null;
+}

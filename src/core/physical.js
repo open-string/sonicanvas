@@ -29,26 +29,31 @@ function nativeHelper() {
   return existsSync(bin) ? bin : null;
 }
 
+/** hw-audio 设备 JSON（ww-audio list / core.devices 同构）→ GUI 设备表。 */
+export function mapNativeDevices(devices) {
+  const inputs = [];
+  const outputs = [];
+  for (const d of devices) {
+    const isVirtual = /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '');
+    if ((d.inputs || 0) > 0) {
+      inputs.push({ id: slug(d.name, '_in'), hwId: d.id, name: `${d.name} (Input)`, kind: 'input', virtual: isVirtual, default: !!d.defaultInput, running: !!d.runningInput, channels: d.inputs || 2, inputMuted: !!d.inputMuted, inVolume: d.inVolume ?? null });
+    }
+    if ((d.outputs || 0) > 0) {
+      outputs.push({ id: slug(d.name, '_out'), hwId: d.id, name: `${d.name} (Output)`, kind: 'output', virtual: isVirtual, default: !!d.defaultOutput, running: !!d.runningOutput, channels: d.outputs || 2, outMuted: !!d.outMuted, outVolume: d.outVolume ?? null });
+    }
+  }
+  return { inputs, outputs };
+}
+
 /** Real CoreAudio device list via the native helper (bin/ww-audio). */
 async function detectNative() {
   const helper = nativeHelper();
   if (!helper) return null;
   try {
     const { stdout } = await run(helper, ['list'], { timeout: 5000 });
-    const devices = JSON.parse(stdout);
-    const inputs = [];
-    const outputs = [];
-    for (const d of devices) {
-      const isVirtual = /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '');
-      if ((d.inputs || 0) > 0) {
-        inputs.push({ id: slug(d.name, '_in'), hwId: d.id, name: `${d.name} (Input)`, kind: 'input', virtual: isVirtual, default: !!d.defaultInput, running: !!d.runningInput });
-      }
-      if ((d.outputs || 0) > 0) {
-        outputs.push({ id: slug(d.name, '_out'), hwId: d.id, name: `${d.name} (Output)`, kind: 'output', virtual: isVirtual, default: !!d.defaultOutput, running: !!d.runningOutput });
-      }
-    }
-    if (inputs.length === 0 && outputs.length === 0) return null;
-    return { inputs, outputs };
+    const result = mapNativeDevices(JSON.parse(stdout));
+    if (result.inputs.length === 0 && result.outputs.length === 0) return null;
+    return result;
   } catch {
     return null;
   }
@@ -77,13 +82,17 @@ async function detectMac() {
   return { inputs, outputs };
 }
 
-/** List physical audio hardware. Prefers the native CoreAudio helper, then
- *  system_profiler, then sensible defaults. */
-export async function listPhysical({ refresh = false } = {}) {
+/** List physical audio hardware. 常驻核在线时优先核内查询（零子进程），
+ *  否则 spawn native helper，再退 system_profiler，最后内置默认。 */
+export async function listPhysical({ refresh = false, hardware = null } = {}) {
   if (!refresh && cache.inputs && Date.now() - cache.ts < CACHE_MS) {
     return { inputs: cache.inputs, outputs: cache.outputs };
   }
-  let result = await detectNative();
+  let result = null;
+  if (refresh && hardware?.devicesList) {
+    result = await hardware.devicesList().then(mapNativeDevices).catch(() => null);
+  }
+  if (!result) result = await detectNative();
   if (!result) {
     try {
       if (process.platform === 'darwin') result = await detectMac();
@@ -98,9 +107,13 @@ export async function listPhysical({ refresh = false } = {}) {
   return result;
 }
 
-/** List applications usable as per-app tap sources, preferring the CoreAudio
- *  process list (audioActive = currently producing audio). */
-export async function listApps() {
+/** List applications usable as per-app tap sources. 常驻核在线时核内查询
+ *  （core.processes，零子进程），否则 spawn helper，再退 ps。 */
+export async function listApps(hardware = null) {
+  if (hardware?.processesList) {
+    const fromCore = await hardware.processesList().catch(() => null);
+    if (fromCore && fromCore.length > 0) return fromCore;
+  }
   if (process.platform === 'darwin') {
     try {
       const helper = nativeHelper();

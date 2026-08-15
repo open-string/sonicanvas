@@ -250,3 +250,15 @@ test('engine: 纯控制面 — 无音频方法（DSP 全在 Swift 核）', () =>
   assert.equal(typeof e.inject, 'undefined');
   assert.deepEqual(e.levelsSnapshot(), {});
 });
+
+test('engine: pinned 标记 — 手动添加的节点不会被自动隐藏逻辑接管', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'Pinned' });
+  const pinned = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'Mic (Input)' }, pinned: true });
+  assert.equal(pinned.params.pinned, true, 'createNode 接受 pinned 并持久化到 params');
+  const later = e.addNode(p.id, { kind: 'mixer', name: 'M' });
+  e.updateNode(p.id, later.id, { pinned: true });
+  assert.equal(e.resolveProfile(p.id).nodes.find((n) => n.id === later.id).params.pinned, true, 'updateNode 可补设 pinned');
+  e.updateNode(p.id, pinned.id, { pinned: false });
+  assert.equal(e.resolveProfile(p.id).nodes.find((n) => n.id === pinned.id).params.pinned, false, '可取消 pinned');
+});

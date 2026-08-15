@@ -219,3 +219,52 @@ test('移除源节点停止 capture 端点', async () => {
   assert.equal(st.captures.length, 0, 'capture stopped after node removal');
   await api('DELETE', `/api/profiles/${p.id}`);
 });
+
+test('声卡输入静音：POST /api/devices/mute → inputMuted 全链路可见', async () => {
+  const on = await api('POST', '/api/devices/mute', { hwId: 50, mute: true });
+  assert.equal(on.inputMuted, true, '静音成功并回读状态');
+  const phys = await api('GET', '/api/physical?refresh=1');
+  const mic = phys.inputs.find((x) => x.hwId === 50);
+  assert.equal(mic.inputMuted, true, 'physical 列表携带 inputMuted');
+  assert.equal(mic.channels, 2, 'physical 列表携带输入通道数');
+  const off = await api('POST', '/api/devices/mute', { hwId: 50, mute: false });
+  assert.equal(off.inputMuted, false, '恢复');
+  const phys2 = await api('GET', '/api/physical?refresh=1');
+  assert.equal(phys2.inputs.find((x) => x.hwId === 50).inputMuted, false);
+});
+
+test('系统设备控制：node 音量/静音 ↔ 设备状态全链路（不支持的音量报错）', async () => {
+  const set1 = await api('POST', '/api/devices/control', { hwId: 51, scope: 'output', volume: 0.3 });
+  assert.equal(set1.volume, 0.3, '写扬声器音量并回读');
+  const phys = await api('GET', '/api/physical?refresh=1');
+  const spk = phys.outputs.find((x) => x.hwId === 51);
+  assert.equal(spk.outVolume, 0.3, 'physical 携带系统音量');
+  const set2 = await api('POST', '/api/devices/control', { hwId: 51, scope: 'output', mute: true });
+  assert.equal(set2.mute, true, '静音输出');
+  const phys2 = await api('GET', '/api/physical?refresh=1');
+  assert.equal(phys2.outputs.find((x) => x.hwId === 51).outMuted, true, 'physical 携带输出静音');
+  await api('POST', '/api/devices/control', { hwId: 51, scope: 'output', mute: false });
+  // Fake Mic 输入音量不支持（inVolume null）→ 写入报错（GUI 据此隐藏音量条）
+  const fail = await api('POST', '/api/devices/control', { hwId: 50, scope: 'input', volume: 0.5 }).catch((e) => e);
+  assert.ok(/not supported/.test(fail.message), '不支持的音量返回错误');
+  const physMic = await api('GET', '/api/physical?refresh=1');
+  assert.equal(physMic.inputs.find((x) => x.hwId === 50).inVolume, null, '输入音量 null（不支持）');
+});
+
+test('应用节点静音联动原声：tap 以 mute=1 重启', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'AppMute' });
+  await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic', pinned: true });
+  await new Promise((r) => setTimeout(r, 700));
+  const before = (await api('GET', '/api/hardware')).captures.find((c) => c.mode === 'tap');
+  assert.ok(before && !before.mute, '初始 tap 未静音原声');
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${before.key}`, { muted: true });
+  const t0 = Date.now();
+  let after;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 300));
+    after = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
+    if (after?.mute || Date.now() - t0 > 6000) break;
+  }
+  assert.ok(after?.mute, '节点静音 → tap mute=1（原声同步静音）');
+  await api('DELETE', `/api/profiles/${p.id}`);
+});

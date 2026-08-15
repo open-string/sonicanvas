@@ -113,6 +113,7 @@ export class RoutingEngine extends EventEmitter {
     const p = node.params;
     if (patch.volume !== undefined) p.volume = Math.min(1, Math.max(0, Number(patch.volume) || 0));
     if (patch.muted !== undefined) p.muted = !!patch.muted;
+    if (patch.pinned !== undefined) p.pinned = !!patch.pinned;
     if (patch.mono !== undefined && node.type === 'source') p.mono = !!patch.mono;
     if (patch.name !== undefined) {
       const n = String(patch.name).trim();

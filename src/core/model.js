@@ -101,6 +101,8 @@ export function createNode(spec = {}) {
     volume: clamp(spec.volume ?? 1, 0, 1),
     muted: !!spec.muted,
   };
+  // 手动添加的节点带 pinned：GUI 的自动隐藏逻辑永不移除
+  if (spec.pinned !== undefined) params.pinned = !!spec.pinned;
   if (kind === 'filter') {
     params.filterType = FILTER_TYPES.includes(spec.filterType) ? spec.filterType : 'gain';
     params.freq = clamp(spec.freq ?? 1000, 20, 20000);

@@ -273,6 +273,18 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .flow-g.vsys-muted .flow-glow { opacity: 0 !important; }
 .flow-g.vsys-muted:hover .flow-path { stroke: rgba(139, 149, 165, 0.6) !important; }
 
+/* 系统录音链路（红色实线，同原声连线色系）：输入设备 ⇢ 正在录音的应用。
+ * 点击 = 静音/恢复声卡输入；灰线 = 已静音（该设备全部录音静音） */
+.flow-path.flow-live { stroke: rgba(240, 78, 94, 0.7); stroke-width: 2; }
+.flow-g.flowing .flow-path.flow-live { stroke: var(--rec); }
+.flow-glow.flow-live { stroke: var(--rec); }
+.flow-g.live-muted .flow-path { stroke: rgba(139, 149, 165, 0.3) !important; }
+.flow-g.live-muted .flow-glow { opacity: 0 !important; }
+.flow-g.live-muted:hover .flow-path { stroke: rgba(139, 149, 165, 0.6) !important; }
+
+/* 流动圆点：淡入淡出平滑（停止时原地隐去，不回跳） */
+.flow-dot { transition: opacity 0.35s ease; }
+
 /* ---------- 节点卡片（源/处理/输出统一绝对定位） ---------- */
 .card, .pnode {
   position: absolute; width: 230px;
@@ -290,6 +302,9 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .card:hover, .pnode:hover { border-color: var(--line-strong); }
 .card.dragging, .pnode.dragging { box-shadow: var(--shadow-2); cursor: grabbing; z-index: 30; border-color: var(--accent); }
 .card.muted, .pnode.muted { opacity: 0.55; }
+/* 自动显示的节点（活动停止后自动移除）：虚线边框区分手动添加 */
+.card.auto-node, .pnode.auto-node { border-style: dashed; border-color: rgba(139, 149, 165, 0.5); }
+.card.auto-node:hover, .pnode.auto-node:hover { border-color: var(--line-strong); }
 .card.highlight, .pnode.highlight { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 4px 20px rgba(76, 141, 255, 0.18); }
 .card, .pnode { cursor: default; }
 
@@ -471,7 +486,7 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 .seg button:hover { color: var(--text); }
 .seg button.active { background: var(--elevated); color: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); font-weight: 600; }
-.pop-body { overflow-y: auto; padding: 8px; flex: 1; }
+.pop-body { overflow-y: auto; padding: 8px; flex: 1; height: 336px; }
 .pop-item {
   display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r-btn);
   cursor: pointer; border: 1px solid transparent; transition: all var(--t-fast);

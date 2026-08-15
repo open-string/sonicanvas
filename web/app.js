@@ -171,8 +171,33 @@ function ensureSelection() {
 }
 const selectedProfile = () => state.profiles.find((p) => p.id === state.selectedId) || null;
 
-const inPorts = (n) => (n.type === 'output' ? n.channels : n.type === 'processor' ? n.inChannels : n.kind === 'application' ? n.inChannels || 2 : 0);
-const outPorts = (n) => (n.type === 'source' ? n.channels : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : n.kind === 'device' && n.params?.capture ? (n.params.captureChannels || 2) : 0);
+/** 真实通道数：设备节点端口数 = 声卡实际输入/输出通道（physical 携带，缺失回退配置）。 */
+function physCh(dir, refId) {
+  const list = dir === 'in' ? state.physical.inputs : state.physical.outputs;
+  const e = (list || []).find((x) => x.id === refId);
+  return e?.channels;
+}
+
+/** 应用节点实时输入通道数：录音来源声卡的真实通道数（无则回退节点配置）。 */
+function appInCh(n) {
+  const info = state.apps.find((a) => a.name === n.ref?.name);
+  return info?.recording && info.inputDeviceInfo?.[0]?.channels
+    ? Math.max(1, info.inputDeviceInfo[0].channels)
+    : (n.inChannels || 2);
+}
+
+/** 应用节点实时输出通道数：播放去向设备的最大通道数（无则回退节点配置）。 */
+function appOutCh(n) {
+  const info = state.apps.find((a) => a.name === n.ref?.name);
+  if (info?.playing) {
+    const m = Math.max(0, ...(info.outputDeviceInfo || []).map((d) => d.channels || 0));
+    if (m > 0) return m;
+  }
+  return n.channels || 2;
+}
+
+const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.channels) : n.type === 'processor' ? n.inChannels : n.kind === 'application' ? appInCh(n) : 0);
+const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOutCh(n) : (physCh('in', n.ref?.id) || n.channels)) : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : n.kind === 'device' && n.params?.capture ? (n.params.captureChannels || 2) : 0);
 const nodeLabel = (n) => (n.type === 'processor' ? n.params?.name || kindMeta[n.kind].label : n.ref?.name || kindMeta[n.kind].label);
 const portLabel = (total, c) => (total === 2 && c < 2 ? (c === 0 ? 'L' : 'R') : String(c + 1));
 
@@ -211,6 +236,7 @@ function afterRender() {
   drawFlows();
   markConnectedPorts();
   bindMeterDom();
+  startMeters(); // 重渲染后恢复动画循环（闲置期间录音/播放开始时也能立即流动）
   bindCanvasScroll();
   if (popover) { const a = $(popover.selector); if (a) positionPopover(a, popover.el); }
 }
@@ -304,12 +330,13 @@ function canvasEmptyHtml() {
 
 const MAX_GUI_PORTS = 16;
 
-/** 应用节点输入端口：录音中或已有入边时显示（否则隐藏 —— 没在录音送不进去）。 */
+/** 应用节点输入端口：录音中或已有入边时显示（否则隐藏 —— 没在录音送不进去）。
+ *  端口数 = 录音来源声卡通道数，与录音连线一一对应。 */
 function appInPortsHtml(n, p) {
   const info = state.apps.find((a) => a.name === n.ref.name);
   const wired = (p?.edges || []).some((e) => e.to.node === n.id);
   if (!(info?.recording || wired)) return '';
-  return portsHtml({ ...n, inChannels: 2 }, 'in');
+  return portsHtml({ ...n, inChannels: appInCh(n) }, 'in');
 }
 
 function portsHtml(node, dir) {
@@ -348,28 +375,32 @@ function sourceCardHtml(n, p) {
   const meta = kindMeta[n.kind] || kindMeta.input;
   const app = n.kind === 'application';
   const appInfo = app && state.apps.find((a) => a.name === n.ref.name);
-  const recBadge = appInfo?.recording ? '<span class="rec-badge" title="应用正在录音（消费输入设备）— 可将音频连入其输入端口">REC</span>' : '';
+  const recBadge = appInfo?.recording ? '<span class="rec-badge" title="应用正在录音（消费输入设备）— 点击红色录音连线可静音该声卡输入">REC</span>' : '';
   const vol = n.params.volume;
   const muted = n.params.muted;
   const pos = nodePos(p, n);
+  // 输入设备节点：音量/静音 = 系统设备输入控制（双向同步）；不支持音量的设备只留静音
+  const inputEntry = n.kind === 'input' ? (state.physical.inputs || []).find((x) => x.id === n.ref?.id) : null;
+  const devCtl = inputEntry ? devCtlHtml(inputEntry.hwId, 'input', inputEntry) : '';
   return `
-  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${app ? 'has-in-ports' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${app ? 'has-in-ports' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${app ? appInPortsHtml(n, p) : ''}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, meta.icon, n.ref?.name || kindMeta.application.label, recBadge)}
+    ${inputEntry ? devCtl : `
     <div class="card-controls">
       <div class="vol">
         <input type="range" min="0" max="100" value="${pct(vol)}" data-action="vol" data-node="${n.id}"
           style="--fill:${pct(vol)}%" ${muted ? 'disabled' : ''} aria-label="${esc(n.ref?.name)} 音量" />
         <span class="vol-val">${pct(vol)}%</span>
       </div>
-      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}" title="静音该源">${muted ? '已静音' : '静音'}</button>
-    </div>
+      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}" title="${app ? '静音该源与应用原声（默认输出不再出声）' : '静音该源'}">${muted ? '已静音' : '静音'}</button>
+    </div>`}
+    ${app ? '' : `
     <div class="card-controls" style="flex-wrap:wrap">
       <button class="btn sm ghost ${n.params.mono ? 'toggled' : ''}" data-action="mono" data-node="${n.id}"
         title="所有声道混合为单声道后复制到每个输出端口">${n.params.mono ? tiny(ICON.check, 11) + ' ' : ''}单声道</button>
-      ${app ? '<span class="hint" title="红色实线 = 原声 → 系统默认输出，点击连线静音/恢复">原声连线见画布</span>' : ''}
-    </div>
+    </div>`}
     <div class="card-meter dual" title="节点输出电平">
       <span class="dm"><i data-meter="nd-${n.id}-L"></i><span class="peak" data-peak="nd-${n.id}-L"></span></span>
       <span class="dm"><i data-meter="nd-${n.id}-R"></i><span class="peak" data-peak="nd-${n.id}-R"></span></span>
@@ -377,26 +408,46 @@ function sourceCardHtml(n, p) {
   </div>`;
 }
 
+/** 系统设备控件行：音量/静音与系统设置双向同步；音量 null（设备不支持）则不显示音量条。 */
+function devCtlHtml(hwId, scope, entry, label = '') {
+  if (!entry || hwId === undefined || hwId === null) return '';
+  const isIn = scope === 'input';
+  const vol = isIn ? entry.inVolume : entry.outVolume;
+  const muted = isIn ? entry.inputMuted : entry.outMuted;
+  const volHtml = (vol === null || vol === undefined) ? '' : `
+      <div class="vol">
+        <input type="range" min="0" max="100" value="${pct(vol)}" data-action="devvol" data-hwid="${hwId}" data-scope="${scope}"
+          style="--fill:${pct(vol)}%" aria-label="${esc(entry.name)} ${isIn ? '输入' : '输出'}音量（系统同步）" />
+        <span class="vol-val">${pct(vol)}%</span>
+      </div>`;
+  const muteHtml = `
+      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="devmute" data-hwid="${hwId}" data-scope="${scope}"
+        title="${isIn ? '静音该设备输入（此设备的全部录音静音，系统同步）' : '静音该设备输出（系统静音同步）'}">${muted ? '已静音' : '静音'}</button>`;
+  if (!volHtml && !muteHtml.trim()) return '';
+  return `<div class="card-controls" style="flex-wrap:wrap">${label ? `<span class="hint">${label}</span>` : ''}${volHtml}${muteHtml}</div>`;
+}
+
 function outputCardHtml(n) {
-  const vol = n.params.volume;
-  const muted = n.params.muted;
   const p = selectedProfile();
   const pos = nodePos(p, n);
   const cap = !!n.params?.capture;
   const devIcon = cap ? ICON.cast : ICON.speaker;
+  // 系统设备控制：输出侧（双向设备再加输入侧），与系统音量/静音双向同步
+  const outEntry = (state.physical.outputs || []).find((x) => x.id === n.ref?.id);
+  const outCtl = devCtlHtml(outEntry?.hwId, 'output', outEntry);
+  let inCtl = '';
+  if (cap) {
+    const capId = n.params.captureRef?.id || n.ref?.id?.replace(/_out$/, '_in');
+    const inEntry = (state.physical.inputs || []).find((x) => x.id === capId);
+    inCtl = devCtlHtml(inEntry?.hwId, 'input', inEntry, '采集');
+  }
   return `
-  <div class="card kind-device ${muted ? 'muted' : ''} has-in-ports" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-device has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${cap ? portsHtml(n, 'out') : ''}
     ${nodeHeadHtml(n, devIcon, (n.ref?.name || '输出设备').replace(/ \((Input|Output)\)$/, ''))}
-    <div class="card-controls">
-      <div class="vol">
-        <input type="range" min="0" max="100" value="${pct(vol)}" data-action="vol" data-node="${n.id}"
-          style="--fill:${pct(vol)}%" ${muted ? 'disabled' : ''} aria-label="${esc(n.ref?.name)} 音量" />
-        <span class="vol-val">${pct(vol)}%</span>
-      </div>
-      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}">${muted ? '已静音' : '静音'}</button>
-    </div>
+    ${outCtl}
+    ${inCtl}
     ${cap ? `<div class="hint" style="margin-top:4px">双向设备：左入 = 播放（其他应用可录），右出 = 采集</div>` : ''}
     <div class="card-meter dual" title="${cap ? '采集输出电平' : '节点输入电平'}">
       <span class="dm"><i data-meter="nd-${n.id}-L"></i><span class="peak" data-peak="nd-${n.id}-L"></span></span>
@@ -453,7 +504,7 @@ function procNodeHtml(n) {
       </div>`;
   }
   return `
-  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''}" style="left:${x}px;top:${y}px" data-node="${n.id}" data-proc>
+  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${x}px;top:${y}px" data-node="${n.id}" data-proc>
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, meta.icon, nodeLabel(n))}
@@ -520,9 +571,9 @@ async function applyTemplate(id) {
       const mic = state.physical.inputs.find((x) => !x.virtual) || state.physical.inputs[0];
       const spk = state.physical.outputs.find((x) => !x.virtual) || state.physical.outputs[0];
       if (!mic || !spk) throw new Error('未找到物理输入/输出设备');
-      const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic.id, name: mic.name }, volume: 0.85, x: 36, y: 36 });
-      const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: '主混音', channels: 2, x: 390, y: 36 });
-      const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: spk.id, name: spk.name }, volume: 0.9, x: 780, y: 36 });
+      const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic.id, name: mic.name }, pinned: true, volume: 0.85, x: 36, y: 36 });
+      const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: '主混音', channels: 2, pinned: true, x: 390, y: 36 });
+      const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: spk.id, name: spk.name }, pinned: true, volume: 0.9, x: 780, y: 36 });
       await connectAll(p.id, src, mix);
       await connectAll(p.id, mix, out);
       toast('模板就绪：麦克风 → 混音器 → 输出，可再加录音机');
@@ -531,7 +582,7 @@ async function applyTemplate(id) {
     if (id === 'app') {
       const p = await api('POST', '/api/profiles', { name: '应用录音' });
       state.selectedId = p.id;
-      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: '录音机', inChannels: 2, x: 390, y: 36 });
+      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: '录音机', inChannels: 2, pinned: true, x: 390, y: 36 });
       state.addTab = 'app';
       toast('Profile 已创建 — 点击要捕获的应用，将自动接到录音机');
       render();
@@ -552,17 +603,20 @@ async function applyTemplate(id) {
   });
 }
 
-/** 声道对齐批量连线（身份映射，取两侧较小的声道数）。 */
+/** 声道对齐批量连线（身份映射，取两侧较小的声道数）。返回创建的边（供自动管理跟踪）。 */
 async function connectAll(profileId, from, to) {
   const n = Math.min(outPorts(from), inPorts(to));
+  const created = [];
   for (let c = 0; c < n; c++) {
     try {
-      await api('POST', `/api/profiles/${profileId}/edges`, { from: { node: from.id, ch: c }, to: { node: to.id, ch: c } });
+      const edge = await api('POST', `/api/profiles/${profileId}/edges`, { from: { node: from.id, ch: c }, to: { node: to.id, ch: c } });
+      if (edge?.id) created.push(edge.id);
     } catch (err) {
       if (!/已存在/.test(err.message)) console.warn('connectAll:', err.message, from.id, '->', to.id, 'ch', c);
       /* 已存在等情形跳过 */
     }
   }
+  return created;
 }
 
 /** 新增节点后的自动接线：唯一可配对端时按声道对齐连接。 */
@@ -582,24 +636,35 @@ async function autoWire(profileId, node) {
 
 const userRemoved = new Set(); // `${profileId}|${kind}|${ref}` — 用户删除过的节点，本次会话不再自动加载
 const autoEdgeRemoved = new Set(); // `${profileId}|${fromRef}->${toRef}` — 用户删除过的自动连线，不再自动接回
+const AUTO_HIDE_MS = 0; // 自动节点：活动一停立即隐藏（下一次事件巡检即移除）
+const autoNodes = new Map(); // nodeKey -> { profileId, nodeId, lastActive } — 自动创建的节点（可自动隐藏）
+const autoEdges = new Map(); // edgeId -> true — 自动创建的连线（隐藏节点时一并撤掉）
 
 const nodeKey = (n) => `${n.kind}|${n.kind === 'application' ? n.ref?.name : n.ref?.id}`;
 
-/** 泳道下一个可用 y（避免与已有节点重叠）。 */
+/** 自动显示的节点（自动添加、活动停止后移除）— 用于虚线边框区分手动添加。 */
+const isAutoNode = (n) => !n.params?.pinned && autoNodes.has(nodeKey(n));
+
+/** 泳道下一个可用 y：水平带（约一张卡宽）内有节点的都算同泳道，向下堆叠避免重叠。 */
 function laneY(p, laneX) {
-  const ys = p.nodes.filter((n) => (n.x ?? -1) === laneX).map((n) => n.y ?? 0);
+  const ys = p.nodes.filter((n) => (n.x ?? -1) >= laneX && (n.x ?? -1) < laneX + 240).map((n) => n.y ?? 0);
   return ys.length ? Math.max(...ys) + 172 : 36;
 }
 
-/** 确保某设备/应用在画布上有节点（用户删除过或已存在则跳过）。 */
-async function ensureNode(p, spec, key) {
+/** 确保某设备/应用在画布上有节点（用户删除过或已存在则跳过；新建的登记为自动节点）。
+ *  opts.lane：泳道 x —— 播放应用/麦克风设备 36（左）、录音应用 390（中）、输出设备 780（右）。 */
+async function ensureNode(p, spec, key, opts = {}) {
   if (userRemoved.has(`${p.id}|${key}`)) return null;
   const exists = p.nodes.some((n) => nodeKey(n) === key);
   if (exists) return null;
-  const lane = spec.kind === 'application' || spec.kind === 'input' ? 36 : 780;
+  const lane = opts.lane ?? (spec.kind === 'application' || spec.kind === 'input' ? 36 : 780);
   const body = { ...spec, x: lane, y: laneY(p, lane) };
+  // 输入设备节点：输出端口数 = 该声卡真实输入通道数（连线与通道一一对应）
+  if (spec.kind === 'input' && opts.channels) body.channels = opts.channels;
+  if (spec.kind === 'application') body.inChannels = opts.inChannels || 2;
   const node = await api('POST', `/api/profiles/${p.id}/nodes`, body);
   p.nodes.push(node);
+  autoNodes.set(key, { profileId: p.id, nodeId: node.id, lastActive: Date.now() });
   return node;
 }
 
@@ -608,6 +673,13 @@ async function ensureDefaultOutputNode(p) {
   const def = state.physical.outputs.find((o) => o.default);
   if (!def || !p.nodes.some((n) => n.kind === 'application')) return null;
   return ensureNode(p, { kind: 'device', device: { id: def.id, name: def.name } }, `device|${def.id}`);
+}
+
+/** 连线是否符合自动送音模式（输入设备 → 应用）。用于识别未被用户采纳的存量节点。 */
+function isAutoFeedEdge(p, e) {
+  const f = p.nodes.find((x) => x.id === e.from.node);
+  const t = p.nodes.find((x) => x.id === e.to.node);
+  return f?.kind === 'input' && t?.kind === 'application';
 }
 
 let autoLoading = false;
@@ -636,9 +708,14 @@ async function autoLoadOnce(p) {
     const fresh = selectedProfile();
     if (!fresh || fresh.id !== p.id) return;
     let changed = false;
-    // 正在发声或录音的应用 → 源节点；录音应用自动接上其真实录音来源设备
+    const now = Date.now();
+
+    // 正在发声或录音的应用 → 源节点（录音应用居中：左输入设备 → 中应用送音 → 右输出）；
+    // 录音应用自动接上其真实录音来源设备
     for (const a of (apps || []).filter((x) => x.audioActive || x.recording)) {
-      const node = await ensureNode(fresh, { kind: 'application', app: a.name }, `application|${a.name}`).catch(() => null);
+      const srcInfo = a.recording ? ((a.inputDeviceInfo || [])[0] ?? null) : null;
+      const node = await ensureNode(fresh, { kind: 'application', app: a.name },
+        `application|${a.name}`, { inChannels: srcInfo?.channels || 2, lane: a.recording ? 390 : 36 }).catch(() => null);
       if (node) changed = true;
       if (!a.recording) continue;
       // 录音来源只认进程设备列表（CoreAudio 'pdv#'）；拿不到就不连线，环回/虚拟来源不回接
@@ -647,24 +724,80 @@ async function autoLoadOnce(p) {
       const srcEntry = phys.find((x) => !x.virtual && realHw.includes(x.hwId));
       if (!srcEntry) continue;
       const devNode = fresh.nodes.find((n) => n.kind === 'input' && n.ref?.id === srcEntry.id)
-        || (await ensureNode(fresh, { kind: 'input', device: { id: srcEntry.id, name: srcEntry.name } }, `input|${srcEntry.id}`).catch(() => null));
+        || (await ensureNode(fresh, { kind: 'input', device: { id: srcEntry.id, name: srcEntry.name } },
+          `input|${srcEntry.id}`, { channels: srcEntry.channels || 2 }).catch(() => null));
       if (devNode) changed = true;
       const appNode = fresh.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
       if (!devNode || !appNode) continue;
+      // 通道数对应：存量输入节点无连线且通道数 ≠ 声卡实际 → 同步（pruneEdges 安全）
+      if (devNode.channels !== (srcEntry.channels || 2)
+        && !fresh.edges.some((e) => e.from.node === devNode.id || e.to.node === devNode.id)) {
+        await api('PATCH', `/api/profiles/${fresh.id}/nodes/${devNode.id}`, { channels: srcEntry.channels || 2 }).catch(() => {});
+        devNode.channels = srcEntry.channels || 2;
+        changed = true;
+      }
       const wireKey = `${fresh.id}|${srcEntry.id}->${a.name}`;
       const wired = fresh.edges.some((e) => e.from.node === devNode.id && e.to.node === appNode.id);
       if (!wired && !autoEdgeRemoved.has(wireKey)) {
-        await connectAll(fresh.id, devNode, appNode);
-        changed = true;
+        const created = await connectAll(fresh.id, devNode, { ...appNode, inChannels: appInCh(appNode) });
+        for (const id of created) autoEdges.set(id, true);
+        if (created.length) {
+          fresh.edges.push(...(await api('GET', `/api/profiles/${fresh.id}`)).edges.filter((e) => created.includes(e.id)));
+          changed = true;
+        }
       }
     }
     // 默认输出设备 → 输出节点（应用原声虚拟连线的落点）
     const defNode = await ensureDefaultOutputNode(fresh).catch(() => null);
     if (defNode) changed = true;
-    // 正在使用中的输入设备（如被占用的麦克风）→ 源节点
-    for (const d of (physical?.inputs || []).filter((x) => x.running && !x.virtual)) {
-      const node = await ensureNode(fresh, { kind: 'input', device: { id: d.id, name: d.name } }, `input|${d.id}`).catch(() => null);
+    // 正在被应用录音的输入设备 → 源节点（用 apps 的录音来源驱动 ——
+    // 设备 running 标志会被 wavway 自身的采集端点污染，导致节点永不隐藏）
+    const recSrcHw = new Set();
+    for (const a of apps || []) {
+      if (!a.recording) continue;
+      for (const d of a.inputDeviceInfo || []) recSrcHw.add(d.id);
+    }
+    for (const d of (physical?.inputs || []).filter((x) => recSrcHw.has(x.hwId) && !x.virtual)) {
+      const node = await ensureNode(fresh, { kind: 'input', device: { id: d.id, name: d.name } },
+        `input|${d.id}`, { channels: d.channels || 2 }).catch(() => null);
       if (node) changed = true;
+    }
+
+    // 存量自动节点登记（此前会话自动创建）：无用户接线（无边或仅自动送音模式）→ 可自动隐藏。
+    // 手动添加（pinned）的节点永不接管；任何非自动模式的连线都视为用户采纳。
+    for (const n of fresh.nodes) {
+      if (n.kind !== 'application' && n.kind !== 'input') continue;
+      if (n.params?.pinned) continue;
+      const key = nodeKey(n);
+      if (autoNodes.has(key) || userRemoved.has(`${fresh.id}|${key}`)) continue;
+      const touching = fresh.edges.filter((e) => e.from.node === n.id || e.to.node === n.id);
+      if (touching.some((e) => !isAutoFeedEdge(fresh, e))) continue;
+      autoNodes.set(key, { profileId: fresh.id, nodeId: n.id, lastActive: Date.now() });
+    }
+
+    // 自动节点生命周期：活跃键集合（应用发声/录音、录音来源输入设备、默认输出在应用存在期间）
+    const activeKeys = new Set();
+    for (const a of (apps || []).filter((x) => x.audioActive || x.recording)) activeKeys.add(`application|${a.name}`);
+    for (const d of (physical?.inputs || []).filter((x) => recSrcHw.has(x.hwId))) activeKeys.add(`input|${d.id}`);
+    const defOut = (physical?.outputs || []).find((o) => o.default);
+    if (defOut && fresh.nodes.some((n) => n.kind === 'application')) activeKeys.add(`device|${defOut.id}`);
+    for (const [key, info] of autoNodes) {
+      if (activeKeys.has(key)) { info.lastActive = now; continue; }
+      if (now - info.lastActive < AUTO_HIDE_MS) continue;
+      const cur = selectedProfile();
+      const node = cur && cur.id === info.profileId ? cur.nodes.find((n) => n.id === info.nodeId) : null;
+      if (!node) { autoNodes.delete(key); continue; }
+      if (node.params?.pinned) { autoNodes.delete(key); continue; } // 手动添加：不隐藏
+      // 用户采纳判定：存在非自动创建且不属自动送音模式的连线 → 保留并停止跟踪
+      const touching = cur.edges.filter((e) => e.from.node === node.id || e.to.node === node.id);
+      if (touching.some((e) => !autoEdges.has(e.id) && !isAutoFeedEdge(cur, e))) { autoNodes.delete(key); continue; }
+      for (const e of touching) {
+        autoEdges.delete(e.id);
+        await api('DELETE', `/api/profiles/${cur.id}/edges/${e.id}`).catch(() => {});
+      }
+      autoNodes.delete(key);
+      await api('DELETE', `/api/profiles/${cur.id}/nodes/${node.id}`).catch(() => {});
+      changed = true;
     }
     if (changed) {
       await refreshProfiles();
@@ -703,16 +836,21 @@ function drawFlows() {
     const label = fromNode && toNode
       ? `${nodeLabel(fromNode)} · ${portLabel(outPorts(fromNode), edge.from.ch)} → ${nodeLabel(toNode)} · ${portLabel(inPorts(toNode), edge.to.ch)}（点击断开）`
       : '信号连线（点击断开）';
-    makeFlow(edge.id, `kind-${fromNode?.kind || 'input'}`, a.x, a.y, b.x, b.y, svg, label, edge.from.node);
+        makeFlow(edge.id, `kind-${fromNode?.kind || 'input'}`, a.x, a.y, b.x, b.y, svg, label, edge.from.node,
+          { syncKey: `${edge.from.node}->${edge.to.node}` });
   }
   // 应用原声虚拟连线：应用输出端口 → 系统默认输出节点的输入端口（按声道）。
+  // 只为「正在播放」的应用绘制（没在播放就没有原声可路由）。
   // 连线不断开删除：点击切换 灰=原应用静音 / 亮=原声正常输出。
   const defOut = state.physical.outputs.find((o) => o.default);
   const tNode = defOut ? byId.get(p.nodes.find((n) => n.kind === 'device' && n.ref?.id === defOut.id)?.id) : null;
   if (defOut && tNode) {
     for (const n of p.nodes) {
       if (n.kind !== 'application') continue;
-      const muted = n.ref.muteOriginal === true;
+      const info = state.apps.find((a) => a.name === n.ref?.name);
+      if (!info?.playing) continue;
+      // 节点静音 = 原声也静音（tap mutedWhenTapped），与 muteOriginal 任一生效即灰线
+      const muted = n.ref.muteOriginal === true || n.params.muted === true;
       const chans = Math.min(outPorts(n), inPorts(tNode));
       for (let ch = 0; ch < chans; ch++) {
         const fromEl = portEl(n.id, 'out', ch);
@@ -723,7 +861,35 @@ function drawFlows() {
         const label = muted
           ? `${n.ref.name} 原声已静音（点击红色连线恢复）`
           : `${n.ref.name} 原声 → ${tNode.ref.name} · ${portLabel(inPorts(tNode), ch)}（点击连线静音原应用）`;
-        makeFlow(`vsys-${n.id}-${ch}`, 'flow-vsys', a.x, a.y, b.x, b.y, svg, label, n.id, { virtual: true, muted, animate: !muted });
+        makeFlow(`vsys-${n.id}-${ch}`, 'flow-vsys', a.x, a.y, b.x, b.y, svg, label, n.id, { virtual: true, muted, animate: !muted, syncKey: `vsys-${n.id}` });
+      }
+    }
+  }
+  // 系统录音链路（红色虚线，同原声连线色系）：输入设备节点 ⇢ 正在录音的应用节点。
+  // 按来源声卡通道数逐声道画线；点击 = 静音/恢复该声卡输入（灰线 = 已静音）。
+  for (const a of state.apps) {
+    if (!a.recording) continue;
+    const appNode = p.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
+    if (!appNode) continue;
+    for (const info of (a.inputDeviceInfo || []).slice(0, 2)) {
+      const entry = (state.physical.inputs || []).find((x) => x.hwId === info.id);
+      if (!entry) continue;
+      const devNode = p.nodes.find((n) => n.kind === 'input' && n.ref?.id === entry.id)
+        || p.nodes.find((n) => n.kind === 'device' && n.params?.capture && n.params.captureRef?.id === entry.id);
+      if (!devNode || devNode.id === appNode.id) continue;
+      const muted = !!entry.inputMuted;
+      const chans = Math.max(1, Math.min(info.channels || 2, outPorts(devNode), appInCh(appNode)));
+      for (let ch = 0; ch < chans; ch++) {
+        const fromEl = portEl(devNode.id, 'out', ch);
+        const toEl = portEl(appNode.id, 'in', ch);
+        if (!fromEl || !toEl) continue;
+        const c1 = centerOf(fromEl, base);
+        const c2 = centerOf(toEl, base);
+        makeFlow(`live-${a.pid}-${info.id}-${ch}`, 'flow-live', c1.x, c1.y, c2.x, c2.y, svg,
+          muted
+            ? `系统录音链路（已静音）：${a.name} ←「${info.name}」— 点击恢复声卡输入`
+            : `系统录音链路：${a.name} 正在从「${info.name}」采集${info.channels ? `（${info.channels}ch @ ${freqText(info.rate)}Hz）` : ''} — 点击静音该声卡输入`,
+          devNode.id, { live: true, to: appNode.id, muted, hwId: info.id, animate: !muted, syncKey: `live-${a.pid}-${info.id}` });
       }
     }
   }
@@ -737,16 +903,20 @@ function centerOf(el, base) {
 }
 
 function makeFlow(key, cls, x1, y1, x2, y2, svg, label, fromNode, opts = {}) {
-  const { virtual = false, muted = false, animate = true } = opts;
+  const { virtual = false, muted = false, animate = true, live = false, to = '', hwId = '', syncKey = '' } = opts;
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   const g = document.createElementNS(SVGNS, 'g');
   g.classList.add('flow-g');
-  if (muted) g.classList.add('vsys-muted');
+  if (muted) g.classList.add(virtual ? 'vsys-muted' : 'live-muted');
   g.dataset.key = key;
   g.dataset.from = fromNode || '';
+  g.dataset.to = to || '';
   g.dataset.label = label || '';
   g.dataset.virtual = virtual ? '1' : '';
+  g.dataset.live = live ? '1' : '';
+  g.dataset.hwId = hwId === '' ? '' : String(hwId);
+  g.dataset.muted = muted ? '1' : '';
   const glow = document.createElementNS(SVGNS, 'path');
   glow.setAttribute('d', dstr);
   glow.setAttribute('class', `flow-glow ${cls}`);
@@ -768,9 +938,11 @@ function makeFlow(key, cls, x1, y1, x2, y2, svg, label, fromNode, opts = {}) {
   }
   svg.appendChild(g);
   if (!animate) return;
+  // acc = 流动相位（按帧推进）；disp = 平滑电平；force = 录音链路恒有流动感；
+  // syncKey = 同组连线（同一连接的各声道）共享相位 → 左右声道动画完全同步
   let h = 0;
-  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) % 997;
-  flowEls[key] = { g, path, glow, dot: g.querySelector('.flow-dot'), len: path.getTotalLength(), phase: h / 997 };
+  for (const ch of (syncKey || key)) h = (h * 31 + ch.charCodeAt(0)) % 997;
+  flowEls[key] = { g, path, glow, dot: g.querySelector('.flow-dot'), len: path.getTotalLength(), acc: h / 997, disp: 0, force: live && !muted };
 }
 
 /** 已连接的端口加实心标记。 */
@@ -795,6 +967,9 @@ function activateFlow(hitEl) {
   const p = selectedProfile();
   if (g.dataset.virtual === '1') {
     $(`.card[data-node="${g.dataset.from}"]`)?.classList.add('highlight');
+  } else if (g.dataset.live === '1') {
+    $(`.card[data-node="${g.dataset.from}"], .pnode[data-node="${g.dataset.from}"]`)?.classList.add('highlight');
+    $(`.card[data-node="${g.dataset.to}"], .pnode[data-node="${g.dataset.to}"]`)?.classList.add('highlight');
   } else {
     const edge = p?.edges.find((e) => e.id === g.dataset.key);
     if (edge) {
@@ -1060,6 +1235,7 @@ function stopMeters() {
   meterTimer = null;
 }
 
+let flowPrevT = 0;
 function meterFrame(t) {
   let anySignal = false;
   for (const key in meterDom) {
@@ -1081,23 +1257,24 @@ function meterFrame(t) {
       dom.peak.style.left = `calc(${pw}% - 1.5px)`;
     }
   }
+  // 连线动画：电平平滑 + 相位按 dt 推进 —— 速度连续，信号停止圆点原地淡出（不回跳中点）
+  const dt = flowPrevT ? Math.min(0.1, Math.max(0, (t - flowPrevT) / 1000)) : 0.016;
+  flowPrevT = t;
   for (const [key, f] of Object.entries(flowEls)) {
-    const lvl = meterTargets[`flow-${key}`] || 0;
-    const active = lvl > 0.004;
+    let target = meterTargets[`flow-${key}`] || 0;
+    if (f.force) target = Math.max(target, 0.3); // 录音链路：录音中恒有流动
+    f.disp += (target - f.disp) * Math.min(1, dt * 10);
+    const active = f.disp > 0.004;
+    if (active) anySignal = true;
     f.g.classList.toggle('flowing', active);
-    f.glow.style.opacity = active ? (0.1 + 0.32 * Math.min(1, Math.sqrt(lvl))).toFixed(3) : '0';
-    f.dot.setAttribute('r', (2.1 + 1.1 * Math.min(1, Math.sqrt(lvl))).toFixed(2));
-    if (!reduceMotion) {
-      if (active) {
-        const tt = ((t / 1000) * (0.22 + 0.35 * Math.min(1, Math.sqrt(lvl))) + f.phase) % 1;
-        const p = f.path.getPointAtLength(tt * f.len);
-        f.dot.setAttribute('cx', p.x);
-        f.dot.setAttribute('cy', p.y);
-      } else {
-        const p = f.path.getPointAtLength(f.len * 0.5);
-        f.dot.setAttribute('cx', p.x);
-        f.dot.setAttribute('cy', p.y);
-      }
+    f.glow.style.opacity = active ? (0.1 + 0.32 * Math.min(1, Math.sqrt(f.disp))).toFixed(3) : '0';
+    f.dot.setAttribute('r', (2.1 + 1.1 * Math.min(1, Math.sqrt(f.disp))).toFixed(2));
+    f.dot.style.opacity = active ? '1' : '0';
+    f.acc = (f.acc + dt * (0.22 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
+    if (!reduceMotion && active) {
+      const pt = f.path.getPointAtLength(f.acc * f.len);
+      f.dot.setAttribute('cx', pt.x);
+      f.dot.setAttribute('cy', pt.y);
     }
   }
   if (!anySignal) {
@@ -1224,7 +1401,7 @@ function renderPopover() {
   el.innerHTML = `
     <div class="pop-head">
       <div class="pop-title">${ICON.plus} 添加节点 <span style="color:var(--text-3);font-weight:400">— 分类添加到自由画布</span></div>
-      ${state.addTab !== 'plugin' ? `<input class="pop-search" type="search" placeholder="搜索…" value="${esc(popSearch)}" aria-label="搜索" />` : ''}
+      <input class="pop-search" type="search" placeholder="搜索…" value="${esc(popSearch)}" aria-label="搜索" />
       <div class="seg" style="margin-top:9px" role="tablist" aria-label="节点分类">
         ${tabs.map(([id, label]) => `<button role="tab" aria-selected="${state.addTab === id}" tabindex="${state.addTab === id ? '0' : '-1'}" class="${state.addTab === id ? 'active' : ''}" data-action="add-tab" data-tab="${id}">${label}</button>`).join('')}
       </div>
@@ -1252,13 +1429,13 @@ function addBodyHtml() {
       ['mixer', ICON.flow, '混音器', '多条连线进同一输入端口即混音', 'var(--kind-mixer)'],
       ['filter', ICON.filter, '滤波器', '低通 / 高通 / 增益', 'var(--kind-filter)'],
       ['recorder', ICON.rec, '录音机', '录制输入总线为 WAV', 'var(--kind-recorder)'],
-    ];
-    return meta.map(([k, icon, name, desc, tint]) => `
+    ].filter(([, , name, desc]) => `${name}${desc}`.toLowerCase().includes(q));
+    return `${meta.map(([k, icon, name, desc, tint]) => `
       <div class="pop-item" data-action="add-plugin" data-kind="${k}" role="button" tabindex="0">
         <span class="pi-icon" style="color:${tint}">${icon}</span>
         <span class="pi-name"><b>${name}</b><div class="pi-meta">${desc}</div></span>
         <span class="pi-add">${ICON.chev}</span>
-      </div>`).join('');
+      </div>`).join('')}` || '<div class="pop-empty">没有匹配的插件</div>';
   }
   if (state.addTab === 'app') {
     const sys = state.sysAudio || {};
@@ -1379,6 +1556,17 @@ document.addEventListener('click', async (e) => {
     if (g?.dataset.virtual === '1' && p) {
       const node = p.nodes.find((n) => n.id === g.dataset.from);
       if (node) await toggleSysLink(node);
+    } else if (g?.dataset.live === '1') {
+      // 系统录音链路（状态连线）：点击 静音/恢复 该声卡输入（对该设备全部录音进程生效）
+      const hwId = Number(g.dataset.hwId);
+      const muted = g.dataset.muted === '1';
+      await doAction(async () => {
+        const res = await api('POST', '/api/devices/mute', { hwId, mute: !muted });
+        toast(res.inputMuted ? '已静音声卡输入 — 此设备的全部录音静音' : '已恢复声卡输入');
+        const entry = (state.physical.inputs || []).find((x) => x.hwId === hwId);
+        if (entry) entry.inputMuted = res.inputMuted;
+        drawFlows(); // 即时反馈；SSE ambient 随后校准
+      });
     } else {
       const edge = p?.edges.find((x) => x.id === g?.dataset.key);
       if (edge && p) {
@@ -1431,7 +1619,7 @@ document.addEventListener('click', async (e) => {
       let body;
       let laneKind = 'output';
       if (cap === 'in') {
-        body = { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName } };
+        body = { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true };
         laneKind = 'source';
       } else if (cap === 'both') {
         body = {
@@ -1439,9 +1627,10 @@ document.addEventListener('click', async (e) => {
           device: { id: el.dataset.refId, name: el.dataset.refName },
           capture: true, captureChannels: 2,
           captureDevice: { id: el.dataset.capId, name: el.dataset.capName },
+          pinned: true,
         };
       } else {
-        body = { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName } };
+        body = { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true };
       }
       const lane = laneKind === 'source' ? 36 : 780;
       const cnt = p.nodes.filter((n) => (n.x ?? -1) >= lane && (n.x ?? -1) < lane + 40).length;
@@ -1457,7 +1646,7 @@ document.addEventListener('click', async (e) => {
     if (el.classList.contains('added')) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, x: 36, y: 36 + cnt * 168 });
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: 36, y: 36 + cnt * 168 });
       toast(`已添加应用 <code>${esc(el.dataset.refName)}</code>`);
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -1472,7 +1661,7 @@ document.addEventListener('click', async (e) => {
     closePopover();
     await doAction(async () => {
       const idx = p.nodes.filter((n) => n.type === 'processor').length;
-      const spec = { kind: el.dataset.kind, x: 390, y: 36 + (idx % 3) * 190 };
+      const spec = { kind: el.dataset.kind, pinned: true, x: 390, y: 36 + (idx % 3) * 190 };
       if (spec.kind === 'filter') spec.filterType = 'lowpass';
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       toast(`已添加${kindMeta[spec.kind].label}插件，从端口拖出连线`);
@@ -1505,6 +1694,23 @@ document.addEventListener('click', async (e) => {
       await api('DELETE', `/api/profiles/${p.id}/nodes/${el.dataset.node}`);
       if (node) userRemoved.add(`${p.id}|${nodeKey(node)}`);
       toast(`已移除 ${esc(nodeLabel(node))}（相关连线一并删除，本次会话不再自动加载）`);
+    });
+    return;
+  }
+  if (action === 'devmute') {
+    // 系统设备静音（node ↔ 系统设置双向同步）
+    const hwId = Number(el.dataset.hwid);
+    const scope = el.dataset.scope === 'input' ? 'input' : 'output';
+    const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
+    const muted = scope === 'input' ? !!entry?.inputMuted : !!entry?.outMuted;
+    await doAction(async () => {
+      const res = await api('POST', '/api/devices/control', { hwId, scope, mute: !muted });
+      if (entry) {
+        if (scope === 'input') entry.inputMuted = !!res.mute;
+        else entry.outMuted = !!res.mute;
+      }
+      render();
+      toast(res.mute ? '已静音（系统设备同步）' : '已恢复（系统设备同步）');
     });
     return;
   }
@@ -1578,6 +1784,25 @@ document.addEventListener('pointerdown', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.matches('input[type="range"]')) interactingUntil = Date.now() + 800;
+  if (el.dataset.action === 'devvol') {
+    // 系统设备音量：即时标签 + 乐观更新 + 去抖写入（系统侧回事件校准）
+    const box = el.closest('.vol');
+    const val = box && box.querySelector('.vol-val');
+    if (val) val.textContent = el.value + '%';
+    el.style.setProperty('--fill', el.value + '%');
+    const hwId = Number(el.dataset.hwid);
+    const scope = el.dataset.scope;
+    const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
+    if (entry) {
+      if (scope === 'input') entry.inVolume = Number(el.value) / 100;
+      else entry.outVolume = Number(el.value) / 100;
+    }
+    clearTimeout(el._t);
+    el._t = setTimeout(async () => {
+      await doAction(() => api('POST', '/api/devices/control', { hwId, scope, volume: Number(el.value) / 100 }));
+    }, 180);
+    return;
+  }
   if (el.dataset.action === 'vol') {
     const box = el.closest('.vol');
     const val = box && box.querySelector('.vol-val');

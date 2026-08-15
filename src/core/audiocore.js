@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { listApps } from './physical.js';
 import { inPortCount, outPortCount } from './model.js';
 
 /** 定位 Swift 助手二进制（项目 bin/ 或 WAVWAY_AUDIO_HELPER 覆盖）。 */
@@ -18,11 +17,12 @@ export function defaultHelperCmd(root) {
  * playback, WAV recording) happens inside the core; this client only:
  *  - translates the wavway node/edge graph into `mix.set` (v2 协议)
  *  - keeps source/output endpoints in sync
- *  - 周期调和应用 PID（应用源只记名字，重启后自动重新挂载 tap）
+ *  - 调和应用 PID / 设备表 / 默认设备（全部核内查询 core.processes / core.devices，
+ *    事件驱动为主 —— 不再周期 spawn ww-audio 子进程连 HAL）
  *  - feeds core meters back into engine.levels (SSE/GUI unchanged)
  *  - forwards record/tone requests
  */
-const APP_RECONCILE_MS = 3000;
+const APP_RECONCILE_MS = 15000;
 
 export class AudioCore {
   constructor(engine, { helperCmd, logger = () => {} } = {}) {
@@ -44,6 +44,8 @@ export class AudioCore {
     this.appPids = new Map(); // 应用名 -> 当前 pid
     this._resolvedPids = new Map(); // 应用节点 id -> 已挂载 pid
     this._activeRecs = new Map(); // nodeId -> {key, startedAt}
+    this.defaults = null; // {input, output} 硬件 id（hello + defaults.changed 维护）
+    this.appListAt = 0; // appList 最后更新时间（/api/apps 缓存判断）
   }
 
   get available() {
@@ -73,6 +75,8 @@ export class AudioCore {
     this.started = true;
     const hello = await this.call('core.hello', {}, 10000);
     this.devices = hello.devices || [];
+    this.defaults = hello.defaults || null;
+    this.corePid = hello.pid || null; // 音频核自身 —— 进程表里过滤掉（它永远在录音/播放）
     this.ready = true;
     if (!this._wired) {
       // 图变更 → 重新编译（进程生命周期内只挂一次，重启监督不会重复注册）
@@ -152,6 +156,7 @@ export class AudioCore {
       this.engine.emit('apps', this.appList || []);
       this.scheduleSync();
     } else if (event === 'defaults.changed') {
+      this.defaults = { input: data?.input, output: data?.output };
       this.engine.emit('ambient', { kind: 'defaults', input: data?.input, output: data?.output });
     } else if (event === 'source.ended') {
       this.log(`core source ended: ${data?.key} (${data?.reason})`);
@@ -218,20 +223,72 @@ export class AudioCore {
 
   /* ---------------- 应用 PID 调和（应用重启后自动恢复路由） ---------------- */
 
-  /** 周期刷新应用 → pid 映射；变化时重新编译图（应用重启自动换 pid 重挂 tap）。 */
+  /** 刷新应用 → pid 映射（核内查询 core.processes，零子进程）。事件驱动为主，此处兜底。 */
   async _reconcileApps() {
-    let apps = [];
+    let procs;
     try {
-      apps = await listApps();
+      const res = await this.call('core.processes', {}, 10000);
+      procs = res.processes || [];
     } catch {
       return;
     }
-    this.applyApps(apps);
+    this.applyApps(procs);
+  }
+
+  /** /api/apps 等的数据源：缓存新鲜则直接用，否则核内查一次并落地。 */
+  async processesList(maxAgeMs = 3000) {
+    if (this.appListAt && Date.now() - this.appListAt < maxAgeMs) return this.appList || [];
+    if (!this.ready) return null;
+    try {
+      await this._reconcileApps();
+    } catch {
+      /* fall through to cache */
+    }
+    return this.appList || [];
+  }
+
+  /** /api/physical 刷新源：核内设备全量信息（含占用/默认/输入静音标志）。 */
+  async devicesList() {
+    if (!this.ready) return null;
+    try {
+      const res = await this.call('core.devices', {}, 8000);
+      if (Array.isArray(res.devices) && res.devices.length) this.devices = res.devices;
+      return this.devices;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 声卡输入静音（该设备全部录音进程生效）。核内执行并回填设备缓存。 */
+  async setDeviceInputMute(hwId, mute) {
+    if (!this.ready) throw new Error('audio core not running');
+    const res = await this.call('device.inputMute', { hwId, mute }, 5000);
+    const dev = this.devices.find((d) => d.id === hwId);
+    if (dev) dev.inputMuted = !!res.inputMuted;
+    this.engine.emit('ambient', { kind: 'deviceMute', hwId, inputMuted: !!res.inputMuted });
+    return { hwId, inputMuted: !!res.inputMuted };
+  }
+
+  /** 系统设备音量/静音（node 控件 ↔ 系统设置双向同步的写入侧）。 */
+  async setDeviceControl(hwId, scope, { volume, mute } = {}) {
+    if (!this.ready) throw new Error('audio core not running');
+    const res = await this.call('device.control', { hwId, scope, volume, mute }, 5000);
+    const dev = this.devices.find((d) => d.id === hwId);
+    if (dev) {
+      if (volume !== undefined && res.volume != null) {
+        if (scope === 'input') dev.inVolume = res.volume; else dev.outVolume = res.volume;
+      }
+      if (mute !== undefined && res.mute != null) {
+        if (scope === 'input') dev.inputMuted = res.mute; else dev.outMuted = res.mute;
+      }
+    }
+    this.engine.emit('ambient', { kind: 'deviceControl', hwId, scope });
+    return res;
   }
 
   /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。 */
   applyApps(rawApps) {
-    const apps = rawApps.filter((a) => a.pid > 0 && a.name && !/^com\.apple\./.test(a.name || ''));
+    const apps = rawApps.filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();
     const info = new Map(); // 应用名 -> {pid, playing, recording}（录音-only 应用无输出可 tap）
     for (const a of apps) {
@@ -244,8 +301,10 @@ export class AudioCore {
       name: a.name, pid: a.pid, audioActive: !!a.audioActive,
       playing: !!a.playing, recording: !!a.recording,
       devices: a.devices || [], inputDevices: a.inputDevices || [],
+      inputDeviceInfo: a.inputDeviceInfo || [], outputDeviceInfo: a.outputDeviceInfo || [],
       bundleId: a.bundleId || null,
     }));
+    this.appListAt = Date.now();
     let changed = false;
     for (const profile of this.engine.profiles.values()) {
       for (const node of profile.nodes) {
@@ -361,11 +420,12 @@ export class AudioCore {
           if (node.kind === 'application') {
             // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
             // 只录音不播放的应用没有输出流可 tap —— 跳过（否则 tap.start 必然超时并拖慢整个同步）
+            // 节点静音 = 同时静音原声（mutedWhenTapped），wavway 路由副本本身也由 gain=0 静音
             const pid = this.appPids.get(node.ref.name) ?? null;
             const info = this.appInfo?.get(node.ref.name);
             const tapEligible = !info || info.playing || !info.recording;
             if (pid && tapEligible) {
-              needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true } });
+              needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true || !!node.params.muted } });
             }
             if (appInTargets.has(node.id)) {
               // 送音 sink：播放到环回设备（配合默认输入切换，录音应用由此收到）
@@ -437,8 +497,14 @@ export class AudioCore {
       }
     }
 
-    // 送音开/关：存在指向应用输入端口的连线时切换系统默认输入（双向设备的 /in 是直接播放，不需要）
-    const appFeedActive = [...appInTargets].some((id) => this.engine.findNode(id)?.node?.kind === 'application');
+    // 送音开/关：存在指向「正在录音的应用」输入端口的连线时切换系统默认输入
+    // （双向设备的 /in 是直接播放，不需要）。应用停止录音 → processes.changed 事件
+    // 触发重编译 → 自动恢复默认输入，避免录音结束后系统输入被长期占在环回上。
+    const appFeedActive = [...appInTargets].some((id) => {
+      const found = this.engine.findNode(id);
+      if (found?.node?.kind !== 'application') return false;
+      return !!this.appInfo?.get(found.node.ref?.name)?.recording;
+    });
     await this._manageDefaultInput(appFeedActive).catch((err) => this.log(`default-input manage: ${err.message}`));
 
     // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点
@@ -603,6 +669,11 @@ export class AudioCore {
   }
 
   async getSystemDefaultOutput() {
+    // 核内跟踪的默认设备（hello + defaults.changed 事件维护）—— 避免 spawn 子进程
+    if (this.ready && this.defaults?.output != null) {
+      const dev = this.devices.find((d) => d.id === this.defaults.output) || null;
+      if (dev) return { id: dev.id, name: dev.name };
+    }
     const out = await this._spawnGet(['default']);
     const m = out.match(/=\s*(\d+)/);
     const id = m ? Number(m[1]) : null;
@@ -612,10 +683,17 @@ export class AudioCore {
 
   async setSystemDefaultOutput(hwId) {
     const out = await this._spawnGet(['default', String(hwId)]);
-    return /set to/.test(out);
+    const okSet = /set to/.test(out);
+    // 写透缓存：真实核随后会用 defaults.changed 事件校准
+    if (okSet && this.defaults) this.defaults = { ...this.defaults, output: hwId };
+    return okSet;
   }
 
   async getSystemDefaultInput() {
+    if (this.ready && this.defaults?.input != null) {
+      const dev = this.devices.find((d) => d.id === this.defaults.input) || null;
+      if (dev) return { id: dev.id, name: dev.name };
+    }
     const out = await this._spawnGet(['default-input']);
     const m = out.match(/=\s*(\d+)/);
     const id = m ? Number(m[1]) : null;
@@ -625,16 +703,19 @@ export class AudioCore {
 
   async setSystemDefaultInput(hwId) {
     const out = await this._spawnGet(['default-input', String(hwId)]);
-    return /set to/.test(out);
+    const okSet = /set to/.test(out);
+    if (okSet && this.defaults) this.defaults = { ...this.defaults, input: hwId };
+    return okSet;
   }
 
   /**
-   * 应用送音模式：存在指向应用输入端口的连线时，把系统默认输入切到环回设备
-   * （使用默认输入录音的应用随之录制 wavway 送入的音频）；全部断开后恢复。
+   * 应用送音模式：存在指向「正在录音的应用」输入端口的连线时，把系统默认输入切到环回设备
+   * （使用默认输入录音的应用随之录制 wavway 送入的音频）；全部断开或录音结束后恢复。
+   * 另处理守护重启遗留：上次进程切了默认输入但没来得及恢复 → 从持久化 meta 恢复。
    */
   async _manageDefaultInput(active) {
+    const loop = this.findLoopbackDevice();
     if (active && !this._defInputOn) {
-      const loop = this.findLoopbackDevice();
       if (!loop) return;
       const prev = await this.getSystemDefaultInput();
       if (prev && prev.id !== loop.id) {
@@ -662,6 +743,20 @@ export class AudioCore {
         this.engine._changed();
       }
       this.log(prev ? `default input 恢复 -> ${prev.name}` : '送音模式关闭');
+    } else if (!active && !this._defInputOn && loop) {
+      // 冷启动遗留：上次进程送音未正常关闭（默认输入仍指环回），从持久化恢复原设备
+      const saved = this.engine.meta?.inputFeedPrev;
+      if (saved && this.defaults?.input === loop.id) {
+        const dev = this.devices.find((d) => d.id === saved.id);
+        if (dev && dev.id !== loop.id) {
+          const ok = await this.setSystemDefaultInput(dev.id);
+          if (ok) {
+            this.engine.meta.inputFeedPrev = null;
+            this.engine._changed();
+            this.log(`default input 恢复 -> ${dev.name}（上次送音遗留）`);
+          }
+        }
+      }
     }
   }
 
@@ -677,6 +772,7 @@ export class AudioCore {
         mode: spec.method === 'tap.start' ? 'tap' : 'capture',
         hwId: spec.params.pid ?? spec.params.hwId,
         channels: spec.params.channels || 2,
+        mute: !!spec.params.mute,
       })),
       players: [...this.coreOutputs.entries()].map(([key, spec]) => ({
         key,
