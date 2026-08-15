@@ -16,6 +16,9 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 音频数据全程不离开核进程；Node 只管理路由图（JS 无任何 DSP）。
 ```
 
+📖 深入阅读：[architecture.md](architecture.md)（模块划分·数据结构·核协议·UI 树）｜
+[feedback.md](feedback.md)（待改进·可简化·设计不统一）｜[audio-dev.md](audio-dev.md)（开发实录）
+
 ## 概念（v2）
 
 | 概念 | 含义 |
@@ -25,12 +28,15 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 | **端口** | 每个声道一个端口。连线 = 输出端口 → 输入端口；**多条连线进入同一输入端口即混音（求和）**；成环被拒绝 |
 | **应用路由** | 应用只记应用名（不记 PID），重启自动重新挂载 tap。**应用原声 → 系统默认输出**以红色实线呈现（点击连线静音/恢复） |
 | **录音检测与送音** | 核按进程上报 playing/recording（'piro'/'piri'）；录音中的应用显示 REC 徽标并获得输入端口——连线进入即送音（经环回 + 系统默认输入切换，断开自动恢复）。录音来源只认进程设备列表，**拿不到就不自动连线** |
-| **事件驱动** | 核监听音频系统属性（进程列表/设备列表/默认设备）+ 500ms 差分捕捉应用播放/录音翻转，SSE 即时推送 GUI 刷新 |
+| **事件驱动** | 核监听音频系统属性（进程列表/设备列表/默认设备/音量·静音）+ 500ms 差分捕捉应用播放/录音翻转，SSE 即时推送 GUI 刷新 |
+| **录音来源归因** | 核按进程上报录音真实来源声卡（'pdv#' input scope + 通道/采样率）；GUI 红色"系统录音链路"连线（点击=静音/恢复该声卡输入），端口与连线数和实际通道一致 |
+| **系统设备控制** | 设备节点音量/静音与系统设置**双向同步**（核属性监听回推）；双向设备分输出/采集两行；不支持的音量条自动隐藏 |
+| **节点生命周期** | 自动显示的节点活动停止立即移除；手动添加打 `pinned` 永不移除；自动节点虚线边框区分 |
 
 ## 快速开始
 
 ```bash
-npm test                          # 49 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute）
+npm test                          # 57 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute）
 node bin/wavway.js serve          # daemon + GUI: http://127.0.0.1:7788
 wavway dsp-test                   # Swift 核进程内 DSP 自检（混音/滤波/静音，无需 CoreAudio）
 ```
@@ -45,8 +51,10 @@ Profile 页签集成在顶部栏，画布为**统一自由画布**（所有节�
 - **添加节点（右下角 +）**：分类「设备 / 应用 / 插件」，带搜索与已添加标记；双向设备（BlackHole）一个节点同时提供播放输入端口与采集输出端口
 - **端口连线**：按声道展开，拖拽或点击-点击连线；点击线缆断开；应用原声红色实线点击=静音/恢复
 - **插件**：混音器（多源进同端口求和）、滤波器（低通/高通/增益，RBJ biquad）、录音机（REC 在节点上）
-- **动态加载与即时刷新**：发声/录音中的应用与使用中的设备自动出现在画布；音频系统事件（应用起停、设备增减、默认设备切换）SSE 即时推送，UI 半秒内跟上
-- **实时电平**：每节点 L/R 电平表（峰值保持），连线随电平发光流动
+- **动态加载与即时刷新**：发声/录音中的应用与使用中的设备自动出现在画布（活动停止立即移除，手动添加的节点常驻并实线边框区分）；音频系统事件（应用起停、设备增减、默认设备、音量变化）SSE 即时推送，UI 半秒内跟上
+- **三类连线**：蓝色配置边（点击断开）；红色原声线=播放中应用→系统默认输出（点击静音原声，节点静音联动变灰）；红色系统录音链路=输入设备⇢录音应用（按来源通道逐声道，点击静音声卡输入）
+- **系统设备控制**：设备节点音量/静音条与系统设置双向同步（双向设备输出+采集两行）
+- **实时电平**：每节点 L/R 电平表（峰值保持），连线随电平发光流动（同组声道动画同步）
 - 无音频核时为**仅配置模式**（图编辑可用，电平静默）
 
 ## CLI 速查
@@ -61,6 +69,7 @@ wavway connect <profile> <fromNode[:ch]> <toNode[:ch]>     省略 :ch 时按声�
 wavway disconnect <profile> <fromNode[:ch]> <toNode[:ch]>
 wavway sysroute <profile> [--off]   捕获系统音频（切环回并自动接线，原输出保留）
 wavway tone <profile> | tap <profile> | record <profile> <recorderNode> [-o out.wav]
+wavway graph [profile] [--json]   当前音频流拓扑图（节点/连线 + 录音来源/播放去向归因）
 wavway physical | apps | hardware | dsp-test | doctor
 ```
 
@@ -75,8 +84,8 @@ native/ww-audio.swift   Swift/CoreAudio 常驻核：mix.set v2 节点图（nodes
                         default-input 切换（送音）、graph-selftest 自检模式（无 CoreAudio 的 DSP 验证）
 src/core/model.js       图模型：Profile/Node/Edge、端口派生、v1(devices)→v2 迁移
 src/core/engine.js      纯控制面：CRUD、端口/成环/重复校验、持久化、事件（无 DSP）
-src/core/audiocore.js   核客户端：图编译(mix.set v2)、源/输出端点同步、应用 PID 周期调和、
-                        meters→levels、录音/tone 转发、sysroute
+src/core/audiocore.js   核客户端：图编译(mix.set v2)、源/输出端点同步、应用 PID 事件调和、
+                        meters→levels、录音/tone 转发、sysroute、送音默认输入编排、设备控制转发
 src/api/server.js       REST v2（profiles/nodes/edges）+ SSE + 静态 GUI
 src/cli/                wavway CLI          web/   GUI v3（vanilla JS 无构建）
 ```
