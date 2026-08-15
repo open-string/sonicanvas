@@ -135,6 +135,10 @@ async function systemAudioStatus(engine, hardware) {
     loopback: loopback ? { id: loopback.id, name: loopback.name } : null,
     currentDefaultOutput: current,
     previousOutput: engine.meta?.systemAudioPrev || null,
+    // 送音模式（应用输入连线存在）：真实默认输入已被切到环回，
+    // previousInput = 切换前的原默认输入 —— 录音应用此前的真实来源
+    inputFeedActive: !!hardware._defInputOn,
+    previousInput: hardware._defInputOn ? hardware._defInputPrev || null : null,
   };
 }
 
@@ -160,6 +164,9 @@ export function createApiServer({ engine, webRoot, hardware, homeDir }) {
 
   engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
   engine.on('levels', (levels) => broadcast('levels', levels));
+  // 音频系统事件（应用播放/录音状态、设备/默认设备变化）→ GUI 即时刷新
+  engine.on('apps', (apps) => broadcast('apps', apps));
+  engine.on('ambient', (info) => broadcast('ambient', info));
 
   function broadcast(event, data) {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;

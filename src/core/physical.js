@@ -40,12 +40,11 @@ async function detectNative() {
     const outputs = [];
     for (const d of devices) {
       const isVirtual = /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '');
-      const src = process.env.WAVWAY_AUDIO_HELPER ? parseHelperEnvList : null;
       if ((d.inputs || 0) > 0) {
-        inputs.push({ id: slug(d.name, '_in'), hwId: d.id, name: `${d.name} (Input)`, kind: 'input', virtual: isVirtual, default: !!d.defaultInput });
+        inputs.push({ id: slug(d.name, '_in'), hwId: d.id, name: `${d.name} (Input)`, kind: 'input', virtual: isVirtual, default: !!d.defaultInput, running: !!d.runningInput });
       }
       if ((d.outputs || 0) > 0) {
-        outputs.push({ id: slug(d.name, '_out'), hwId: d.id, name: `${d.name} (Output)`, kind: 'output', virtual: isVirtual, default: !!d.defaultOutput });
+        outputs.push({ id: slug(d.name, '_out'), hwId: d.id, name: `${d.name} (Output)`, kind: 'output', virtual: isVirtual, default: !!d.defaultOutput, running: !!d.runningOutput });
       }
     }
     if (inputs.length === 0 && outputs.length === 0) return null;
@@ -110,7 +109,7 @@ export async function listApps() {
         const list = JSON.parse(stdout);
         const apps = list
           .filter((p) => p.pid > 0 && p.name && /\.(app|dylib)$|^[A-Z]/.test(p.name) && !p.name.startsWith('com.apple.'))
-          .map((p) => ({ name: p.name, pid: p.pid, audioActive: !!p.audioActive, bundleId: p.bundleId || null }));
+          .map((p) => ({ name: p.name, pid: p.pid, audioActive: !!p.audioActive, playing: !!p.playing, recording: !!p.recording, devices: p.devices || [], inputDevices: p.inputDevices || [], bundleId: p.bundleId || null }));
         if (apps.length > 0) return apps;
       }
     } catch {

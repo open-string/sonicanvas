@@ -65,7 +65,8 @@ export class AudioCore {
         }
       });
       this.proc.stderr.on('data', (d) => this.log(`core: ${d.toString().trim().split('\n').pop()}`));
-      this.proc.on('close', (code) => this._onCoreExit(code));
+      this.proc.stdin.on('error', () => {}); // close 竞态窗口的异步 EPIPE 由 call() 拒绝处理
+      this.proc.on('close', (code, signal) => this._onCoreExit(code, signal));
       this.proc.on('error', reject);
       resolve();
     });
@@ -87,18 +88,18 @@ export class AudioCore {
   }
 
   /** 核退出：清理僵尸端点状态，带退避自动重启（图会完整重编译）。 */
-  _onCoreExit(code) {
+  _onCoreExit(code, signal) {
     this.ready = false;
     this.started = false;
     this.coreSources.clear();
     this.coreOutputs.clear();
     this._activeRecs.clear();
-    for (const p of this.pending.values()) p.reject(new Error(`core exited (${code})`));
+    for (const p of this.pending.values()) p.reject(new Error(`core exited (${code}/${signal})`));
     this.pending.clear();
     // 冻结的 levels 立即清空，GUI 不会显示幽灵电平
     this.engine.levels = {};
     this.engine.emit('levels', {});
-    this.log(`core exited (${code}) — 1s 后自动重启`);
+    this.log(`core exited (${code}/${signal}) — 1s 后自动重启`);
     const restart = async (delay) => {
       await new Promise((r) => setTimeout(r, delay));
       if (this._stopped) return;
@@ -143,7 +144,15 @@ export class AudioCore {
       this._pushLevels();
     } else if (event === 'devices.changed') {
       this.devices = (data && data.devices) || [];
+      this.engine.emit('ambient', { kind: 'devices' });
       this.scheduleSync();
+    } else if (event === 'processes.changed') {
+      // 音频系统事件：应用播放/录音状态变化 —— 即时更新 pid/playing 映射并通知 GUI
+      this.applyApps((data && data.processes) || []);
+      this.engine.emit('apps', this.appList || []);
+      this.scheduleSync();
+    } else if (event === 'defaults.changed') {
+      this.engine.emit('ambient', { kind: 'defaults', input: data?.input, output: data?.output });
     } else if (event === 'source.ended') {
       this.log(`core source ended: ${data?.key} (${data?.reason})`);
       this.coreSources.delete(data?.key);
@@ -159,12 +168,24 @@ export class AudioCore {
       const p = (levels[profileId] ??= { nodes: {} });
       return (p.nodes[nodeId] ??= { in: 0, out: 0, inCh: [], outCh: [] });
     };
-    for (const [nodeId, buses] of Object.entries(this._meters.devices || {})) {
+    const devices = Object.entries(this._meters.devices || {});
+    // 先处理普通节点，再合并 `/in` 送音 sink，避免主节点 device=0 覆盖送音电平
+    const appIns = [];
+    for (const [nodeId, buses] of devices) {
+      if (nodeId.endsWith('/in')) {
+        appIns.push([nodeId, buses]);
+        continue;
+      }
       const profileId = this._nodeProfiles.get(nodeId);
       if (!profileId) continue;
       const entry = ensure(profileId, nodeId);
       entry.in = Number(buses.device) || 0;
       entry.out = Number(buses.output) || 0;
+    }
+    for (const [nodeId, buses] of appIns) {
+      const profileId = this._nodeProfiles.get(nodeId);
+      if (!profileId) continue;
+      ensure(profileId, nodeId.slice(0, -3)).in = Number(buses.device) || 0;
     }
     for (const [nodeId, rms] of Object.entries(this._meters.sources || {})) {
       const profileId = this._nodeProfiles.get(nodeId);
@@ -177,14 +198,21 @@ export class AudioCore {
 
   call(method, params = {}, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
-      if (!this.proc || this.proc.exitCode !== null) return reject(new Error('core not running'));
+      const dead = !this.proc || this.proc.exitCode !== null || this.proc.signalCode !== null || !this.proc.stdin.writable;
+      if (dead) return reject(new Error('core not running'));
       const id = ++this.seq;
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`core call timeout: ${method}`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      try {
+        this.proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      } catch (err) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(new Error(`core not running (${err.code || err.message})`));
+      }
     });
   }
 
@@ -198,9 +226,26 @@ export class AudioCore {
     } catch {
       return;
     }
+    this.applyApps(apps);
+  }
+
+  /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。 */
+  applyApps(rawApps) {
+    const apps = rawApps.filter((a) => a.pid > 0 && a.name && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();
-    for (const a of apps) if (a.pid) next.set(a.name, a.pid);
+    const info = new Map(); // 应用名 -> {pid, playing, recording}（录音-only 应用无输出可 tap）
+    for (const a of apps) {
+      next.set(a.name, a.pid);
+      info.set(a.name, { pid: a.pid, playing: !!a.playing, recording: !!a.recording });
+    }
     this.appPids = next;
+    this.appInfo = info;
+    this.appList = apps.map((a) => ({
+      name: a.name, pid: a.pid, audioActive: !!a.audioActive,
+      playing: !!a.playing, recording: !!a.recording,
+      devices: a.devices || [], inputDevices: a.inputDevices || [],
+      bundleId: a.bundleId || null,
+    }));
     let changed = false;
     for (const profile of this.engine.profiles.values()) {
       for (const node of profile.nodes) {
@@ -228,6 +273,24 @@ export class AudioCore {
       this.syncGraph().catch((err) => this.log(`sync error: ${err.message}`));
     }, 150);
     this._syncTimer.unref?.();
+  }
+
+  /** 互斥执行：并发触发时置 _syncQueued，本轮结束后再跑一次（防默认输入切换/端点启停竞态）。 */
+  async syncGraph() {
+    if (this._syncing) {
+      this._syncQueued = true;
+      return;
+    }
+    this._syncing = true;
+    try {
+      await this._syncGraphInner();
+    } finally {
+      this._syncing = false;
+      if (this._syncQueued) {
+        this._syncQueued = false;
+        this.scheduleSync();
+      }
+    }
   }
 
   static slug(name) {
@@ -263,16 +326,24 @@ export class AudioCore {
    *   nodes: [{key, kind, channels, inChannels, gain, muted, source?, target?, filter?, mono?}]
    *   edges: [{from:{node,ch}, to:{node,ch}}]
    * kind ∈ source | mixer | filter | virtual | sink | recorder
+   * 应用节点的输入边（送音给录音中的应用）重定向到 `<appId>/in` 隐藏 sink，
+   * 该 sink 播放到环回设备，配合系统默认输入切换完成注入。
    */
-  async syncGraph() {
+  async _syncGraphInner() {
     if (!this.ready) return;
     const needSources = new Map(); // nodeId -> {method, params}
     const needOutputs = new Map(); // hw:<id> -> {hwId, channels}
     const graph = { nodes: [], edges: [] };
     this._nodeProfiles.clear();
+    const appInTargets = new Set(); // 有输入边的应用节点 / 双向设备节点 id（编译为 /in 播放 sink）
 
     for (const profile of this.engine.profiles.values()) {
       if (!profile.enabled) continue;
+      const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+      for (const e of profile.edges) {
+        const to = byId.get(e.to.node);
+        if (to && (to.kind === 'application' || (to.kind === 'device' && to.params?.capture))) appInTargets.add(to.id);
+      }
       for (const node of profile.nodes) {
         this._nodeProfiles.set(node.id, profile.id);
         const core = {
@@ -288,10 +359,23 @@ export class AudioCore {
           core.source = node.id; // 核端源键 = 节点 id（driveMix 据此拉流）
           core.mono = !!node.params.mono;
           if (node.kind === 'application') {
-            // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）
+            // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
+            // 只录音不播放的应用没有输出流可 tap —— 跳过（否则 tap.start 必然超时并拖慢整个同步）
             const pid = this.appPids.get(node.ref.name) ?? null;
-            if (pid) {
+            const info = this.appInfo?.get(node.ref.name);
+            const tapEligible = !info || info.playing || !info.recording;
+            if (pid && tapEligible) {
               needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true } });
+            }
+            if (appInTargets.has(node.id)) {
+              // 送音 sink：播放到环回设备（配合默认输入切换，录音应用由此收到）
+              const loop = this.findLoopbackDevice();
+              if (loop) {
+                const ok = `hw:${loop.id}`;
+                if (!needOutputs.has(ok)) needOutputs.set(ok, { hwId: loop.id, channels: 2 });
+                graph.nodes.push({ key: `${node.id}/in`, kind: 'sink', channels: 2, inChannels: 2, gain: 1, muted: false, target: ok });
+                this._nodeProfiles.set(`${node.id}/in`, profile.id); // meters 归并到应用节点的 in 电平
+              }
             }
           } else {
             // input / system（system 的 ref 指向环回输入设备）
@@ -313,6 +397,28 @@ export class AudioCore {
           }
         } else if (node.kind === 'recorder') {
           core.kind = 'recorder';
+        } else if (node.kind === 'device' && node.params?.capture) {
+          // 双向设备（如 BlackHole）：输出端口 = 采集输入流；输入端口（入边）经 /in sink 播放
+          const capId = node.params.captureRef?.id || node.ref?.id?.replace(/_out$/, '_in');
+          const hwIn = this.findInput(capId, node.params.captureRef?.name || node.ref?.name);
+          core.kind = 'source';
+          core.source = node.id;
+          core.channels = node.params.captureChannels || 2;
+          if (hwIn) {
+            needSources.set(node.id, {
+              method: 'capture.start',
+              params: { key: node.id, hwId: hwIn.id, channels: Math.min(core.channels, hwIn.inputs || core.channels) },
+            });
+          }
+          if (appInTargets.has(node.id)) {
+            const hw = this.findOutput(node.ref?.id, node.ref?.name);
+            if (hw) {
+              const ok = `hw:${hw.id}`;
+              if (!needOutputs.has(ok)) needOutputs.set(ok, { hwId: hw.id, channels: node.channels });
+              graph.nodes.push({ key: `${node.id}/in`, kind: 'sink', channels: node.channels, inChannels: node.channels, gain: 1, muted: false, target: ok });
+              this._nodeProfiles.set(`${node.id}/in`, profile.id);
+            }
+          }
         } else {
           core.kind = 'sink'; // 输出设备节点（含监听）
           const hw = this.findOutput(node.ref?.id, node.ref?.name);
@@ -325,9 +431,15 @@ export class AudioCore {
         graph.nodes.push(core);
       }
       for (const e of profile.edges) {
-        graph.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: e.to.node, ch: e.to.ch } });
+        const to = byId.get(e.to.node);
+        const toKey = to && appInTargets.has(to.id) && (to.kind === 'application' || to.kind === 'device') ? `${to.id}/in` : e.to.node;
+        graph.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: toKey, ch: e.to.ch } });
       }
     }
+
+    // 送音开/关：存在指向应用输入端口的连线时切换系统默认输入（双向设备的 /in 是直接播放，不需要）
+    const appFeedActive = [...appInTargets].some((id) => this.engine.findNode(id)?.node?.kind === 'application');
+    await this._manageDefaultInput(appFeedActive).catch((err) => this.log(`default-input manage: ${err.message}`));
 
     // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点
     for (const key of [...this.coreSources.keys()]) {
@@ -344,7 +456,7 @@ export class AudioCore {
     for (const [key, spec] of needSources) {
       if (this.coreSources.has(key)) continue;
       try {
-        await this.call(spec.method, spec.params);
+        await this.call(spec.method, spec.params, 3000);
         this.coreSources.set(key, spec);
       } catch (err) {
         this.log(`source ${key} failed: ${err.message}`);
@@ -359,7 +471,7 @@ export class AudioCore {
     for (const [key, spec] of needOutputs) {
       if (this.coreOutputs.has(key)) continue;
       try {
-        await this.call('output.start', { key, hwId: spec.hwId, channels: spec.channels });
+        await this.call('output.start', { key, hwId: spec.hwId, channels: spec.channels }, 3000);
         spec.since = Date.now();
         this.coreOutputs.set(key, spec);
       } catch (err) {
@@ -400,16 +512,23 @@ export class AudioCore {
 
   /** 重建当前规范图（tone 等临时改写用）。 */
   async _currentGraph() {
-    // 与 syncGraph 相同的编译逻辑（只读，不启动/停止端点）
     const g = { nodes: [], edges: [] };
     for (const profile of this.engine.profiles.values()) {
       if (!profile.enabled) continue;
+      const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+      const appIn = new Set(profile.edges.filter((e) => byId.get(e.to.node)?.kind === 'application').map((e) => e.to.node));
       for (const node of profile.nodes) {
         const core = { key: node.id, kind: 'sink', channels: outPortCount(node), inChannels: inPortCount(node), gain: node.params.volume, muted: !!node.params.muted };
         if (node.type === 'source') {
           core.kind = 'source';
           core.source = node.id;
           core.mono = !!node.params.mono;
+          if (node.kind === 'application' && appIn.has(node.id)) {
+            const loop = this.findLoopbackDevice();
+            if (loop) {
+              g.nodes.push({ key: `${node.id}/in`, kind: 'sink', channels: 2, inChannels: 2, gain: 1, muted: false, target: `hw:${loop.id}` });
+            }
+          }
         } else if (node.kind === 'mixer') core.kind = 'mixer';
         else if (node.kind === 'filter') {
           core.kind = 'filter';
@@ -422,7 +541,11 @@ export class AudioCore {
         }
         g.nodes.push(core);
       }
-      for (const e of profile.edges) g.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: e.to.node, ch: e.to.ch } });
+      for (const e of profile.edges) {
+        const to = byId.get(e.to.node);
+        const toKey = to && to.kind === 'application' && appIn.has(to.id) ? `${to.id}/in` : e.to.node;
+        g.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: toKey, ch: e.to.ch } });
+      }
     }
     return g;
   }
@@ -490,6 +613,56 @@ export class AudioCore {
   async setSystemDefaultOutput(hwId) {
     const out = await this._spawnGet(['default', String(hwId)]);
     return /set to/.test(out);
+  }
+
+  async getSystemDefaultInput() {
+    const out = await this._spawnGet(['default-input']);
+    const m = out.match(/=\s*(\d+)/);
+    const id = m ? Number(m[1]) : null;
+    const dev = this.devices.find((d) => d.id === id) || null;
+    return dev ? { id: dev.id, name: dev.name } : null;
+  }
+
+  async setSystemDefaultInput(hwId) {
+    const out = await this._spawnGet(['default-input', String(hwId)]);
+    return /set to/.test(out);
+  }
+
+  /**
+   * 应用送音模式：存在指向应用输入端口的连线时，把系统默认输入切到环回设备
+   * （使用默认输入录音的应用随之录制 wavway 送入的音频）；全部断开后恢复。
+   */
+  async _manageDefaultInput(active) {
+    if (active && !this._defInputOn) {
+      const loop = this.findLoopbackDevice();
+      if (!loop) return;
+      const prev = await this.getSystemDefaultInput();
+      if (prev && prev.id !== loop.id) {
+        this._defInputPrev = prev;
+      } else if (!this._defInputPrev && this.engine.meta?.inputFeedPrev) {
+        // daemon 重启场景：当前默认输入已是环回（上次进程所设），从持久化恢复原值
+        const saved = this.engine.meta.inputFeedPrev;
+        const dev = this.devices.find((d) => d.id === saved.id);
+        if (dev) this._defInputPrev = { id: dev.id, name: dev.name };
+      }
+      if (this._defInputPrev && this.engine.meta?.inputFeedPrev?.id !== this._defInputPrev.id) {
+        this.engine.meta.inputFeedPrev = this._defInputPrev;
+        this.engine._changed();
+      }
+      const okSet = await this.setSystemDefaultInput(loop.id);
+      this._defInputOn = true;
+      this.log(`default input -> loopback ${loop.name}（送音给录音应用）prev=${this._defInputPrev ? this._defInputPrev.name : '无'}`);
+    } else if (!active && this._defInputOn) {
+      const prev = this._defInputPrev;
+      if (prev) await this.setSystemDefaultInput(prev.id);
+      this._defInputOn = false;
+      this._defInputPrev = null;
+      if (this.engine.meta?.inputFeedPrev) {
+        this.engine.meta.inputFeedPrev = null;
+        this.engine._changed();
+      }
+      this.log(prev ? `default input 恢复 -> ${prev.name}` : '送音模式关闭');
+    }
   }
 
   status() {

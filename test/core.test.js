@@ -24,6 +24,10 @@ test('model: 端口数量 = 声道数（源只有出，输出只有入，处理�
   assert.equal(outPortCount(src), 4);
   assert.equal(inPortCount(src), 0);
 
+  const app = createNode({ kind: 'application', app: 'QQMusic' });
+  assert.equal(inPortCount(app), 2, '应用节点常驻输入端口（送音给录音中的应用）');
+  assert.equal(outPortCount(app), 2);
+
   const out = createNode({ kind: 'device', device: { id: 'hw_spk', name: 'Spk' }, channels: 6 });
   assert.equal(inPortCount(out), 6);
   assert.equal(outPortCount(out), 0);
@@ -38,6 +42,16 @@ test('model: 端口数量 = 声道数（源只有出，输出只有入，处理�
 
   const filter = createNode({ kind: 'filter', channels: 2, inChannels: 8 });
   assert.equal(filter.inChannels, 2, '滤波器输入声道数固定等于输出声道数');
+});
+
+test('engine: 连线可进入应用节点（送音），声道路由校验正常', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'App In' });
+  const src = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
+  const app = e.addNode(p.id, { kind: 'application', app: 'Audacity' });
+  const edge = e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: app.id, ch: 0 } });
+  assert.ok(edge.id);
+  assert.throws(() => e.addEdge(p.id, { from: { node: src.id, ch: 1 }, to: { node: app.id, ch: 2 } }), /端口越界/);
 });
 
 test('model: node 校验（kind/channels/ref）', () => {

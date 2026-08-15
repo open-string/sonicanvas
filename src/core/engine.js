@@ -128,8 +128,8 @@ export class RoutingEngine extends EventEmitter {
     if (patch.freq !== undefined && node.kind === 'filter') {
       p.freq = Math.min(20000, Math.max(20, Number(patch.freq) || 20));
     }
-    if (patch.x !== undefined && node.type === 'processor') node.x = Math.round(Number(patch.x) || 0);
-    if (patch.y !== undefined && node.type === 'processor') node.y = Math.round(Number(patch.y) || 0);
+    if (patch.x !== undefined) node.x = Math.round(Number(patch.x) || 0);
+    if (patch.y !== undefined) node.y = Math.round(Number(patch.y) || 0);
     if (patch.channels !== undefined) {
       const ch = Math.round(Number(patch.channels));
       if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('channels must be an integer between 1 and 64');

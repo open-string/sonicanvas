@@ -20,11 +20,12 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 
 | 概念 | 含义 |
 |---|---|
-| **Profile** | 配置集合：一张「源 → 处理 → 输出」的路由图（节点 + 声道级连线）。新建 Profile 不改变系统现有路由 |
-| **虚拟设备** | 硬件层概念（BlackHole 等环回驱动），只出现在设备列表中；「虚拟声卡」是画布上的转发节点 |
-| **节点** | 源（只有输出端口）：输入设备 / 应用程序 / 系统音频；处理（输入+输出端口）：混音器 / 滤波器 / 虚拟声卡 / 录音机；输出（只有输入端口）：物理设备，**监听也是一种输出** |
+| **Profile** | 配置集合：一张节点 + 声道级连线的路由图。新建 Profile 不改变系统现有路由 |
+| **节点分类** | 添加节点分三类：**设备**（输入/输出/双向，BlackHole 等环回是双向设备——既有输入端口又有输出端口）、**应用**（按进程捕获/送音）、**插件**（混音器 / 滤波器 / 录音机） |
 | **端口** | 每个声道一个端口。连线 = 输出端口 → 输入端口；**多条连线进入同一输入端口即混音（求和）**；成环被拒绝 |
-| **应用路由** | 应用源只记应用名（不记 PID）；核每 3 秒调和进程表，应用重启换 PID 自动重新挂载 tap；默认不静音原应用 |
+| **应用路由** | 应用只记应用名（不记 PID），重启自动重新挂载 tap。**应用原声 → 系统默认输出**以红色实线呈现（点击连线静音/恢复） |
+| **录音检测与送音** | 核按进程上报 playing/recording（'piro'/'piri'）；录音中的应用显示 REC 徽标并获得输入端口——连线进入即送音（经环回 + 系统默认输入切换，断开自动恢复）。录音来源只认进程设备列表，**拿不到就不自动连线** |
+| **事件驱动** | 核监听音频系统属性（进程列表/设备列表/默认设备）+ 500ms 差分捕捉应用播放/录音翻转，SSE 即时推送 GUI 刷新 |
 
 ## 快速开始
 
@@ -39,12 +40,13 @@ wavway dsp-test                   # Swift 核进程内 DSP 自检（混音/滤�
 
 ## GUI（v3）
 
-源（左列）→ **处理（中间自由画布，节点可拖拽、可互相连接）** → 输出（右列，含监听）：
+Profile 页签集成在顶部栏，画布为**统一自由画布**（所有节点同类呈现、可拖拽、统一节点头=图标+名称+关闭）：
 
-- **端口连线**：每个节点按声道展开端口（L/R…），从输出端口拖到输入端口，或点击-点击两段式连线；点击线缆即断开
-- **处理节点**：混音器（多源进同端口求和）、滤波器（低通/高通/增益，RBJ biquad）、虚拟声卡（转发到 BlackHole 等环回）、录音机（录制输入总线为 WAV，REC 就在节点上）
-- **实时电平**：每节点 L/R 电平表（峰值保持），连线随电平发光流动（SSE）
-- **模板**：空白 / 播客混录 / 录制应用音频 / 系统音频，一键接线；新节点在唯一可配对时自动接线
+- **添加节点（右下角 +）**：分类「设备 / 应用 / 插件」，带搜索与已添加标记；双向设备（BlackHole）一个节点同时提供播放输入端口与采集输出端口
+- **端口连线**：按声道展开，拖拽或点击-点击连线；点击线缆断开；应用原声红色实线点击=静音/恢复
+- **插件**：混音器（多源进同端口求和）、滤波器（低通/高通/增益，RBJ biquad）、录音机（REC 在节点上）
+- **动态加载与即时刷新**：发声/录音中的应用与使用中的设备自动出现在画布；音频系统事件（应用起停、设备增减、默认设备切换）SSE 即时推送，UI 半秒内跟上
+- **实时电平**：每节点 L/R 电平表（峰值保持），连线随电平发光流动
 - 无音频核时为**仅配置模式**（图编辑可用，电平静默）
 
 ## CLI 速查
@@ -53,7 +55,7 @@ wavway dsp-test                   # Swift 核进程内 DSP 自检（混音/滤�
 wavway serve [--port 7788] [--no-hardware]     启动 daemon + GUI
 wavway profile list|create|info|rename|on|off|rm
 wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--virtual|--recorder|--to <hw>)
-                       [--volume] [--channels N] [--type gain|lowpass|highpass] [--freq Hz]
+                       [--capture] [--volume] [--channels N] [--type gain|lowpass|highpass] [--freq Hz]
 wavway node set <profile> <node> [--volume|--mute|--mono|--type|--freq|--x|--y]
 wavway connect <profile> <fromNode[:ch]> <toNode[:ch]>     省略 :ch 时按声道自动对齐
 wavway disconnect <profile> <fromNode[:ch]> <toNode[:ch]>
@@ -69,7 +71,8 @@ wavway physical | apps | hardware | dsp-test | doctor
 ```
 native/ww-audio.swift   Swift/CoreAudio 常驻核：mix.set v2 节点图（nodes+edges 拓扑执行）、
                         连线求和、RBJ biquad、tap/采集、播放、核内 WAV 录音、逐节点 meters、
-                        graph-selftest 自检模式（无 CoreAudio 的进程内 DSP 验证）
+                        进程 playing/recording 检测（'piro'/'piri'）、音频系统属性监听 + 差分上报、
+                        default-input 切换（送音）、graph-selftest 自检模式（无 CoreAudio 的 DSP 验证）
 src/core/model.js       图模型：Profile/Node/Edge、端口派生、v1(devices)→v2 迁移
 src/core/engine.js      纯控制面：CRUD、端口/成环/重复校验、持久化、事件（无 DSP）
 src/core/audiocore.js   核客户端：图编译(mix.set v2)、源/输出端点同步、应用 PID 周期调和、

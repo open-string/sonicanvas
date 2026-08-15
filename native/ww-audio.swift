@@ -80,6 +80,25 @@ func enumerateDeviceIds() -> [(id: AudioDeviceID, name: String, inputs: Int, out
     return out
 }
 
+func deviceRunningSomewhere(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Bool {
+    var addr = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+        mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    var v: UInt32 = 0
+    var sz = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(id, &addr, 0, nil, &sz, &v) == noErr && v != 0
+}
+
+func defaultDevice(_ input: Bool) -> AudioDeviceID {
+    var addr = AudioObjectPropertyAddress(
+        mSelector: input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var dev = AudioDeviceID(0)
+    var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+    _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev)
+    return dev
+}
+
 func listDevices() {
     let ids = enumerateDeviceIds()
     var out: [[String: Any]] = []
@@ -99,6 +118,8 @@ func listDevices() {
             "outputs": d.outputs,
             "defaultInput": d.id == defIn,
             "defaultOutput": d.id == defOut,
+            "runningInput": d.inputs > 0 && deviceRunningSomewhere(d.id, kAudioObjectPropertyScopeInput),
+            "runningOutput": d.outputs > 0 && deviceRunningSomewhere(d.id, kAudioObjectPropertyScopeOutput),
         ])
     }
     if let data = try? JSONSerialization.data(withJSONObject: out) {
@@ -552,7 +573,12 @@ final class CoreSession: @unchecked Sendable {
                 "pid": ProcessInfo.processInfo.processIdentifier,
                 "version": 3,
                 "rate": Int(rate),
-                "devices": enumerateDeviceIds().map { ["id": $0.id, "name": $0.name, "inputs": $0.inputs, "outputs": $0.outputs] },
+                "devices": enumerateDeviceIds().map {
+                    ["id": $0.id, "name": $0.name, "inputs": $0.inputs, "outputs": $0.outputs,
+                     "defaultInput": $0.id == defaultDevice(true), "defaultOutput": $0.id == defaultDevice(false),
+                     "runningInput": $0.inputs > 0 && deviceRunningSomewhere($0.id, kAudioObjectPropertyScopeInput),
+                     "runningOutput": $0.outputs > 0 && deviceRunningSomewhere($0.id, kAudioObjectPropertyScopeOutput)] as [String: Any]
+                },
             ])
         case "tap.start":
             let key = params["key"] as? String ?? "?"
@@ -913,8 +939,53 @@ final class CoreSession: @unchecked Sendable {
 
     /* ---------------- watch thread: process exits / device changes ---------------- */
 
+    private var ambientDirty = true
+    private var lastProcSig = ""
+    private var lastDevSigAmbient = ""
+    private var lastDefaults = ""
+
+    /// 音频系统属性监听：进程对象列表 / 设备列表 / 默认输入输出 —— 变化即置脏，由 watchLoop 巡检上报。
+    func installAmbientListeners() {
+        let sels: [AudioObjectPropertySelector] = [
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioHardwarePropertyDevices,
+            kAudioHardwarePropertyDefaultInputDevice,
+            kAudioHardwarePropertyDefaultOutputDevice,
+        ]
+        for sel in sels {
+            var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListener(AudioObjectID(kAudioObjectSystemObject), &addr, { _, _, _, _ in
+                coreSessionRef?.markAmbientDirty()
+                return noErr
+            }, nil)
+        }
+    }
+    func markAmbientDirty() { ambientDirty = true }
+
+    /// 差分上报：应用播放/录音状态（进程表 + 'piri'/'piro'）、设备列表、默认输入输出。
+    func ambientSweep() {
+        let procs = collectAudioProcesses()
+        let procSig = procs.map { "\($0["pid"] ?? 0):\(($0["playing"] as? Bool) ?? false ? 1 : 0)\(($0["recording"] as? Bool) ?? false ? 1 : 0)" }.joined(separator: "|")
+        if procSig != lastProcSig {
+            lastProcSig = procSig
+            emit(["event": "processes.changed", "data": ["processes": procs]])
+        }
+        let devs = enumerateDeviceIds()
+        let devSig = devs.map { "\($0.id):\($0.name):\($0.inputs):\($0.outputs)" }.joined(separator: "|")
+        if devSig != lastDevSigAmbient {
+            lastDevSigAmbient = devSig
+            emit(["event": "devices.changed", "data": ["devices": devs.map { ["id": $0.id, "name": $0.name, "inputs": $0.inputs, "outputs": $0.outputs] }]])
+        }
+        let defIn = defaultDevice(true), defOut = defaultDevice(false)
+        let defSig = "\(defIn):\(defOut)"
+        if defSig != lastDefaults {
+            lastDefaults = defSig
+            emit(["event": "defaults.changed", "data": ["input": Int(defIn), "output": Int(defOut)]])
+        }
+    }
+
     func watchLoop() {
-        var lastDevices = ""
+        installAmbientListeners()
         var lastActive: Set<Int32> = []
         var hundredMs = 0
         while running {
@@ -922,14 +993,13 @@ final class CoreSession: @unchecked Sendable {
             hundredMs += 1
             lock.lock(); let hasOutput = !outputs.isEmpty; lock.unlock()
             if hasOutput { reportMeters() } // IOProc-driven mixing has no timer to do it
+            // 环境巡检：属性变化立即触发；否则 500ms 例行差分（捕捉 per-app 播放/录音标志翻转）
+            if ambientDirty || hundredMs % 5 == 0 {
+                ambientDirty = false
+                ambientSweep()
+            }
             if hundredMs < 10 { continue }
             hundredMs = 0
-            let devs = enumerateDeviceIds()
-            let sig = devs.map { "\($0.id):\($0.name):\($0.inputs):\($0.outputs)" }.joined(separator: "|")
-            if sig != lastDevices {
-                lastDevices = sig
-                emit(["event": "devices.changed", "data": ["devices": devs.map { ["id": $0.id, "name": $0.name, "inputs": $0.inputs, "outputs": $0.outputs] }]])
-            }
             // tap sources: end when their pid leaves the audio process list
             var live: Set<Int32> = []
             lock.lock()
@@ -1232,6 +1302,65 @@ func writeWav16(file: String, channels: Int, rate: Int, samples: [Float32]) {
     try? buf.write(to: URL(fileURLWithPath: file))
 }
 
+// 音频进程枚举（CLI processes 与事件巡检共用）
+func collectAudioProcesses() -> [[String: Any]] {
+    // CoreAudio-visible audio processes with playback/recording activity.
+    var addr = tapPropAddr(kAudioHardwarePropertyProcessObjectList)
+    var size: UInt32 = 0
+    _ = AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size)
+    let count = Int(size) / MemoryLayout<AudioObjectID>.size
+    var ids = [AudioObjectID](repeating: 0, count: count)
+    _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids)
+    var out: [[String: Any]] = []
+    for id in ids {
+        var pidAddr = tapPropAddr(kAudioProcessPropertyPID)
+        var pid: Int32 = 0
+        var psz = UInt32(MemoryLayout<Int32>.size)
+        guard AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &psz, &pid) == noErr else { continue }
+        var runAddr = tapPropAddr(kAudioProcessPropertyIsRunning)
+        var running: UInt32 = 0
+        var rsz = UInt32(MemoryLayout<UInt32>.size)
+        _ = AudioObjectGetPropertyData(id, &runAddr, 0, nil, &rsz, &running)
+        // 播放/录音运行标志（'piro'/'piri'，macOS 15+；失败回退 IsRunning）
+        func flag(_ sel: AudioObjectPropertySelector) -> UInt32 {
+            var a = tapPropAddr(sel)
+            var v: UInt32 = 0
+            var sz = UInt32(MemoryLayout<UInt32>.size)
+            let err = AudioObjectGetPropertyData(id, &a, 0, nil, &sz, &v)
+            return err == noErr ? v : 0
+        }
+        let playing = max(flag(kProcIsRunningOutput), 0)
+        let recording = max(flag(kProcIsRunningInput), 0)
+        let consuming = max(running, max(playing, recording))
+        var bidAddr = tapPropAddr(kAudioProcessPropertyBundleID)
+        var bid: CFString = "" as CFString
+        var bsz = UInt32(MemoryLayout<CFString>.size)
+        _ = withUnsafeMutablePointer(to: &bid) { AudioObjectGetPropertyData(id, &bidAddr, 0, nil, &bsz, $0) }
+        let nameBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(MAXPATHLEN))
+        let nameLen = pid > 0 ? proc_name(pid, nameBuf, UInt32(MAXPATHLEN)) : 0
+        let procName = nameLen > 0 ? String(cString: nameBuf) : (bid as String)
+        nameBuf.deallocate()
+        // 进程正在使用的设备列表（'pdv#'）——录音应用的真实音频来源
+        var devIds: [Int] = []
+        var dvAddr = tapPropAddr(kAudioProcessPropertyDevices)
+        var dsz: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(id, &dvAddr, 0, nil, &dsz) == noErr, dsz > 0 {
+            let dn = Int(dsz) / MemoryLayout<AudioDeviceID>.size
+            var dids = [AudioDeviceID](repeating: 0, count: dn)
+            if AudioObjectGetPropertyData(id, &dvAddr, 0, nil, &dsz, &dids) == noErr {
+                devIds = dids.map { Int($0) }
+            }
+        }
+        // 其中有输入流的设备 = 录音来源候选
+        let allDevs = enumerateDeviceIds()
+        let inputDevs = devIds.filter { did in allDevs.first { $0.id == AudioDeviceID(did) }?.inputs ?? 0 > 0 }
+        out.append(["pid": Int(pid), "name": procName, "bundleId": bid as String,
+                    "audioActive": consuming != 0, "playing": playing != 0, "recording": recording != 0,
+                    "devices": devIds, "inputDevices": inputDevs])
+    }
+    return out
+}
+
 func runCore() {
     let session = CoreSession()
     coreSessionRef = session
@@ -1345,6 +1474,11 @@ func tccRequestAudioCapture() -> Bool {
 func tapPropAddr(_ sel: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 }
+
+// macOS 15 SDK 才导出的进程输入/输出运行标志（'piri'/'piro'）；
+// 手工声明四字符码，老 SDK 也能编译；运行时不支持时 GetPropertyData 失败回退 IsRunning。
+let kProcIsRunningInput: AudioObjectPropertySelector = AudioObjectPropertySelector(bitPattern: 0x70697269)  // 'piri'
+let kProcIsRunningOutput: AudioObjectPropertySelector = AudioObjectPropertySelector(bitPattern: 0x7069726F) // 'piro'
 
 func tapProcessObjectID(forPID pid: Int32) throws -> AudioObjectID {
     var addr = tapPropAddr(kAudioHardwarePropertyProcessObjectList)
@@ -1720,36 +1854,6 @@ case "request-permission":
     FileHandle.standardError.write("ww-audio: 120 秒内未获得权限\n".data(using: .utf8)!)
     print("DENIED")
     exit(1)
-case "check":
-    // TCC / hardware self-check
-    let micOnly = enumerateDeviceIds().filter { $0.inputs > 0 }
-    FileHandle.standardError.write("== ww-audio 权限自检 ==\n".data(using: .utf8)!)
-    // 1) try to open the default input device
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    var defIn = AudioDeviceID(0)
-    var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
-    _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &defIn)
-    for d in micOnly.prefix(3) {
-        var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
-        guard let comp = AudioComponentFindNext(nil, &desc) else { die("no HALOutput") }
-        var unit: AudioUnit?
-        check(AudioComponentInstanceNew(comp, &unit), "instanceNew")
-        var enable: UInt32 = 1
-        _ = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enable, 4)
-        var disable: UInt32 = 0
-        _ = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disable, 4)
-        var dev = d.id
-        let e = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4)
-        if e != noErr {
-            FileHandle.standardError.write("[\(d.name)] 设置设备失败 OSStatus \(e) → 麦克风权限(TCC)未授予\n".data(using: .utf8)!)
-        } else {
-            FileHandle.standardError.write("[\(d.name)] 设备可打开 → 权限正常或为虚拟设备\n".data(using: .utf8)!)
-        }
-        AudioComponentInstanceDispose(unit!)
-    }
-    FileHandle.standardError.write(("responsible process 权限决定采集是否被静音。\n"
-        + "若上方失败: 系统设置 → 隐私与安全性 → 麦克风 → 为 ZCode(或运行终端)开启，\n"
-        + "必要时点 + 添加，然后重新运行本命令。\n").data(using: .utf8)!)
 case "tap-permission":
     // Check / request the System Audio Recording TCC permission (AudioCap's approach).
     switch tccPreflightAudioCapture() {
@@ -1769,34 +1873,8 @@ case "tap-permission":
     FileHandle.standardError.write((ok ? "ww-audio: 已授权 ✓\n" : "ww-audio: 未授权 ✗（被拒绝或超时）\n").data(using: .utf8)!)
     exit(ok ? 0 : 1)
 case "processes":
-    // CoreAudio-visible audio processes with their audio-active state.
-    var addr = tapPropAddr(kAudioHardwarePropertyProcessObjectList)
-    var size: UInt32 = 0
-    _ = AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size)
-    let count = Int(size) / MemoryLayout<AudioObjectID>.size
-    var ids = [AudioObjectID](repeating: 0, count: count)
-    _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids)
-    var out: [[String: Any]] = []
-    for id in ids {
-        var pidAddr = tapPropAddr(kAudioProcessPropertyPID)
-        var pid: Int32 = 0
-        var psz = UInt32(MemoryLayout<Int32>.size)
-        guard AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &psz, &pid) == noErr else { continue }
-        var runAddr = tapPropAddr(kAudioProcessPropertyIsRunning)
-        var running: UInt32 = 0
-        var rsz = UInt32(MemoryLayout<UInt32>.size)
-        _ = AudioObjectGetPropertyData(id, &runAddr, 0, nil, &rsz, &running)
-        var bidAddr = tapPropAddr(kAudioProcessPropertyBundleID)
-        var bid: CFString = "" as CFString
-        var bsz = UInt32(MemoryLayout<CFString>.size)
-        _ = withUnsafeMutablePointer(to: &bid) { AudioObjectGetPropertyData(id, &bidAddr, 0, nil, &bsz, $0) }
-        let nameBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(MAXPATHLEN))
-        let nameLen = pid > 0 ? proc_name(pid, nameBuf, UInt32(MAXPATHLEN)) : 0
-        let procName = nameLen > 0 ? String(cString: nameBuf) : (bid as String)
-        nameBuf.deallocate()
-        out.append(["pid": Int(pid), "name": procName, "bundleId": bid as String, "audioActive": running != 0])
-    }
-    if let data = try? JSONSerialization.data(withJSONObject: out) {
+    let procList = collectAudioProcesses()
+    if let data = try? JSONSerialization.data(withJSONObject: procList) {
         FileHandle.standardOutput.write(data)
     }
 case "core":
@@ -1836,6 +1914,18 @@ case "vol":
         addr.mScope = kAudioObjectPropertyScopeInput
         _ = AudioObjectSetPropertyData(devid, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
         print("set to \(v)")
+    }
+case "default-input":
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    if args.count >= 3, let id = UInt32(args[2]) {
+        var dev = AudioDeviceID(id)
+        check(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev), "set default input")
+        print("default input set to \(id)")
+    } else {
+        var dev = AudioDeviceID(0)
+        var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+        check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev), "get default input")
+        print("default input = \(dev)")
     }
 case "default":
     var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)

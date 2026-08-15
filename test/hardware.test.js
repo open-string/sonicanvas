@@ -141,6 +141,75 @@ test('虚拟声卡节点（virtual）把转发目标编译为环回输出端点'
   await api('DELETE', `/api/profiles/${p.id}/nodes/${virt.id}`);
 });
 
+test('应用录音检测 + 送音：连线进入应用节点 → 环回输出端点 + 默认输入切换，断开恢复', async () => {
+  const apps = await api('GET', '/api/apps');
+  const call = apps.find((a) => a.name === 'FakeCall');
+  assert.ok(call, 'processes 提供 FakeCall');
+  assert.equal(call.recording, true, '检测到 FakeCall 正在录音');
+  assert.deepEqual(call.inputDevices, [50], '上报录音真实来源设备（Fake Mic=50）');
+  assert.equal(apps.find((a) => a.name === 'FakeMusic').playing, true, '检测到 FakeMusic 播放中');
+
+  const DEF_INPUT_FILE = join(tmpdir(), 'ww-fake-default-input');
+  writeFileSync(DEF_INPUT_FILE, '50'); // 默认输入 = Fake Mic
+  const p = await api('POST', '/api/profiles', { name: 'App Feed' });
+  const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
+  const appNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeCall' });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: appNode.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 1 }, to: { node: appNode.id, ch: 1 } });
+
+  // 轮询等待送音端点/默认输入就绪（核偶发重启时由监督自动恢复）
+  const waitFor = async (fn, ms = 8000) => {
+    const t0 = Date.now();
+    for (;;) {
+      if (await fn()) return true;
+      if (Date.now() - t0 > ms) return false;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  };
+  const okEndpoint = await waitFor(async () => (await api('GET', '/api/hardware')).players.some((x) => x.hwId === 52));
+  assert.ok(okEndpoint, '送音 sink 启动了环回输出端点 (BlackHole Fake=52)');
+  const okInput = await waitFor(async () => readFileSync(DEF_INPUT_FILE, 'utf8').trim() === '52');
+  assert.ok(okInput, '系统默认输入已切到环回');
+  const okLevel = await waitFor(async () => {
+    const t = await api('GET', `/api/audio/tap/${p.id}`);
+    return (t.nodes[appNode.id]?.in || 0) > 0.05;
+  });
+  assert.ok(okLevel, '送音链路电平可见（应用节点 in）');
+
+  // 断开全部送音连线 → 恢复原默认输入
+  const edges = (await api('GET', `/api/profiles/${p.id}`)).edges.filter((e) => e.to.node === appNode.id);
+  for (const e of edges) await api('DELETE', `/api/profiles/${p.id}/edges/${e.id}`);
+  const okRestore = await waitFor(async () => readFileSync(DEF_INPUT_FILE, 'utf8').trim() === '50');
+  assert.ok(okRestore, '断开后默认输入恢复 Fake Mic');
+  const okStopped = await waitFor(async () => !(await api('GET', '/api/hardware')).players.some((x) => x.hwId === 52));
+  assert.ok(okStopped, '环回输出端点已停止');
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('双向设备节点（BlackHole）：采集输出端口 + /in 播放 sink', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Both Device' });
+  // 双向设备：播放侧 hw 52 out + 采集侧 hw 52 in
+  const dev = await api('POST', `/api/profiles/${p.id}/nodes`, {
+    kind: 'device', device: { id: 'hw_blackhole_fake_out', name: 'BlackHole Fake (Output)' },
+    capture: true, captureChannels: 2,
+    captureDevice: { id: 'hw_blackhole_fake_in', name: 'BlackHole Fake (Input)' },
+  });
+  // 采集输出端口 -> 录音机（验证 source 侧）
+  const rec = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', inChannels: 2 });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: dev.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: dev.id, ch: 1 }, to: { node: rec.id, ch: 1 } });
+  // 麦克风 -> 设备输入端口（验证 /in 播放 sink）
+  const mic = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: mic.id, ch: 0 }, to: { node: dev.id, ch: 0 } });
+  await new Promise((r) => setTimeout(r, 900));
+  const st = await api('GET', '/api/hardware');
+  assert.ok(st.captures.some((c) => c.hwId === 52), '双向设备采集端点启动 (hw 52 in)');
+  assert.ok(st.players.some((x) => x.hwId === 52), '/in 播放端点启动 (hw 52 out)');
+  const tapData = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tapData.nodes[dev.id].out > 0.05, '采集输出端口有电平');
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
 test('移除源节点停止 capture 端点', async () => {
   const p = (await api('GET', '/api/profiles')).find((x) => x.name === 'HW Pass');
   const src = p.nodes.find((n) => n.kind === 'input');

@@ -17,13 +17,13 @@ const args = process.argv.slice(2);
 const mode = args[0];
 
 const DEVICES = [
-  { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false },
-  { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true },
-  { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false },
+  { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false, runningInput: true, runningOutput: false },
+  { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true, runningInput: false, runningOutput: true },
+  { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false },
 ];
 const PROCESSES = [
-  { pid: 4242, name: 'FakeMusic', audioActive: true, bundleId: 'com.fake.music' },
-  { pid: 4243, name: 'FakeCall', audioActive: false, bundleId: null },
+  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, devices: [51], inputDevices: [], bundleId: 'com.fake.music' },
+  { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, devices: [50], inputDevices: [50], bundleId: null },
 ];
 
 function streamSine(channels, rate) {
@@ -162,14 +162,16 @@ async function main() {
     return;
   }
 
-  if (mode === 'default') {
-    const file = join(tmpdir(), 'ww-fake-default-output');
+  if (mode === 'default' || mode === 'default-input') {
+    const file = mode === 'default'
+      ? join(tmpdir(), 'ww-fake-default-output')
+      : join(tmpdir(), 'ww-fake-default-input');
     if (args[1]) {
       writeFileSync(file, args[1]);
-      console.log(`default output set to ${args[1]}`);
+      console.log(`${mode} set to ${args[1]}`);
     } else {
-      const cur = existsSync(file) ? readFileSync(file, 'utf8').trim() : '51';
-      console.log(`default output = ${cur}`);
+      const cur = existsSync(file) ? readFileSync(file, 'utf8').trim() : mode === 'default' ? '51' : '50';
+      console.log(`${mode} = ${cur}`);
     }
     return;
   }

@@ -297,3 +297,44 @@ profile.id 沿用 device.id 保持稳定。迁移后立即以 v2 落盘。
 | graph-selftest 双源求和 | ratio 2.00（±0.25 容差内） |
 | 低通 300Hz @4kHz | < 35% 原电平；高通 12kHz @4kHz < 50% |
 | GUI 浏览器验证 | 模板接线/autoWire/端口 sticky+拖拽连线/线缆点击删除/节点拖拽/录音机 REC→WAV 全通过 |
+
+---
+
+## 9. v4：录音检测、送音、事件驱动与双向设备（2026-08-15 续）
+
+> 应用录音检测（送音给录音应用）、音频系统事件即时响应、设备/应用/插件三分类与双向设备节点。
+
+### 9.1 检测应用是否在录音：选择器考古
+
+- 进程级播放/录音标志：`kAudioProcessPropertyIsRunningOutput/IsRunningInput`（'piro'/'piri'，macOS 15 SDK 才有常量）
+  —— **CLT SDK 不导出时手工声明四字符码**（`AudioObjectPropertySelector(bitPattern: 0x7069726f)`），老 SDK 照样编译
+- **`kAudioProcessPropertyDevices`（'pdv#'）在 macOS 15 对其他进程恒返回空**（size=0）——
+  想拿"录音应用真实使用的设备"此路不通。实测验证后再选策略：**拿不到来源就不自动连线**（诚实降级），
+  不要用"默认输入"猜测兜底——Audacity 显式选了 BlackHole 时猜测必错
+- 事件层面没有 per-app 运行标志通知 → 属性监听（进程列表/设备列表/默认设备）兜即时，
+  **500ms 差分巡检**兜状态翻转；两者都在核里做（数据面统一出口）
+
+### 9.2 送音给录音应用 = 环回 + 默认输入切换
+
+- 应用节点常驻输入端口；连线进入编译为隐藏 `<id>/in` sink 播放到环回设备，同时**系统默认输入切到环回**，
+  使用默认输入录音的应用随之录到送入音频；全部断开自动恢复
+- **默认输入的原值要持久化**（meta.inputFeedPrev）：OS 级默认输入在 daemon 死后会留在环回，
+  重启时 getSystemDefaultInput 拿到的是环回自己——必须读上次保存的原值
+- 只录音不播放的应用（如 Audacity 空闲录音）**没有输出流可 tap**——tap.start 必然超时（等 aggregate 流 5s），
+  串行同步里一个 8s 超时拖垮整轮。按 playing/recording 跳过 + 端点启动超时降到 3s
+
+### 9.3 事件驱动的坑
+
+- `syncGraph` **必须互斥**：防抖只管排队不管执行——两次同步并发跑，默认输入切两次、端点启停互相stop，
+  日志特征是连续两条 `default input -> loopback`。互斥 + 尾随重跑排队
+- 核被信号杀死时 Node 的 `proc.exitCode === null`（signal 死亡 exitCode 为 null！）——
+  存活检查漏判 → `stdin.write` 抛 **EPIPE** 未处理 → **daemon 整体崩溃**。
+  检查加 `signalCode !== null` + try/catch + `proc.stdin.on('error', () => {})`
+- `/in` sink 的 meters 合并：主节点与 /in 的 device 值按**枚举顺序**后写覆盖先写——
+  /in 先入数组时被主节点的 0 覆盖。两轮处理（先普通后 /in）解决
+
+### 9.4 双向设备节点
+
+- 一个设备节点同时有：输入端口（接收播放 → 该设备出声，其他应用可录）+ 输出端口（采集该设备输入流 → 供给图）
+- 编译模式复用应用节点的 `/in` sink；`params.capture` 标记，`captureRef` 指向输入侧 slug
+- 应用节点**无录音时不渲染输入端口**（有入边则保留，避免连线悬空）——纯 UI 层判断，模型层恒 2

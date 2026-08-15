@@ -74,6 +74,9 @@ export function createNode(spec = {}) {
     // 滤波器按声道逐一处理，输入声道数固定等于输出声道数
     inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? ch));
     if (!inChannels) throw new Error(`inChannels must be an integer between 1 and ${MAX_CHANNELS}`);
+  } else if (kind === 'application') {
+    // 应用节点常驻输入端口：连线进入 = 送音给正在录音的应用（经虚拟输入设备）
+    inChannels = 2;
   }
 
   let ref = null;
@@ -102,6 +105,13 @@ export function createNode(spec = {}) {
     params.filterType = FILTER_TYPES.includes(spec.filterType) ? spec.filterType : 'gain';
     params.freq = clamp(spec.freq ?? 1000, 20, 20000);
   }
+  if (kind === 'device' && spec.capture) {
+    // 双向设备（如 BlackHole 环回）：输入端口接收播放，输出端口提供采集流
+    params.capture = true;
+    params.captureChannels = channelsOk(spec.captureChannels ?? 2) || 2;
+    const capRef = spec.captureDevice || spec.captureRef;
+    params.captureRef = typeof capRef === 'string' ? { id: capRef } : capRef ? { id: capRef.id, name: capRef.name } : null;
+  }
   if (kind === 'mixer' || kind === 'filter' || kind === 'virtual' || kind === 'recorder') {
     params.name = String(spec.name || KIND_LABEL[kind]).trim();
   }
@@ -116,21 +126,26 @@ export function createNode(spec = {}) {
     params,
     createdAt: Date.now(),
   };
-  if (type === 'processor' && spec.x !== undefined) node.x = Math.round(Number(spec.x) || 0);
-  if (type === 'processor' && spec.y !== undefined) node.y = Math.round(Number(spec.y) || 0);
+  // 统一自由画布：所有节点类型都可携带画布坐标（源默认左区、处理中区、输出右区由 GUI 兜底）
+  if (spec.x !== undefined) node.x = Math.round(Number(spec.x) || 0);
+  if (spec.y !== undefined) node.y = Math.round(Number(spec.y) || 0);
   return node;
 }
 
 export function outPortCount(node) {
   if (node.type === 'source') return node.channels;
   if (node.type === 'processor') return node.kind === 'recorder' ? 0 : node.channels;
-  return 0; // output 节点只有输入端口
+  if (node.type === 'output' && node.kind === 'device' && node.params?.capture) {
+    return node.params.captureChannels || 2; // 双向设备的采集输出端口
+  }
+  return 0; // 其余输出节点只有输入端口
 }
 
 export function inPortCount(node) {
   if (node.type === 'output') return node.channels;
   if (node.type === 'processor') return node.inChannels;
-  return 0; // 源节点只有输出端口
+  if (node.kind === 'application') return node.inChannels || 2; // 应用可接收送音（录音）；旧存量 inChannels=0 也兜底
+  return 0; // 其余源节点只有输出端口
 }
 
 /**
