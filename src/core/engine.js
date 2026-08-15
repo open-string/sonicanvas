@@ -413,6 +413,9 @@ export class RoutingEngine extends EventEmitter {
       sources,
       device: Number((prev.device ? Math.max(busA.overall, prev.device * 0.55) : busA.overall).toFixed(5)),
       output: Number((prev.output ? Math.max(outA.overall, prev.output * 0.55) : outA.overall).toFixed(5)),
+      // per-channel rms (capped) for L/R meters in the GUI
+      channels: (busA.rms || []).slice(0, 8).map((v) => Number(v.toFixed(4))),
+      outChannels: (outA.rms || []).slice(0, 8).map((v) => Number(v.toFixed(4))),
       ts: nowMs(),
     };
   }
