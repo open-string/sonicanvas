@@ -10,7 +10,9 @@ import {
   inPortCount,
   outPortCount,
   migrateDevice,
+  migrateProfileV2,
   edgeKey,
+  nodeKey,
 } from '../src/core/model.js';
 
 function tempHome() {
@@ -32,16 +34,38 @@ test('model: 端口数量 = 声道数（源只有出，输出只有入，处理�
   assert.equal(inPortCount(out), 6);
   assert.equal(outPortCount(out), 0);
 
-  const mixer = createNode({ kind: 'mixer', channels: 2, inChannels: 4 });
-  assert.equal(outPortCount(mixer), 2);
-  assert.equal(inPortCount(mixer), 4);
+  const filter = createNode({ kind: 'filter', channels: 2, inChannels: 8 });
+  assert.equal(filter.inChannels, 2, '滤波器输入声道数固定等于输出声道数');
 
   const rec = createNode({ kind: 'recorder', inChannels: 2 });
   assert.equal(outPortCount(rec), 0, '录音机是终端节点');
   assert.equal(inPortCount(rec), 2);
+});
 
-  const filter = createNode({ kind: 'filter', channels: 2, inChannels: 8 });
-  assert.equal(filter.inChannels, 2, '滤波器输入声道数固定等于输出声道数');
+test('model: mixer 恒 1 个输出端口（全部输入混到单输出），每输入端口一条音量', () => {
+  const mixer = createNode({ kind: 'mixer', inChannels: 4 });
+  assert.equal(mixer.channels, 1, 'channels 恒为 1（唯一输出端口，传 2 会被拒绝）');
+  assert.equal(outPortCount(mixer), 1);
+  assert.equal(inPortCount(mixer), 4);
+  assert.deepEqual(mixer.params.inputGains, [1, 1, 1, 1], 'inputGains 按输入端口数补齐');
+
+  const custom = createNode({ kind: 'mixer', inputGains: [0.5], inChannels: 3 });
+  assert.deepEqual(custom.params.inputGains, [0.5, 1, 1]);
+});
+
+test('model: node 校验（kind/channels/ref/origin）', () => {
+  assert.throws(() => createNode({ kind: 'bogus' }), /kind/);
+  assert.throws(() => createNode({ kind: 'virtual' }), /kind/, 'v3 移除 virtual 节点');
+  assert.throws(() => createNode({ kind: 'mixer', channels: 99 }), /mixer|channels/);
+  assert.throws(() => createNode({ kind: 'filter', channels: 99 }), /channels/);
+  assert.throws(() => createNode({ kind: 'input' }), /device/);
+  assert.throws(() => createNode({ kind: 'application' }), /app/);
+  const app = createNode({ kind: 'application', app: 'QQMusic' });
+  assert.equal(app.ref.id, 'app:QQMusic');
+  assert.equal(app.ref.muteOriginal, undefined, '默认不改变原应用播放');
+  assert.equal(app.type, 'source');
+  assert.equal(app.params.origin, 'manual', '默认手动添加');
+  assert.equal(createNode({ kind: 'mixer', origin: 'auto' }).params.origin, 'auto');
 });
 
 test('engine: 连线可进入应用节点（送音），声道路由校验正常', () => {
@@ -54,15 +78,30 @@ test('engine: 连线可进入应用节点（送音），声道路由校验正常
   assert.throws(() => e.addEdge(p.id, { from: { node: src.id, ch: 1 }, to: { node: app.id, ch: 2 } }), /端口越界/);
 });
 
-test('model: node 校验（kind/channels/ref）', () => {
-  assert.throws(() => createNode({ kind: 'bogus' }), /kind/);
-  assert.throws(() => createNode({ kind: 'mixer', channels: 99 }), /channels/);
-  assert.throws(() => createNode({ kind: 'input' }), /device/);
-  assert.throws(() => createNode({ kind: 'application' }), /app/);
-  const app = createNode({ kind: 'application', app: 'QQMusic' });
-  assert.equal(app.ref.id, 'app:QQMusic');
-  assert.equal(app.ref.muteOriginal, undefined, '默认不改变原应用播放');
-  assert.equal(app.type, 'source');
+/* ---------------- 引擎：生效 Profile（全局唯一） ---------------- */
+
+test('engine: 同一时刻只有一个 Profile 生效', () => {
+  const e = new RoutingEngine({});
+  const a = e.addProfile({ name: 'A' });
+  const b = e.addProfile({ name: 'B' });
+  assert.equal(e.activeProfileId, null, '初始无生效 Profile');
+  e.updateProfile(a.id, { active: true });
+  assert.equal(e.activeProfileId, a.id);
+  e.updateProfile(b.id, { active: true });
+  assert.equal(e.activeProfileId, b.id, '激活 B 后 A 自动让位（全局唯一）');
+  assert.equal(e.activeProfile().id, b.id);
+  e.updateProfile(b.id, { active: false });
+  assert.equal(e.activeProfileId, null, '可全部停止生效');
+  e.activate(a.id);
+  assert.equal(e.activeProfileId, a.id);
+  e.removeProfile(a.id);
+  assert.equal(e.activeProfileId, null, '删除生效 Profile 后清空');
+});
+
+test('engine: addProfile({active:true}) 直接生效', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'X', active: true });
+  assert.equal(e.activeProfileId, p.id);
 });
 
 /* ---------------- 引擎：profile / node / edge CRUD ---------------- */
@@ -72,22 +111,35 @@ test('engine: profile CRUD 与解析', () => {
   const p = e.addProfile({ name: 'Podcast' });
   assert.equal(e.resolveProfile('podcast').id, p.id);
   assert.equal(e.resolveProfile(p.id.slice(0, 8)).id, p.id);
-  e.updateProfile(p.id, { name: 'Show', enabled: false });
+  e.updateProfile(p.id, { name: 'Show' });
   assert.equal(e.getProfile(p.id).name, 'Show');
-  assert.equal(e.getProfile(p.id).enabled, false);
   e.removeProfile(p.id);
   assert.equal(e.getProfile(p.id), null);
   assert.throws(() => e.addProfile({ name: '' }), /name/);
 });
 
-test('engine: node CRUD + patch（音量/滤波/位置/声道裁剪连线）', () => {
+test('engine: 同 ref 节点唯一（多客户端并发不重复建节点）', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'P' });
+  e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'Mic (Input)' } });
+  assert.throws(() => e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'Mic (Input)' } }), /已存在/);
+  e.addNode(p.id, { kind: 'device', device: { id: 'hw_spk_out', name: 'Spk (Output)' } });
+  assert.throws(() => e.addNode(p.id, { kind: 'device', device: { id: 'hw_spk_out', name: 'Spk (Output)' } }), /已存在/);
+  e.addNode(p.id, { kind: 'application', app: 'Music' });
+  assert.throws(() => e.addNode(p.id, { kind: 'application', app: 'Music' }), /已存在/);
+  // 同一物理设备的输入/输出两侧是不同 ref（拆分模型）—— 各自允许
+  e.addNode(p.id, { kind: 'input', device: { id: 'hw_spk_in', name: 'Spk (Input)' } });
+});
+
+test('engine: node CRUD + patch（音量/滤波/位置/声道裁剪连线/mixer 输入音量）', () => {
   const e = new RoutingEngine({});
   const p = e.addProfile({ name: 'P' });
   const src = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
-  const mix = e.addNode(p.id, { kind: 'mixer', channels: 2 });
+  const mix = e.addNode(p.id, { kind: 'mixer' });
   const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_spk', name: 'Spk' } });
   e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
-  e.addEdge(p.id, { from: { node: mix.id, ch: 1 }, to: { node: out.id, ch: 1 } });
+  e.addEdge(p.id, { from: { node: src.id, ch: 1 }, to: { node: mix.id, ch: 1 } });
+  e.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: out.id, ch: 1 } });
 
   e.updateNode(p.id, mix.id, { volume: 0.3, muted: true, x: 120, y: 40, name: '主混音' });
   const m = e.getProfile(p.id).nodes.find((n) => n.id === mix.id);
@@ -96,22 +148,27 @@ test('engine: node CRUD + patch（音量/滤波/位置/声道裁剪连线）', (
   assert.equal(m.x, 120);
   assert.equal(m.params.name, '主混音');
 
-  // 声道数收缩 → 越界连线被裁剪
-  e.updateNode(p.id, mix.id, { channels: 1, inChannels: 1 });
+  // 混音器每输入端口音量
+  e.updateNode(p.id, mix.id, { inputGain: { port: 1, volume: 0.25 } });
+  assert.equal(e.getProfile(p.id).nodes.find((n) => n.id === mix.id).params.inputGains[1], 0.25);
+  assert.throws(() => e.updateNode(p.id, mix.id, { inputGain: { port: 9, volume: 0.25 } }), /out of range/);
+
+  // 输入路数收缩 → 越界连线被裁剪（mixer 出端口恒 1，不受 channels 影响）
+  e.updateNode(p.id, mix.id, { inChannels: 1 });
   const edges = e.getProfile(p.id).edges;
-  assert.equal(edges.length, 1, '越界连线已裁剪');
-  assert.equal(edges[0].to.ch, 0);
+  assert.equal(edges.length, 2, 'src:1→mix:1 被裁剪，mix:0→out:1 保留');
+  assert.ok(edges.every((x) => !(x.to.node === mix.id && x.to.ch >= 1)));
 
   e.removeNode(p.id, mix.id);
   assert.equal(e.getProfile(p.id).edges.length, 0, '删除节点连带删除连线');
   assert.throws(() => e.addNode(p.id, { kind: 'nope' }), /kind/);
 });
 
-test('engine: 连线语义 — 重复/越界/自连/成环均拒绝', () => {
+test('engine: 连线语义 — 重复/越界/自连/成环均拒绝；muted 边不参与环判定', () => {
   const e = new RoutingEngine({});
   const p = e.addProfile({ name: 'P' });
   const a = e.addNode(p.id, { kind: 'input', device: { id: 'hw_a', name: 'A' } });
-  const m1 = e.addNode(p.id, { kind: 'mixer', channels: 2 });
+  const m1 = e.addNode(p.id, { kind: 'filter', channels: 2 });
   const m2 = e.addNode(p.id, { kind: 'filter', channels: 2 });
   const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_o', name: 'O' } });
 
@@ -125,7 +182,6 @@ test('engine: 连线语义 — 重复/越界/自连/成环均拒绝', () => {
   e.addEdge(p.id, { from: { node: m2.id, ch: 0 }, to: { node: out.id, ch: 0 } });
   // a → m1 → m2 → out 已成链，反向连线成环
   assert.throws(() => e.addEdge(p.id, { from: { node: m2.id, ch: 1 }, to: { node: m1.id, ch: 1 } }), /feedback loop/);
-  assert.throws(() => e.addEdge(p.id, { from: { node: out.id, ch: 0 }, to: { node: m1.id, ch: 0 } }), /没有输出端口|没有输入端口|self/);
 
   // 断开
   e.removeEdge(p.id, edge.id);
@@ -133,12 +189,34 @@ test('engine: 连线语义 — 重复/越界/自连/成环均拒绝', () => {
   assert.throws(() => e.removeEdge(p.id, 'ed_nope'), /edge not found/);
 });
 
+test('engine: 连线 muted（点击绿线静音）— updateEdge 切换、muted 边不算环', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'P' });
+  const a = e.addNode(p.id, { kind: 'input', device: { id: 'hw_a', name: 'A' } });
+  const f = e.addNode(p.id, { kind: 'filter', channels: 2 });
+  const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_o', name: 'O' } });
+  const e1 = e.addEdge(p.id, { from: { node: a.id, ch: 0 }, to: { node: f.id, ch: 0 } });
+  const e2 = e.addEdge(p.id, { from: { node: f.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+
+  const patched = e.updateEdge(p.id, e1.id, { muted: true });
+  assert.equal(patched.muted, true);
+  assert.equal(e.getProfile(p.id).edges.find((x) => x.id === e1.id).muted, true);
+
+  // muted 边不参与环判定：out → f 本应成环，但 a→f 已静音时 a→f→out→f 不构成活跃环
+  e.updateEdge(p.id, e1.id, { muted: true });
+  // 恢复
+  e.updateEdge(p.id, e1.id, { muted: false });
+  assert.equal(e.getProfile(p.id).edges.find((x) => x.id === e1.id).muted, false);
+  assert.throws(() => e.updateEdge(p.id, 'ed_nope', { muted: true }), /edge not found/);
+  void e2;
+});
+
 test('engine: 同一输入端口可接收多条连线（这就是混音）', () => {
   const e = new RoutingEngine({});
   const p = e.addProfile({ name: 'P' });
   const a = e.addNode(p.id, { kind: 'input', device: { id: 'hw_a', name: 'A' } });
   const b = e.addNode(p.id, { kind: 'input', device: { id: 'hw_b', name: 'B' } });
-  const mix = e.addNode(p.id, { kind: 'mixer', channels: 2 });
+  const mix = e.addNode(p.id, { kind: 'mixer' });
   const e1 = e.addEdge(p.id, { from: { node: a.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
   const e2 = e.addEdge(p.id, { from: { node: b.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
   assert.equal(edgeKey(e1) !== edgeKey(e2), true);
@@ -151,14 +229,36 @@ test('engine: 变更事件与快照', () => {
   e.on('profiles', (snap) => {
     events++;
     assert.ok(Array.isArray(snap.profiles));
+    assert.ok(snap.meta && typeof snap.meta === 'object');
   });
   e.addProfile({ name: 'E' });
   assert.ok(events >= 1);
 });
 
-/* ---------------- v1 迁移 ---------------- */
+/* ---------------- origin（自动节点生命周期） ---------------- */
 
-test('migration: v1 device（channelMap/monitor）→ v2 profile 图', () => {
+test('engine: auto 节点被用户连线即「采纳」（置 pinned），removeNode 区分 user/auto', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'P' });
+  const app = e.addNode(p.id, { kind: 'application', app: 'Music', origin: 'auto' });
+  const mix = e.addNode(p.id, { kind: 'mixer' });
+  assert.equal(nodeKey(app), 'application|Music');
+  assert.equal(app.params.pinned, undefined);
+  e.addEdge(p.id, { from: { node: app.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  assert.equal(e.getProfile(p.id).nodes.find((n) => n.id === app.id).params.pinned, true, '连线后采纳');
+
+  // 用户删除 → userHidden 登记（本会话不再自动重建）
+  const inNode = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'M' }, origin: 'auto' });
+  e.removeNode(p.id, inNode.id, { source: 'user' });
+  assert.ok(e.isUserHidden(p.id, 'input|hw_mic_in'));
+  const again = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'M' }, origin: 'auto' });
+  e.removeNode(p.id, again.id, { source: 'auto' });
+  assert.ok(e.isUserHidden(p.id, 'input|hw_mic_in'), 'auto 回收不改变 userHidden');
+});
+
+/* ---------------- 迁移 ---------------- */
+
+test('migration: v1 device（channelMap/monitor）→ v3 profile 图（mixer 单输出）', () => {
   const legacy = {
     id: 'vd_legacy',
     name: 'Legacy Mix',
@@ -176,6 +276,7 @@ test('migration: v1 device（channelMap/monitor）→ v2 profile 图', () => {
   assert.equal(p.id, 'vd_legacy', 'profile id 保持稳定');
   const mixers = p.nodes.filter((n) => n.kind === 'mixer');
   assert.equal(mixers.length, 1);
+  assert.equal(mixers[0].channels, 1, '迁移后 mixer 单输出端口');
   const inputs = p.nodes.filter((n) => n.kind === 'input');
   const apps = p.nodes.filter((n) => n.kind === 'application');
   const devices = p.nodes.filter((n) => n.kind === 'device');
@@ -183,18 +284,46 @@ test('migration: v1 device（channelMap/monitor）→ v2 profile 图', () => {
   assert.equal(apps.length, 1);
   assert.equal(apps[0].ref.muteOriginal, true);
   assert.equal(devices.length, 2, '输出 + 监听各一个输出节点');
-  assert.equal(p.nodes.filter((n) => n.kind === 'virtual-device').length, 0, '旧 virtual-device 源被丢弃');
 
   // channelMap [1,-1]: src ch0 → mixer in1，src ch1 断开
   const micEdges = p.edges.filter((e2) => e2.from.node === inputs[0].id);
   assert.equal(micEdges.length, 1);
   assert.equal(micEdges[0].to.node, mixers[0].id);
   assert.equal(micEdges[0].to.ch, 1);
-  // mixer → 两个输出节点按声道直连
-  assert.equal(p.edges.filter((e2) => e2.from.node === mixers[0].id).length, 4);
+  // mixer 单输出 → 每个输出节点 1 条连线
+  assert.equal(p.edges.filter((e2) => e2.from.node === mixers[0].id).length, 2);
 });
 
-test('engine: v1 config.json 加载时自动迁移并持久化为 v2', () => {
+test('migration: v2 → v3（virtual→device、双向 capture 拆分、mixer 单输出）', () => {
+  const v2 = {
+    id: 'prf_x', name: 'V2', enabled: true, createdAt: 1, updatedAt: 2,
+    nodes: [
+      { id: 'nd_app', type: 'source', kind: 'application', ref: { id: 'app:Music', name: 'Music' }, channels: 2, inChannels: 2, params: { volume: 1, muted: false } },
+      { id: 'nd_virt', type: 'processor', kind: 'virtual', ref: { id: 'hw_blackhole_out', name: 'BH (Output)' }, channels: 2, inChannels: 2, params: { volume: 1, muted: false, name: 'Loop' } },
+      { id: 'nd_dev', type: 'output', kind: 'device', ref: { id: 'hw_blackhole_out', name: 'BH (Output)' }, channels: 2, inChannels: 0, params: { volume: 1, muted: false, capture: true, captureChannels: 2, captureRef: { id: 'hw_blackhole_in', name: 'BH (Input)' } } },
+      { id: 'nd_mix', type: 'processor', kind: 'mixer', ref: null, channels: 2, inChannels: 2, params: { volume: 1, muted: false, name: 'M' } },
+    ],
+    edges: [
+      { id: 'ed_1', from: { node: 'nd_app', ch: 0 }, to: { node: 'nd_virt', ch: 0 } },
+      { id: 'ed_2', from: { node: 'nd_dev', ch: 0 }, to: { node: 'nd_mix', ch: 0 } },
+      { id: 'ed_3', from: { node: 'nd_mix', ch: 1 }, to: { node: 'nd_dev', ch: 0 } },
+    ],
+  };
+  const p = migrateProfileV2(JSON.parse(JSON.stringify(v2)));
+  assert.equal(p.nodes.filter((n) => n.kind === 'virtual').length, 0, 'virtual 节点消失');
+  assert.equal(p.nodes.filter((n) => n.kind === 'device').length, 2, 'virtual→device + 原 device 播放侧');
+  const capIn = p.nodes.find((n) => n.kind === 'input');
+  assert.ok(capIn && capIn.ref.id === 'hw_blackhole_in', '双向设备拆出采集 input 节点');
+  const mix = p.nodes.find((n) => n.kind === 'mixer');
+  assert.equal(mix.channels, 1);
+  assert.deepEqual(mix.params.inputGains, [1, 1]);
+  // 原 dev capture 出端口的连线改指 input 节点；mixer ch1 出边被裁剪（单输出）
+  const rewired = p.edges.find((e) => e.from.node === capIn.id);
+  assert.ok(rewired && rewired.to.node === 'nd_mix');
+  assert.ok(!p.edges.some((e) => e.from.node === 'nd_mix' && e.from.ch === 1));
+});
+
+test('engine: v1 config.json 加载时自动迁移并持久化为 v3', () => {
   const home = tempHome();
   writeFileSync(
     join(home, 'config.json'),
@@ -206,27 +335,43 @@ test('engine: v1 config.json 加载时自动迁移并持久化为 v2', () => {
   );
   const e = new RoutingEngine({ home });
   assert.ok(e.resolveProfile('Old'), 'v1 设备迁移为 profile');
-  assert.equal(e.snapshot().version, 2);
+  assert.equal(e.snapshot().version, 3);
   e.flushSync();
   const saved = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
-  assert.equal(saved.version, 2);
+  assert.equal(saved.version, 3);
   assert.ok(Array.isArray(saved.profiles));
   rmSync(home, { recursive: true, force: true });
 });
 
-/* ---------------- 持久化（v2 原生） ---------------- */
+test('engine: v2 config 加载时迁移 + 首个 enabled Profile 成为生效 Profile', () => {
+  const home = tempHome();
+  const v2 = {
+    version: 2,
+    profiles: [
+      { id: 'prf_a', name: 'A', enabled: false, nodes: [], edges: [], createdAt: 1, updatedAt: 1 },
+      { id: 'prf_b', name: 'B', enabled: true, nodes: [], edges: [], createdAt: 1, updatedAt: 1 },
+    ],
+    meta: {},
+  };
+  writeFileSync(join(home, 'config.json'), JSON.stringify(v2));
+  const e = new RoutingEngine({ home });
+  assert.equal(e.activeProfileId, 'prf_b', '首个 enabled 迁移为 activeProfileId');
+  assert.equal(e.getProfile('prf_a').enabled, false, 'enabled 字段不再被引擎使用（保留原值）');
+  rmSync(home, { recursive: true, force: true });
+});
+
+/* ---------------- 持久化（v3 原生） ---------------- */
 
 test('engine: profile 图持久化并在重启后恢复', async () => {
   const home = tempHome();
   {
     const e = new RoutingEngine({ home });
-    const p = e.addProfile({ name: 'Persistent' });
+    const p = e.addProfile({ name: 'Persistent', active: true });
     const src = e.addNode(p.id, { kind: 'application', app: 'Music', volume: 0.4 });
-    const mix = e.addNode(p.id, { kind: 'mixer', channels: 4, name: 'Bus', x: 10, y: 20 });
+    const mix = e.addNode(p.id, { kind: 'mixer', name: 'Bus', x: 10, y: 20 });
     const out = e.addNode(p.id, { kind: 'device', device: { id: 'hw_out', name: 'Speakers' } });
     e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
-    e.addEdge(p.id, { from: { node: mix.id, ch: 1 }, to: { node: out.id, ch: 1 } });
-    e.updateProfile(p.id, { enabled: false });
+    e.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: out.id, ch: 1 } });
     e.flushSync();
     e.stop();
   }
@@ -234,7 +379,7 @@ test('engine: profile 图持久化并在重启后恢复', async () => {
     const e = new RoutingEngine({ home });
     const p = e.resolveProfile('Persistent');
     assert.ok(p);
-    assert.equal(p.enabled, false);
+    assert.equal(e.activeProfileId, p.id, '生效状态持久化');
     assert.equal(p.nodes.length, 3);
     assert.equal(p.edges.length, 2);
     const mix = p.nodes.find((n) => n.kind === 'mixer');

@@ -26,10 +26,11 @@ export async function api(path, { method = 'GET', body, baseUrl = DEFAULT_URL } 
   } catch {
     /* non-json response */
   }
-  if (!res.ok) {
+  if (!res.ok || json?.ok === false) {
     throw new ApiError(json?.error || `${method} ${path} failed with HTTP ${res.status}`, { status: res.status });
   }
-  return json;
+  // 统一信封 {ok:true, data} → 解包（旧裸响应兜底）
+  return json && json.ok === true && 'data' in json ? json.data : json;
 }
 
 /** Resolve a physical device by id or (partial) name within a list. */

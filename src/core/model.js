@@ -1,11 +1,11 @@
 import { id, clamp } from './util.js';
 
 export const MAX_CHANNELS = 64;
-export const CONFIG_VERSION = 2;
+export const CONFIG_VERSION = 3;
 
 /** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）。 */
 export const SOURCE_KINDS = ['input', 'application', 'system'];
-export const PROCESSOR_KINDS = ['mixer', 'filter', 'virtual', 'recorder'];
+export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder'];
 export const OUTPUT_KINDS = ['device'];
 export const NODE_KINDS = [...SOURCE_KINDS, ...PROCESSOR_KINDS, ...OUTPUT_KINDS];
 
@@ -15,7 +15,6 @@ export const KIND_TYPE = {
   system: 'source',
   mixer: 'processor',
   filter: 'processor',
-  virtual: 'processor',
   recorder: 'processor',
   device: 'output',
 };
@@ -26,12 +25,14 @@ export const KIND_LABEL = {
   system: '系统音频',
   mixer: '混音器',
   filter: '滤波器',
-  virtual: '虚拟声卡',
   recorder: '录音机',
   device: '输出设备',
 };
 
 export const FILTER_TYPES = ['gain', 'lowpass', 'highpass'];
+
+/** 节点默认输入增益（mixer 每输入端口一条音量）。 */
+export const defaultInputGains = (n) => new Array(Math.max(1, n)).fill(1);
 
 function channelsOk(ch, lo = 1) {
   const n = Math.round(Number(ch));
@@ -39,9 +40,8 @@ function channelsOk(ch, lo = 1) {
 }
 
 /**
- * Profile — 一个音频路由配置集合（v2 模型）：节点 + 声道级连线。
- * 「虚拟设备」在 v2 中只是硬件层概念（BlackHole 等环回驱动），
- * 不再是配置单元。
+ * Profile — 一个音频路由配置集合（v3 模型）：节点 + 声道级连线。
+ * 全局同一时刻只有一个 Profile 生效（engine.meta.activeProfileId）。
  */
 export function createProfile({ name } = {}) {
   const n = String(name || '').trim();
@@ -49,7 +49,6 @@ export function createProfile({ name } = {}) {
   return {
     id: id('prf'),
     name: n,
-    enabled: true,
     nodes: [],
     edges: [],
     createdAt: Date.now(),
@@ -60,19 +59,24 @@ export function createProfile({ name } = {}) {
 /**
  * 图节点。端口不落盘：源节点有 `channels` 个输出端口，
  * 处理节点有 `inChannels` 个输入端口 + `channels` 个输出端口
- * （recorder 无输出端口），输出节点有 `channels` 个输入端口。
+ * （recorder 无输出端口；mixer 恒 1 个输出端口 —— 全部输入混到单输出），
+ * 输出节点有 `channels` 个输入端口。
+ * 双向设备（环回等）在 v3 拆为两个节点：kind=input（采集侧）+ kind=device（播放侧）。
  */
 export function createNode(spec = {}) {
   const kind = spec.kind;
   if (!NODE_KINDS.includes(kind)) throw new Error(`node kind must be one of ${NODE_KINDS.join(', ')}`);
   const type = KIND_TYPE[kind];
 
-  const ch = channelsOk(spec.channels ?? 2);
-  if (!ch) throw new Error(`channels must be an integer between 1 and ${MAX_CHANNELS}`);
+  // mixer：全部输入端口混到唯一输出端口（单声道总线）
+  const ch = kind === 'mixer'
+    ? (spec.channels === undefined || Number(spec.channels) === 1 ? 1 : null)
+    : channelsOk(spec.channels ?? 2);
+  if (!ch) throw new Error(kind === 'mixer' ? 'mixer 输出端口恒为 1（全部输入混到单输出）' : `channels must be an integer between 1 and ${MAX_CHANNELS}`);
   let inChannels = 0;
   if (type === 'processor') {
     // 滤波器按声道逐一处理，输入声道数固定等于输出声道数
-    inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? ch));
+    inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? (kind === 'mixer' ? 4 : ch)));
     if (!inChannels) throw new Error(`inChannels must be an integer between 1 and ${MAX_CHANNELS}`);
   } else if (kind === 'application') {
     // 应用节点常驻输入端口：连线进入 = 送音给正在录音的应用（经虚拟输入设备）
@@ -88,34 +92,31 @@ export function createNode(spec = {}) {
     const app = spec.app || spec.ref?.name || spec.name;
     if (!app) throw new Error('application node requires an app name');
     ref = { id: `app:${app}`, name: app };
-    // 默认保留原应用播放（不改变系统现有路由）
+    // 红色系统连线（应用原声）静音开关；节点静音只影响 wavway 路由副本
     if (spec.muteOriginal !== undefined) ref.muteOriginal = !!spec.muteOriginal;
   } else if (kind === 'system') {
     ref = spec.ref && spec.ref.id ? { ...spec.ref } : { id: 'system', name: '系统音频' };
-  } else if (kind === 'virtual') {
-    const dev = spec.device || spec.ref;
-    ref = typeof dev === 'string' ? { id: dev, name: spec.name || dev } : dev ? { id: dev.id, name: dev.name } : null;
   }
 
   const params = {
     volume: clamp(spec.volume ?? 1, 0, 1),
     muted: !!spec.muted,
   };
-  // 手动添加的节点带 pinned：GUI 的自动隐藏逻辑永不移除
+  // 节点来源：manual=用户添加（永不自动移除）；auto=服务端按系统活动自动上下画布
+  params.origin = spec.origin === 'auto' ? 'auto' : 'manual';
   if (spec.pinned !== undefined) params.pinned = !!spec.pinned;
   if (kind === 'filter') {
     params.filterType = FILTER_TYPES.includes(spec.filterType) ? spec.filterType : 'gain';
     params.freq = clamp(spec.freq ?? 1000, 20, 20000);
   }
-  if (kind === 'device' && spec.capture) {
-    // 双向设备（如 BlackHole 环回）：输入端口接收播放，输出端口提供采集流
-    params.capture = true;
-    params.captureChannels = channelsOk(spec.captureChannels ?? 2) || 2;
-    const capRef = spec.captureDevice || spec.captureRef;
-    params.captureRef = typeof capRef === 'string' ? { id: capRef } : capRef ? { id: capRef.id, name: capRef.name } : null;
-  }
-  if (kind === 'mixer' || kind === 'filter' || kind === 'virtual' || kind === 'recorder') {
+  if (kind === 'mixer' || kind === 'filter' || kind === 'recorder') {
     params.name = String(spec.name || KIND_LABEL[kind]).trim();
+  }
+  if (kind === 'mixer') {
+    // 每个输入端口一条音量（0..1）；长度不足自动补齐
+    const gains = Array.isArray(spec.inputGains) ? spec.inputGains.map((g) => clamp(Number(g), 0, 1)) : [];
+    while (gains.length < inChannels) gains.push(1);
+    params.inputGains = gains.slice(0, inChannels);
   }
 
   const node = {
@@ -136,25 +137,29 @@ export function createNode(spec = {}) {
 
 export function outPortCount(node) {
   if (node.type === 'source') return node.channels;
-  if (node.type === 'processor') return node.kind === 'recorder' ? 0 : node.channels;
-  if (node.type === 'output' && node.kind === 'device' && node.params?.capture) {
-    return node.params.captureChannels || 2; // 双向设备的采集输出端口
-  }
-  return 0; // 其余输出节点只有输入端口
+  if (node.type === 'processor') return node.kind === 'recorder' ? 0 : node.channels; // mixer 恒为 1
+  return 0; // 输出节点只有输入端口
 }
 
 export function inPortCount(node) {
   if (node.type === 'output') return node.channels;
   if (node.type === 'processor') return node.inChannels;
-  if (node.kind === 'application') return node.inChannels || 2; // 应用可接收送音（录音）；旧存量 inChannels=0 也兜底
+  if (node.kind === 'application') return node.inChannels || 2; // 应用可接收送音（录音）
   return 0; // 其余源节点只有输出端口
+}
+
+/** 节点的业务键（同 ref 唯一性约束 / 自动节点生命周期跟踪用）。 */
+export function nodeKey(node) {
+  if (!node) return '?';
+  return node.kind === 'application' ? `application|${node.ref?.name}` : `${node.kind}|${node.ref?.id}`;
 }
 
 /**
  * 连线：from = 上游节点的输出端口（声道），to = 下游节点的输入端口（声道）。
  * 多条连线进入同一输入端口时求和 —— 这就是混音。
+ * muted=true 时编译期跳过该连线（等效音量归零）。
  */
-export function createEdge({ from, to } = {}) {
+export function createEdge({ from, to, muted } = {}) {
   if (!from || !to || !from.node || !to.node) throw new Error('edge requires from:{node,ch} and to:{node,ch}');
   for (const end of [from, to]) {
     const ch = Math.round(Number(end.ch));
@@ -162,7 +167,9 @@ export function createEdge({ from, to } = {}) {
     end.ch = ch;
   }
   if (from.node === to.node) throw new Error('cannot connect a node to itself');
-  return { id: id('ed'), from: { node: from.node, ch: from.ch }, to: { node: to.node, ch: to.ch } };
+  const edge = { id: id('ed'), from: { node: from.node, ch: from.ch }, to: { node: to.node, ch: to.ch } };
+  if (muted !== undefined) edge.muted = !!muted;
+  return edge;
 }
 
 export function edgeKey(edge) {
@@ -179,23 +186,22 @@ export function pruneEdges(profile) {
   });
 }
 
-/* ---------------- v1 (devices) → v2 (profiles) 迁移 ---------------- */
+/* ---------------- v1 (devices) → v3 迁移 ---------------- */
 
 /**
  * 旧模型：device{sources(channelMap), outputs, monitor}。
- * 新模型：每个 source/output 变成节点，channelMap / monitor 变成声道级连线，
- * 并插入一个 mixer 节点承担原设备总线。virtual-device 源无法迁移（丢弃）。
+ * 迁移为 profile 图：每个 source/output 变成节点，channelMap / monitor 变成声道级连线，
+ * 并插入一个 mixer 节点承担原设备总线。
  */
 export function migrateDevice(device) {
   const profile = createProfile({ name: device.name });
   profile.id = device.id; // 保持 id 稳定
-  profile.enabled = device.enabled !== false;
   const D = Math.min(device.channels || 2, MAX_CHANNELS);
-  const mixer = createNode({ kind: 'mixer', channels: D, inChannels: D, name: `${device.name} 总线` });
+  const mixer = createNode({ kind: 'mixer', name: `${device.name} 总线`, inChannels: D });
   profile.nodes.push(mixer);
 
   for (const s of device.sources || []) {
-    if (s.kind === 'virtual-device') continue; // 旧嵌套语义在 v2 中由虚拟声卡承担
+    if (s.kind === 'virtual-device') continue; // 旧嵌套语义已由设备拆分承担
     const kind = s.kind === 'application' ? 'application' : 'input';
     const spec = {
       kind,
@@ -229,9 +235,7 @@ export function migrateDevice(device) {
   const wireOutput = (ref, params) => {
     const out = createNode({ kind: 'device', channels: D, device: ref, volume: params.volume, muted: params.muted });
     profile.nodes.push(out);
-    for (let c = 0; c < D; c++) {
-      profile.edges.push(createEdge({ from: { node: mixer.id, ch: c }, to: { node: out.id, ch: c } }));
-    }
+    profile.edges.push(createEdge({ from: { node: mixer.id, ch: 0 }, to: { node: out.id, ch: 0 } }));
   };
   for (const o of device.outputs || []) wireOutput({ id: o.ref?.id, name: o.ref?.name }, { volume: o.volume, muted: o.muted });
   const mon = device.monitor;
@@ -241,10 +245,87 @@ export function migrateDevice(device) {
   return profile;
 }
 
+/* ---------------- v2 → v3 迁移 ---------------- */
+
+/**
+ * v2 profile → v3：
+ *  - virtual 节点 → device 输出节点（播放侧；采集侧由使用方按需再建 input 节点）
+ *  - device 且 params.capture（双向设备）→ 拆成 device（播放）+ input（采集）两个节点，
+ *    原指向 capture 输出端口的连线改指 input 节点
+ *  - mixer 统一为单输出端口（多出的出边被裁剪；inputGains 补齐）
+ *  - edge.muted 字段补默认
+ */
+export function migrateProfileV2(profile) {
+  const byOldId = new Map(profile.nodes.map((n) => [n.id, n]));
+  const addNode = (spec) => {
+    const n = createNode(spec);
+    profile.nodes.push(n);
+    return n;
+  };
+  for (const node of [...profile.nodes]) {
+    if (node.kind === 'virtual') {
+      const idx = profile.nodes.indexOf(node);
+      profile.nodes.splice(idx, 1);
+      addNode({
+        kind: 'device',
+        device: node.ref?.id ? node.ref : { id: 'hw_loopback_out', name: '虚拟声卡' },
+        channels: node.channels,
+        volume: node.params?.volume,
+        muted: node.params?.muted,
+        name: node.params?.name,
+        x: node.x,
+        y: node.y,
+      });
+      continue;
+    }
+    if (node.kind === 'device' && node.params?.capture) {
+      const capRef = node.params.captureRef || { id: String(node.ref?.id || '').replace(/_out$/, '_in'), name: node.ref?.name };
+      const inNode = addNode({
+        kind: 'input',
+        device: capRef,
+        channels: node.params.captureChannels || 2,
+        volume: node.params.volume,
+        muted: node.params.muted,
+        x: (node.x ?? 390) - 240,
+        y: node.y,
+      });
+      node.params = {
+        volume: node.params.volume ?? 1,
+        muted: !!node.params.muted,
+        origin: node.params.origin === 'auto' ? 'auto' : 'manual',
+        ...(node.params.pinned !== undefined ? { pinned: !!node.params.pinned } : {}),
+      };
+      // 指向双向设备 capture 出端口的连线 → 改指新 input 节点
+      for (const e of profile.edges) {
+        if (e.from.node === node.id) e.from = { node: inNode.id, ch: e.from.ch };
+      }
+    }
+    if (node.kind === 'mixer') {
+      node.channels = 1;
+      if (node.type === 'processor') {
+        const n = Math.max(1, node.inChannels || 2);
+        const gains = Array.isArray(node.params?.inputGains) ? [...node.params.inputGains] : [];
+        while (gains.length < n) gains.push(1);
+        node.params.inputGains = gains.slice(0, n);
+      }
+    }
+    if (!node.params) node.params = { volume: 1, muted: false, origin: 'manual' };
+    if (node.params.origin !== 'auto') node.params.origin = 'manual';
+  }
+  pruneEdges(profile);
+  return profile;
+}
+
 export function migrateState(state) {
   const out = { version: CONFIG_VERSION, profiles: [], meta: state.meta && typeof state.meta === 'object' ? state.meta : {} };
-  for (const d of state.devices || []) {
-    if (d && d.id && Array.isArray(d.sources)) out.profiles.push(migrateDevice(d));
+  if (Array.isArray(state.devices)) {
+    for (const d of state.devices) {
+      if (d && d.id && Array.isArray(d.sources)) out.profiles.push(migrateDevice(d));
+    }
+    return out;
+  }
+  for (const p of state.profiles || []) {
+    if (p && p.id && Array.isArray(p.nodes) && Array.isArray(p.edges)) out.profiles.push(migrateProfileV2(p));
   }
   return out;
 }

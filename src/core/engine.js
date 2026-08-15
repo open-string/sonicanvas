@@ -9,18 +9,25 @@ import {
   outPortCount,
   pruneEdges,
   migrateState,
+  nodeKey,
   FILTER_TYPES,
+  defaultInputGains,
 } from './model.js';
 import { Store } from './store.js';
 import { id as makeId } from './util.js';
 
 /**
- * 路由引擎 v3 —— 纯控制面。
+ * 路由引擎 v4 —— 纯控制面。
  *
  * 所有 DSP（混音、滤波、录音、tone）都在 Swift 常驻核（ww-audio core）
  * 内执行；本类只负责：profile 图（节点 + 声道级连线）的事实源、
  * 校验（端口越界/成环/重复）、持久化与事件广播。
- * levels 由 AudioCore 从核 meters 回填（无核时为空 —— 仅配置模式）。
+ *
+ * v4 关键约束：
+ *  - 全局同一时刻只有一个 Profile 生效（meta.activeProfileId；AudioCore 只编译它）
+ *  - 同一 ref（设备 id / 应用名）在一个 profile 内唯一 —— 多客户端并发不会重复建节点
+ *  - 节点带 origin（manual|auto）：auto 节点由服务端 AutoLife 按系统活动增删，
+ *    用户一旦在 auto 节点上连线即「采纳」（置 pinned，永不自动移除）
  */
 export class RoutingEngine extends EventEmitter {
   constructor({ home } = {}) {
@@ -30,6 +37,7 @@ export class RoutingEngine extends EventEmitter {
     this.meta = {};
     this.levels = {}; // profileId -> {nodes: {nodeId: {in, out}}}（由 audio core 回填）
     this.store = home ? new Store(home) : null;
+    this._userHidden = new Set(); // `${profileId}|${nodeKey}` — 用户删除过的节点，本会话不再自动加载
 
     if (this.store) {
       const state = this.store.load();
@@ -38,8 +46,8 @@ export class RoutingEngine extends EventEmitter {
           if (p && p.id && Array.isArray(p.nodes) && Array.isArray(p.edges)) this.profiles.set(p.id, p);
         }
         if (state.meta && typeof state.meta === 'object') this.meta = state.meta;
+        if (state.version !== CONFIG_VERSION) this._migrateIn(state);
       } else if (Array.isArray(state.devices)) {
-        // v1 配置（devices + sources + channelMap）一次性迁移为 profile 图
         const migrated = migrateState(state);
         for (const p of migrated.profiles) this.profiles.set(p.id, p);
         this.meta = migrated.meta;
@@ -49,11 +57,49 @@ export class RoutingEngine extends EventEmitter {
     this._saveTimer = null;
   }
 
+  /** v2/v1 存量 → v3 语义（虚拟节点、双向设备拆分、mixer 单输出），并解析 activeProfileId。 */
+  _migrateIn(state) {
+    const migrated = migrateState({ profiles: [...this.profiles.values()], meta: this.meta });
+    this.profiles = new Map(migrated.profiles.map((p) => [p.id, p]));
+    if (!this.meta.activeProfileId) {
+      const firstEnabled = state.profiles?.find?.((p) => p && p.enabled !== false);
+      if (firstEnabled) this.meta.activeProfileId = firstEnabled.id;
+    }
+    if (this.store) this.store.save(this.snapshot());
+  }
+
+  /* ---------------- 生效 Profile（全局唯一） ---------------- */
+
+  get activeProfileId() {
+    return this.meta.activeProfileId && this.profiles.has(this.meta.activeProfileId)
+      ? this.meta.activeProfileId
+      : null;
+  }
+
+  activeProfile() {
+    return this.activeProfileId ? this.profiles.get(this.activeProfileId) : null;
+  }
+
+  activate(profileKey) {
+    const profile = this._profile(profileKey);
+    if (this.meta.activeProfileId === profile.id) return profile;
+    this.meta.activeProfileId = profile.id;
+    this._changed();
+    return profile;
+  }
+
+  deactivate() {
+    if (!this.meta.activeProfileId) return;
+    this.meta.activeProfileId = null;
+    this._changed();
+  }
+
   /* ---------------- profiles ---------------- */
 
   addProfile(spec = {}) {
     const profile = createProfile(spec);
     this.profiles.set(profile.id, profile);
+    if (spec.active) this.meta.activeProfileId = profile.id;
     this._changed();
     return profile;
   }
@@ -65,8 +111,11 @@ export class RoutingEngine extends EventEmitter {
       if (!n) throw new Error('profile name cannot be empty');
       profile.name = n;
     }
-    if (patch.enabled !== undefined) profile.enabled = !!patch.enabled;
     profile.updatedAt = Date.now();
+    if (patch.active !== undefined) {
+      if (patch.active) this.meta.activeProfileId = profile.id;
+      else if (this.meta.activeProfileId === profile.id) this.meta.activeProfileId = null;
+    }
     this._changed();
     return profile;
   }
@@ -75,6 +124,7 @@ export class RoutingEngine extends EventEmitter {
     const profile = this._profile(profileKey);
     this.profiles.delete(profile.id);
     delete this.levels[profile.id];
+    if (this.meta.activeProfileId === profile.id) this.meta.activeProfileId = null;
     this._changed();
     return { removed: profile.id };
   }
@@ -99,17 +149,30 @@ export class RoutingEngine extends EventEmitter {
 
   /* ---------------- nodes ---------------- */
 
+  /** 同 ref 唯一：同一设备（id）/ 应用（名）在本 profile 内不能重复建节点。
+   *  仅约束 ref 承载身份的源/输出节点 —— 处理节点（mixer 等）可并存多个。 */
+  _assertNodeUnique(profile, node) {
+    if (!['input', 'device', 'application'].includes(node.kind)) return;
+    const key = nodeKey(node);
+    for (const other of profile.nodes) {
+      if (other.id !== node.id && other.kind === node.kind && nodeKey(other) === key) {
+        throw new Error(`节点已存在：${node.ref?.name || node.kind}（同设备/应用的节点不能重复添加）`);
+      }
+    }
+  }
+
   addNode(profileKey, spec = {}) {
     const profile = this._profile(profileKey);
     const node = createNode(spec);
+    this._assertNodeUnique(profile, node);
     profile.nodes.push(node);
     profile.updatedAt = Date.now();
     this._changed();
     return node;
   }
 
-  updateNode(profileKey, nodeKey, patch = {}) {
-    const { profile, node } = this._node(profileKey, nodeKey);
+  updateNode(profileKey, nodeKey_, patch = {}) {
+    const { profile, node } = this._node(profileKey, nodeKey_);
     const p = node.params;
     if (patch.volume !== undefined) p.volume = Math.min(1, Math.max(0, Number(patch.volume) || 0));
     if (patch.muted !== undefined) p.muted = !!patch.muted;
@@ -131,7 +194,7 @@ export class RoutingEngine extends EventEmitter {
     }
     if (patch.x !== undefined) node.x = Math.round(Number(patch.x) || 0);
     if (patch.y !== undefined) node.y = Math.round(Number(patch.y) || 0);
-    if (patch.channels !== undefined) {
+    if (patch.channels !== undefined && node.kind !== 'mixer') {
       const ch = Math.round(Number(patch.channels));
       if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('channels must be an integer between 1 and 64');
       node.channels = ch;
@@ -140,6 +203,15 @@ export class RoutingEngine extends EventEmitter {
       const ch = Math.round(Number(patch.inChannels));
       if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('inChannels must be an integer between 1 and 64');
       node.inChannels = ch;
+      if (node.kind === 'mixer') p.inputGains = defaultInputGains(ch).map((_, i) => p.inputGains?.[i] ?? 1);
+    }
+    if (patch.inputGain !== undefined && node.kind === 'mixer') {
+      // 单输入端口音量：{port, volume}
+      const port = Math.round(Number(patch.inputGain.port));
+      const v = Math.min(1, Math.max(0, Number(patch.inputGain.volume)));
+      if (!Number.isInteger(port) || port < 0 || port >= node.inChannels) throw new Error(`inputGain.port out of range: ${port}`);
+      if (!Array.isArray(p.inputGains)) p.inputGains = defaultInputGains(node.inChannels);
+      p.inputGains[port] = v;
     }
     if (patch.channels !== undefined || patch.inChannels !== undefined) pruneEdges(profile);
     profile.updatedAt = Date.now();
@@ -147,14 +219,23 @@ export class RoutingEngine extends EventEmitter {
     return node;
   }
 
-  removeNode(profileKey, nodeKey) {
-    const { profile, node } = this._node(profileKey, nodeKey);
+  /**
+   * 删除节点。source='user'（REST/CLI）时登记 userHidden —— 自动生命周期
+   * 本会话不再自动重建该 ref；source='auto'（AutoLife 回收）不登记。
+   */
+  removeNode(profileKey, nodeKey_, { source = 'user' } = {}) {
+    const { profile, node } = this._node(profileKey, nodeKey_);
     profile.nodes = profile.nodes.filter((n) => n.id !== node.id);
     profile.edges = profile.edges.filter((e) => e.from.node !== node.id && e.to.node !== node.id);
     delete (this.levels[profile.id]?.nodes || {})[node.id];
+    if (source === 'user') this._userHidden.add(`${profile.id}|${nodeKey(node)}`);
     profile.updatedAt = Date.now();
     this._changed();
     return { removed: node.id };
+  }
+
+  isUserHidden(profileId, key) {
+    return this._userHidden.has(`${profileId}|${key}`);
   }
 
   resolveNode(profile, key) {
@@ -199,26 +280,48 @@ export class RoutingEngine extends EventEmitter {
       throw new Error('adding this edge would create a feedback loop');
     }
     profile.edges.push(edge);
+    // 用户在自动节点上连线 = 采纳：置 pinned，自动生命周期不再回收
+    for (const n of [from, to]) {
+      if (n.params?.origin === 'auto') {
+        n.params.pinned = true;
+        this._userHidden.delete(`${profile.id}|${nodeKey(n)}`);
+      }
+    }
     profile.updatedAt = Date.now();
     this._changed();
     return edge;
   }
 
+  /** 连线属性更新（目前支持 muted：点击绿色连线 静音/恢复）。 */
+  updateEdge(profileKey, edgeKey_, patch = {}) {
+    const profile = this._profile(profileKey);
+    const target = this._findEdge(profile, edgeKey_);
+    if (!target) throw new Error(`edge not found: ${JSON.stringify(edgeKey_)}`);
+    if (patch.muted !== undefined) target.muted = !!patch.muted;
+    profile.updatedAt = Date.now();
+    this._changed();
+    return target;
+  }
+
   removeEdge(profileKey, edgeSpec) {
     const profile = this._profile(profileKey);
-    let target = null;
-    if (typeof edgeSpec === 'string') {
-      target = profile.edges.find((e) => e.id === edgeSpec || e.id.startsWith(edgeSpec));
-    }
-    if (!target && edgeSpec && edgeSpec.from && edgeSpec.to) {
-      const key = edgeKey({ from: edgeSpec.from, to: edgeSpec.to });
-      target = profile.edges.find((e) => edgeKey(e) === key);
-    }
+    const target = this._findEdge(profile, edgeSpec);
     if (!target) throw new Error(`edge not found: ${JSON.stringify(edgeSpec)}`);
     profile.edges = profile.edges.filter((e) => e.id !== target.id);
     profile.updatedAt = Date.now();
     this._changed();
     return { removed: target.id };
+  }
+
+  _findEdge(profile, edgeSpec) {
+    if (typeof edgeSpec === 'string') {
+      return profile.edges.find((e) => e.id === edgeSpec || e.id.startsWith(edgeSpec)) || null;
+    }
+    if (edgeSpec && edgeSpec.from && edgeSpec.to) {
+      const key = edgeKey({ from: edgeSpec.from, to: edgeSpec.to });
+      return profile.edges.find((e) => edgeKey(e) === key) || null;
+    }
+    return null;
   }
 
   /* ---------------- levels（由 audio core 回填） ---------------- */
@@ -249,6 +352,7 @@ export class RoutingEngine extends EventEmitter {
   _reaches(profile, fromId, toId) {
     const adj = new Map();
     for (const e of profile.edges) {
+      if (e.muted) continue; // 静音边不参与环判定（编译期已被跳过）
       if (!adj.has(e.from.node)) adj.set(e.from.node, []);
       adj.get(e.from.node).push(e.to.node);
     }
@@ -270,10 +374,10 @@ export class RoutingEngine extends EventEmitter {
     return profile;
   }
 
-  _node(profileKey, nodeKey) {
+  _node(profileKey, nodeKey_) {
     const profile = this._profile(profileKey);
-    const node = this.resolveNode(profile, nodeKey);
-    if (!node) throw new Error(`node not found: ${nodeKey}`);
+    const node = this.resolveNode(profile, nodeKey_);
+    if (!node) throw new Error(`node not found: ${nodeKey_}`);
     return { profile, node };
   }
 

@@ -4,6 +4,7 @@ import { copyFileSync } from 'node:fs';
 import { join, extname, normalize, dirname } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
+import { AutoLife } from '../core/autolife.js';
 import { listPhysical, listApps } from '../core/physical.js';
 
 const MIME = {
@@ -19,26 +20,29 @@ const MIME = {
 const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
 const ROUTES = [
-  ['GET', /^\/api\/health$/, (c) => ok({ ok: true, app: 'wavway', version: 2, profiles: c.engine.profiles.size })],
-  ['GET', /^\/api\/profiles$/, (c) => ok(c.engine.snapshot().profiles)],
+  ['GET', /^\/api\/health$/, (c) => ok({
+    ok: true, app: 'wavway', version: 3,
+    profiles: c.engine.profiles.size,
+    activeProfileId: c.engine.activeProfileId,
+    hardware: !!c.hardware?.started,
+  })],
+  ['GET', /^\/api\/profiles$/, (c) => ok(c.engine.snapshot())],
   ['POST', /^\/api\/profiles$/, (c) => ok(c.engine.addProfile(c.body), 201)],
   ['GET', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.profile())],
   ['PATCH', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.updateProfile(c.params[0], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.removeProfile(c.params[0]))],
+  ['POST', /^\/api\/profiles\/([^/]+)\/activate$/, (c) => ok(c.engine.activate(c.params[0]))],
   ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => ok(c.engine.addNode(c.params[0], c.body), 201)],
   ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.updateNode(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.removeNode(c.params[0], c.params[1]))],
   ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => ok(c.engine.addEdge(c.params[0], c.body), 201)],
+  ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.updateEdge(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
-  ['POST', /^\/api\/devices\/mute$/, async (c) => {
-    const { hwId, mute } = c.body || {};
-    if (!c.hardware?.setDeviceInputMute) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
-    if (hwId === undefined) throw new Error('hwId is required');
-    return ok(await c.hardware.setDeviceInputMute(Number(hwId), mute !== false));
-  }],
   ['POST', /^\/api\/devices\/control$/, async (c) => {
+    // 系统设备音量/静音统一入口：scope=output 播放侧 / scope=input 录音侧
+    //（input mute = 声卡输入静音，对该设备全部录音进程生效）
     const { hwId, scope = 'output', volume, mute } = c.body || {};
     if (!c.hardware?.setDeviceControl) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
     if (hwId === undefined) throw new Error('hwId is required');
@@ -71,6 +75,8 @@ const ROUTES = [
       if (profileId) {
         const profile = c.engine.resolveProfile(profileId);
         if (!profile) throw new Error(`profile not found: ${profileId}`);
+        // 系统音频路由是「要生效的配置」——接线的同时激活该 Profile（全局唯一生效）
+        if (c.engine.activeProfileId !== profile.id) c.engine.activate(profile.id);
         // system 源节点（ref 指向环回输入）+ 原输出设备节点 + 直连声道连线
         const sysRef = { id: `${slug(loopback.name)}_in`, name: `${loopback.name} (Input)` };
         let sysNode = profile.nodes.find((n) => n.kind === 'system' && n.ref?.id === sysRef.id);
@@ -81,15 +87,11 @@ const ROUTES = [
           const outRef = { id: `${slug(prevOut.name)}_out`, name: `${prevOut.name} (Output)` };
           outNode = profile.nodes.find((n) => n.kind === 'device' && n.ref?.id === outRef.id);
           if (!outNode) outNode = c.engine.addNode(profile.id, { kind: 'device', device: outRef, channels: 2 });
-          const existing = new Set(profile.edges.map((e) => `${e.from.node}:${e.from.ch}->${e.to.node}:${e.to.ch}`));
           for (let ch = 0; ch < 2; ch++) {
-            const key = `${sysNode.id}:${ch}->${outNode.id}:${ch}`;
-            if (!existing.has(key)) {
-              try {
-                c.engine.addEdge(profile.id, { from: { node: sysNode.id, ch }, to: { node: outNode.id, ch } });
-              } catch {
-                /* 已连线等情形 */
-              }
+            try {
+              c.engine.addEdge(profile.id, { from: { node: sysNode.id, ch }, to: { node: outNode.id, ch } });
+            } catch {
+              /* 已连线等情形 */
             }
           }
         }
@@ -155,8 +157,9 @@ async function systemAudioStatus(engine, hardware) {
   };
 }
 
+/** 统一成功信封：{ok:true, data}。 */
 function ok(data, status = 200) {
-  return { status, body: JSON.stringify(data) };
+  return { status, body: JSON.stringify({ ok: true, data }) };
 }
 
 function safeDecode(s) {
@@ -167,9 +170,10 @@ function safeDecode(s) {
   }
 }
 
+/** 统一失败信封：{ok:false, error}。 */
 function fail(err, status) {
   const code = status || (/not found/.test(err.message) ? 404 : 400);
-  return { status: code, body: JSON.stringify({ error: err.message }) };
+  return { status: code, body: JSON.stringify({ ok: false, error: err.message }) };
 }
 
 export function createApiServer({ engine, webRoot, hardware, homeDir }) {
@@ -281,6 +285,7 @@ export function createApiServer({ engine, webRoot, hardware, homeDir }) {
   server.shutdown = async () => {
     for (const res of sseClients) res.end();
     sseClients.clear();
+    server.autolife?.stop();
     hardware?.stop();
     engine.stop();
     await new Promise((resolve) => server.close(resolve));
@@ -294,7 +299,7 @@ function respond(res, result) {
 }
 
 /** Convenience: create engine + server bound to a port. */
-export async function startServer({ port = 7788, host = '127.0.0.1', home, webRoot, useHardware = true, helperCmd }) {
+export async function startServer({ port = 7788, host = '127.0.0.1', home, webRoot, useHardware = true, helperCmd, autolife = true }) {
   const engine = new RoutingEngine({ home });
   const root = webRoot || new URL('../../web/', import.meta.url).pathname;
   const cmd = helperCmd || defaultHelperCmd(new URL('../..', import.meta.url).pathname);
@@ -309,6 +314,12 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
     }
   }
   const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home });
+  // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭）
+  if (hardware && autolife) {
+    const life = new AutoLife(engine, hardware, { logger: (m) => console.log(`[autolife] ${m}`) });
+    life.start();
+    server.autolife = life;
+  }
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, resolve);

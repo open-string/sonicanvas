@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/api/server.js';
 import { readWav } from '../src/core/wav.js';
 
-/* 密闭硬件测试：fake-audio-helper 以 core 协议 v2 模拟 Swift 核
- * （设备列表 / processes / mix.set 节点图 / meters 传播 / 录音）。 */
+/* 密闭硬件测试：fake-audio-helper 以 core 协议模拟 Swift 核
+ * （设备列表 / processes / mix.set 节点图 / meters 传播 / 录音）。
+ * autolife=false —— 自动节点生命周期在 autolife.test.js 单独验证。 */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HELPER = [process.execPath, join(HERE, 'fixtures', 'fake-audio-helper.mjs')];
@@ -24,8 +25,8 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
-  return json;
+  if (!res.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${res.status}`);
+  return json?.data ?? json;
 }
 
 before(async () => {
@@ -38,6 +39,7 @@ before(async () => {
     home,
     helperCmd: HELPER,
     webRoot: join(home, 'noweb'),
+    autolife: false,
   }));
 });
 
@@ -60,29 +62,47 @@ test('hardware status: resident core mode', async () => {
   assert.ok(st.coreaudioDevices.length >= 2);
 });
 
-test('应用源按应用名解析 PID 并启动 tap（重启换 pid 也恢复）', async () => {
+test('应用源按应用名解析 PID 并启动 tap（captures 拆分 pid/hwId 字段）', async () => {
   const apps = await api('GET', '/api/apps');
   assert.ok(apps.some((a) => a.name === 'FakeMusic' && a.pid === 4242), 'processes 列表提供 pid');
 
-  const p = await api('POST', '/api/profiles', { name: 'App Tap' });
+  const p = await api('POST', '/api/profiles', { name: 'App Tap', active: true });
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic' });
-  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', channels: 2 });
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
   await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
   await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 1 }, to: { node: mix.id, ch: 1 } });
   await new Promise((r) => setTimeout(r, 700));
 
   const st = await api('GET', '/api/hardware');
-  const tap = st.captures.find((c) => c.mode === 'tap' && c.hwId === 4242);
-  assert.ok(tap, 'tap capture 运行在解析出的 pid 上（配置只记应用名）');
+  const tap = st.captures.find((c) => c.mode === 'tap');
+  assert.ok(tap, 'tap capture 运行');
+  assert.equal(tap.pid, 4242, 'pid 独立字段（不再塞进 hwId）');
+  assert.equal(tap.hwId, null, 'tap 模式无 hwId');
 
   const tapData = await api('GET', `/api/audio/tap/${p.id}`);
   assert.ok(tapData.nodes[src.id].out > 0.05, '源节点电平来自 core meters');
   assert.ok(tapData.nodes[mix.id].in > 0.05, '混音器输入电平沿连线传播');
+  await api('PATCH', `/api/profiles/${p.id}`, { active: false });
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('未生效的 Profile 不编译（单一生效约束）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Inactive' });
+  const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
+  const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+  await new Promise((r) => setTimeout(r, 500));
+  let st = await api('GET', '/api/hardware');
+  assert.ok(!st.captures.some((c) => c.hwId === 50), '未生效 → 不启动采集端点');
+  await api('PATCH', `/api/profiles/${p.id}`, { active: true });
+  await new Promise((r) => setTimeout(r, 500));
+  st = await api('GET', '/api/hardware');
+  assert.ok(st.captures.some((c) => c.hwId === 50), '激活后编译并启动采集端点');
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
 test('输入源 capture + 图编译 mix.set（节点/连线直达 core）', async () => {
-  const p = await api('POST', '/api/profiles', { name: 'HW Pass' });
+  const p = await api('POST', '/api/profiles', { name: 'HW Pass', active: true });
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
   const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
   await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: out.id, ch: 0 } });
@@ -98,18 +118,39 @@ test('输入源 capture + 图编译 mix.set（节点/连线直达 core）', asyn
   assert.ok(tapData.nodes[out.id].in > 0.05, '直连 源→输出 的电平可见');
 });
 
-test('tone 经音频核注入，整条链路电平上升', async () => {
-  const profiles = await api('GET', '/api/profiles');
+test('连线静音（muted edge）：编译期跳过，恢复后重新发声', async () => {
+  const profiles = (await api('GET', '/api/profiles')).profiles;
+  const p = profiles.find((x) => x.name === 'HW Pass');
+  const edges = p.edges.filter((e) => e.to.ch === 0);
+  await api('PATCH', `/api/profiles/${p.id}/edges/${edges[0].id}`, { muted: true });
+  await new Promise((r) => setTimeout(r, 500));
+  let tapData = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tapData.nodes[p.nodes.find((n) => n.kind === 'device').id].in > 0, '另一条连线仍在送音');
+  await api('PATCH', `/api/profiles/${p.id}/edges/${edges[0].id}`, { muted: false });
+  await new Promise((r) => setTimeout(r, 400));
+  tapData = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tapData.nodes[p.nodes.find((n) => n.kind === 'device').id].in > 0, '恢复后正常');
+});
+
+test('tone 经音频核注入（仅生效 Profile），整条链路电平上升', async () => {
+  const profiles = (await api('GET', '/api/profiles')).profiles;
   const p = profiles.find((x) => x.name === 'HW Pass');
   await api('POST', '/api/audio/tone', { profileId: p.id, freq: 1000, ms: 500, amp: 0.8 });
   await new Promise((r) => setTimeout(r, 600));
   const tapData = await api('GET', `/api/audio/tap/${p.id}`);
   const nodes = Object.values(tapData.nodes);
   assert.ok(nodes.some((n) => n.out > 0.05 || n.in > 0.05), 'tone 后链路有电平');
+
+  // 未生效的 Profile 注入 tone 被拒绝
+  const inactive = profiles.find((x) => x.name === 'Inactive');
+  if (inactive) {
+    const fail = await api('POST', '/api/audio/tone', { profileId: inactive.id }).catch((e) => e);
+    assert.match(fail.message, /生效/);
+  }
 });
 
-test('recorder 节点录制输入总线为 WAV', async () => {
-  const profiles = await api('GET', '/api/profiles');
+test('recorder 节点录制输入总线为 WAV（仅生效 Profile）', async () => {
+  const profiles = (await api('GET', '/api/profiles')).profiles;
   const p = profiles.find((x) => x.name === 'HW Pass');
   const src = p.nodes.find((n) => n.kind === 'input');
   const rec = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', inChannels: 2 });
@@ -130,15 +171,16 @@ test('recorder 节点录制输入总线为 WAV', async () => {
   assert.ok(wav.frames > 4800, `frames=${wav.frames}`);
 });
 
-test('虚拟声卡节点（virtual）把转发目标编译为环回输出端点', async () => {
-  const p = (await api('GET', '/api/profiles')).find((x) => x.name === 'HW Pass');
-  const virt = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'virtual', device: { id: 'hw_blackhole_fake_out', name: 'BlackHole Fake (Output)' } });
+test('输出设备节点（BlackHole 播放侧）作为转发目标 → 环回输出端点', async () => {
+  const profiles = (await api('GET', '/api/profiles')).profiles;
+  const p = profiles.find((x) => x.name === 'HW Pass');
+  const dev = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_blackhole_fake_out', name: 'BlackHole Fake (Output)' } });
   const src = p.nodes.find((n) => n.kind === 'input');
-  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: virt.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: dev.id, ch: 0 } });
   await new Promise((r) => setTimeout(r, 500));
   const st = await api('GET', '/api/hardware');
   assert.ok(st.players.some((x) => x.hwId === 52), 'BlackHole 播放端点启动（转发）');
-  await api('DELETE', `/api/profiles/${p.id}/nodes/${virt.id}`);
+  await api('DELETE', `/api/profiles/${p.id}/nodes/${dev.id}`);
 });
 
 test('应用录音检测 + 送音：连线进入应用节点 → 环回输出端点 + 默认输入切换，断开恢复', async () => {
@@ -151,7 +193,9 @@ test('应用录音检测 + 送音：连线进入应用节点 → 环回输出端
 
   const DEF_INPUT_FILE = join(tmpdir(), 'ww-fake-default-input');
   writeFileSync(DEF_INPUT_FILE, '50'); // 默认输入 = Fake Mic
-  const p = await api('POST', '/api/profiles', { name: 'App Feed' });
+  const p = await api('POST', '/api/profiles', { name: 'App Feed', active: true });
+  const prevActive = (await api('GET', '/api/profiles')).profiles.find((x) => x.name === 'HW Pass');
+  await api('PATCH', `/api/profiles/${prevActive.id}`, { active: false }); // 单一生效：让位给送音测试
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
   const appNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeCall' });
   await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: appNode.id, ch: 0 } });
@@ -184,34 +228,35 @@ test('应用录音检测 + 送音：连线进入应用节点 → 环回输出端
   const okStopped = await waitFor(async () => !(await api('GET', '/api/hardware')).players.some((x) => x.hwId === 52));
   assert.ok(okStopped, '环回输出端点已停止');
   await api('DELETE', `/api/profiles/${p.id}`);
+  await api('PATCH', `/api/profiles/${prevActive.id}`, { active: true });
 });
 
-test('双向设备节点（BlackHole）：采集输出端口 + /in 播放 sink', async () => {
-  const p = await api('POST', '/api/profiles', { name: 'Both Device' });
-  // 双向设备：播放侧 hw 52 out + 采集侧 hw 52 in
-  const dev = await api('POST', `/api/profiles/${p.id}/nodes`, {
-    kind: 'device', device: { id: 'hw_blackhole_fake_out', name: 'BlackHole Fake (Output)' },
-    capture: true, captureChannels: 2,
-    captureDevice: { id: 'hw_blackhole_fake_in', name: 'BlackHole Fake (Input)' },
-  });
-  // 采集输出端口 -> 录音机（验证 source 侧）
+test('双向设备拆分：input（采集）+ device（播放）两个节点各司其职', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Both Device', active: true });
+  // v3：同一物理设备的两侧 = 两个节点（不同 ref）
+  const dev = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_blackhole_fake_out', name: 'BlackHole Fake (Output)' } });
+  const cap = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_blackhole_fake_in', name: 'BlackHole Fake (Input)' } });
+  assert.equal(dev.kind, 'device');
+  assert.equal(cap.kind, 'input');
+  // 采集输出端口 -> 录音机（验证 input 节点 source 侧）
   const rec = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', inChannels: 2 });
-  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: dev.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
-  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: dev.id, ch: 1 }, to: { node: rec.id, ch: 1 } });
-  // 麦克风 -> 设备输入端口（验证 /in 播放 sink）
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: cap.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: cap.id, ch: 1 }, to: { node: rec.id, ch: 1 } });
+  // 麦克风 -> 设备播放节点输入端口（验证播放侧直接入硬件）
   const mic = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
   await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: mic.id, ch: 0 }, to: { node: dev.id, ch: 0 } });
   await new Promise((r) => setTimeout(r, 900));
   const st = await api('GET', '/api/hardware');
-  assert.ok(st.captures.some((c) => c.hwId === 52), '双向设备采集端点启动 (hw 52 in)');
-  assert.ok(st.players.some((x) => x.hwId === 52), '/in 播放端点启动 (hw 52 out)');
+  assert.ok(st.captures.some((c) => c.hwId === 52), '采集侧 input 节点启动端点 (hw 52 in)');
+  assert.ok(st.players.some((x) => x.hwId === 52), '播放侧 device 节点启动端点 (hw 52 out)');
   const tapData = await api('GET', `/api/audio/tap/${p.id}`);
-  assert.ok(tapData.nodes[dev.id].out > 0.05, '采集输出端口有电平');
+  assert.ok(tapData.nodes[cap.id].out > 0.05, '采集节点输出端口有电平');
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
 test('移除源节点停止 capture 端点', async () => {
-  const p = (await api('GET', '/api/profiles')).find((x) => x.name === 'HW Pass');
+  const profiles = (await api('GET', '/api/profiles')).profiles;
+  const p = profiles.find((x) => x.name === 'HW Pass');
   const src = p.nodes.find((n) => n.kind === 'input');
   await api('DELETE', `/api/profiles/${p.id}/nodes/${src.id}`);
   await new Promise((r) => setTimeout(r, 400));
@@ -220,15 +265,15 @@ test('移除源节点停止 capture 端点', async () => {
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
-test('声卡输入静音：POST /api/devices/mute → inputMuted 全链路可见', async () => {
-  const on = await api('POST', '/api/devices/mute', { hwId: 50, mute: true });
-  assert.equal(on.inputMuted, true, '静音成功并回读状态');
+test('声卡输入静音：POST /api/devices/control{scope:input,mute} → inputMuted 全链路可见', async () => {
+  const on = await api('POST', '/api/devices/control', { hwId: 50, scope: 'input', mute: true });
+  assert.equal(on.mute, true, '静音成功并回读状态');
   const phys = await api('GET', '/api/physical?refresh=1');
   const mic = phys.inputs.find((x) => x.hwId === 50);
   assert.equal(mic.inputMuted, true, 'physical 列表携带 inputMuted');
   assert.equal(mic.channels, 2, 'physical 列表携带输入通道数');
-  const off = await api('POST', '/api/devices/mute', { hwId: 50, mute: false });
-  assert.equal(off.inputMuted, false, '恢复');
+  const off = await api('POST', '/api/devices/control', { hwId: 50, scope: 'input', mute: false });
+  assert.equal(off.mute, false, '恢复');
   const phys2 = await api('GET', '/api/physical?refresh=1');
   assert.equal(phys2.inputs.find((x) => x.hwId === 50).inputMuted, false);
 });
@@ -251,20 +296,28 @@ test('系统设备控制：node 音量/静音 ↔ 设备状态全链路（不支
   assert.equal(physMic.inputs.find((x) => x.hwId === 50).inVolume, null, '输入音量 null（不支持）');
 });
 
-test('应用节点静音联动原声：tap 以 mute=1 重启', async () => {
-  const p = await api('POST', '/api/profiles', { name: 'AppMute' });
-  await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic', pinned: true });
+test('红色系统连线（原声）静音 = muteOriginal：tap 以 mute=1 重启；节点静音不再联动原声', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'AppMute', active: true });
+  const app = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic', pinned: true });
   await new Promise((r) => setTimeout(r, 700));
   const before = (await api('GET', '/api/hardware')).captures.find((c) => c.mode === 'tap');
   assert.ok(before && !before.mute, '初始 tap 未静音原声');
-  await api('PATCH', `/api/profiles/${p.id}/nodes/${before.key}`, { muted: true });
+
+  // 节点静音：只影响 wavway 路由副本 —— tap 的 mute 参数不变
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: true });
+  await new Promise((r) => setTimeout(r, 700));
+  let cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
+  assert.ok(cur && !cur.mute, '节点静音不联动原声（语义拆分）');
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: false });
+
+  // muteOriginal（红线点击）：tap 以 mute=1 重启
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muteOriginal: true });
   const t0 = Date.now();
-  let after;
   for (;;) {
     await new Promise((r) => setTimeout(r, 300));
-    after = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
-    if (after?.mute || Date.now() - t0 > 6000) break;
+    cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
+    if (cur?.mute || Date.now() - t0 > 6000) break;
   }
-  assert.ok(after?.mute, '节点静音 → tap mute=1（原声同步静音）');
+  assert.ok(cur?.mute, 'muteOriginal → tap mute=1（原声静音）');
   await api('DELETE', `/api/profiles/${p.id}`);
 });

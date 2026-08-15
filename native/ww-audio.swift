@@ -438,10 +438,6 @@ final class FrameRing: @unchecked Sendable {
             count -= need
             overruns += 1
         }
-        for i in 0..<frames * channels {
-            buf[tail * channels + i % channels == 0 ? 0 : 0] = buf[tail * channels + 0] // placeholder (replaced below)
-            break
-        }
         // write frames sequentially
         var f = 0
         while f < frames {
@@ -545,6 +541,7 @@ final class MixNode {
     var target: String? // core output key（sink/virtual 节点）
     var filterType: String = "gain"
     var filterFreq: Double = 1000
+    var inputGains: [Float32] = [] // mixer 每输入端口一条音量（缺省 1.0）
     var bq = (b0: Float32(1), b1: Float32(0), b2: Float32(0), a1: Float32(0), a2: Float32(0))
     var biquads: [BiquadState] = []
     var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int)] = []
@@ -762,6 +759,9 @@ final class CoreSession: @unchecked Sendable {
                 mono: monoFlag)
             node.source = n["source"] as? String
             node.target = n["target"] as? String
+            if let gainsRaw = n["inputGains"] as? [Any] {
+                node.inputGains = gainsRaw.compactMap { ($0 as? NSNumber)?.floatValue }
+            }
             if let f = n["filter"] as? [String: Any] {
                 node.filterType = f["type"] as? String ?? "gain"
                 node.filterFreq = (f["freq"] as? NSNumber)?.doubleValue ?? 1000
@@ -855,6 +855,7 @@ final class CoreSession: @unchecked Sendable {
             let gain: Float32 = node.muted ? 0 : node.gain
 
             // 1) 输入总线：按连线把上游输出声道累加到本节点输入声道
+            //    （mixer 的每输入端口音量 inputGains 在求和时应用 —— 缺省 1.0）
             var inBuf = [Float32](repeating: 0, count: frames * max(inCh, 1))
             if inCh > 0 {
                 for e in node.edgesIn {
@@ -863,7 +864,12 @@ final class CoreSession: @unchecked Sendable {
                     guard e.fromCh < uc, e.toCh < inCh else { continue }
                     let uf = up.count / max(uc, 1)
                     let n = min(frames, uf)
-                    for f in 0..<n { inBuf[f * inCh + e.toCh] += up[f * uc + e.fromCh] }
+                    let g: Float32 = e.toCh < node.inputGains.count ? node.inputGains[e.toCh] : 1
+                    if g == 1 {
+                        for f in 0..<n { inBuf[f * inCh + e.toCh] += up[f * uc + e.fromCh] }
+                    } else {
+                        for f in 0..<n { inBuf[f * inCh + e.toCh] += up[f * uc + e.fromCh] * g }
+                    }
                 }
             }
 
@@ -942,8 +948,18 @@ final class CoreSession: @unchecked Sendable {
                     }
                 }
                 hasOut = true
+            } else if node.kind == "mixer" {
+                // mixer：全部输入声道求和 → 输出总线（配合 inputGains = N 路 fader 的混音台）
+                outBuf = [Float32](repeating: 0, count: frames * D)
+                let inC = max(inCh, 1)
+                for f in 0..<frames {
+                    var s: Float32 = 0
+                    for c in 0..<inCh { s += inBuf[f * inC + c] }
+                    for c in 0..<D { outBuf[f * D + c] = s * gain }
+                }
+                hasOut = true
             } else {
-                // mixer / virtual / sink：声道对齐 + 增益
+                // virtual / sink：声道对齐 + 增益
                 outBuf = [Float32](repeating: 0, count: frames * D)
                 let n = min(inCh, D)
                 for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }

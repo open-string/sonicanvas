@@ -9,16 +9,6 @@ const run = promisify(execFile);
 const CACHE_MS = 5000;
 let cache = { ts: 0, inputs: null, outputs: null };
 
-const FALLBACK_INPUTS = [
-  { id: 'hw_mic_builtin', name: 'Built-in Microphone', kind: 'input', virtual: false },
-  { id: 'hw_linein', name: 'Line In', kind: 'input', virtual: false },
-];
-const FALLBACK_OUTPUTS = [
-  { id: 'hw_out_builtin', name: 'Built-in Output', kind: 'output', virtual: false },
-  { id: 'hw_headphones', name: 'Headphones', kind: 'output', virtual: false },
-];
-const FALLBACK_APPS = ['Safari', 'Google Chrome', 'Music', 'QuickTime Player', 'Spotify', 'Zoom', 'Discord'];
-
 function slug(name, suffix) {
   return 'hw_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + (suffix || '');
 }
@@ -45,7 +35,7 @@ export function mapNativeDevices(devices) {
   return { inputs, outputs };
 }
 
-/** Real CoreAudio device list via the native helper (bin/ww-audio). */
+/** Real CoreAudio device list via the native helper (bin/ww-audio list). */
 async function detectNative() {
   const helper = nativeHelper();
   if (!helper) return null;
@@ -59,31 +49,11 @@ async function detectNative() {
   }
 }
 
-function parseHelperEnvList() {
-  return null; // reserved
-}
-
-async function detectMac() {
-  const { stdout } = await run('system_profiler', ['SPAudioDataType', '-json'], { timeout: 8000 });
-  const parsed = JSON.parse(stdout);
-  const items = parsed?.SPAudioDataType?.[0]?._items || [];
-  const inputs = [];
-  const outputs = [];
-  for (const item of items) {
-    const name = item._name || 'Unknown Device';
-    const lower = name.toLowerCase();
-    const isInput = /microphone|mic|input|camera|capture/.test(lower);
-    const isOutput = /speaker|output|display|headphone|monitor/.test(lower);
-    const isVirtual = /blackhole|loopback|wavway|virtual|aggregate/.test(lower);
-    const id = slug(name);
-    if (isInput || (!isInput && !isOutput)) inputs.push({ id: `${id}_in`, name: `${name} (Input)`, kind: 'input', virtual: isVirtual });
-    if (isOutput || (!isInput && !isOutput)) outputs.push({ id: `${id}_out`, name: `${name} (Output)`, kind: 'output', virtual: isVirtual });
-  }
-  return { inputs, outputs };
-}
-
-/** List physical audio hardware. 常驻核在线时优先核内查询（零子进程），
- *  否则 spawn native helper，再退 system_profiler，最后内置默认。 */
+/**
+ * List physical audio hardware. 常驻核在线时优先核内查询（零子进程），
+ * 否则 spawn 一次性 helper；两者都不可用 → 空表（仅配置模式，UI 明示）。
+ * 不再有 system_profiler / 假设备回退 —— 半功能节点比没有更糟。
+ */
 export async function listPhysical({ refresh = false, hardware = null } = {}) {
   if (!refresh && cache.inputs && Date.now() - cache.ts < CACHE_MS) {
     return { inputs: cache.inputs, outputs: cache.outputs };
@@ -93,55 +63,17 @@ export async function listPhysical({ refresh = false, hardware = null } = {}) {
     result = await hardware.devicesList().then(mapNativeDevices).catch(() => null);
   }
   if (!result) result = await detectNative();
-  if (!result) {
-    try {
-      if (process.platform === 'darwin') result = await detectMac();
-    } catch {
-      /* fall through to defaults */
-    }
-  }
-  if (!result || (result.inputs.length === 0 && result.outputs.length === 0)) {
-    result = { inputs: FALLBACK_INPUTS, outputs: FALLBACK_OUTPUTS };
-  }
+  if (!result) result = { inputs: [], outputs: [] };
   cache = { ts: Date.now(), inputs: result.inputs, outputs: result.outputs };
   return result;
 }
 
-/** List applications usable as per-app tap sources. 常驻核在线时核内查询
- *  （core.processes，零子进程），否则 spawn helper，再退 ps。 */
+/** List applications usable as per-app tap sources（核内查询 core.processes，
+ *  无核 → 空表：仅配置模式下没有可靠的播放/录音状态）。 */
 export async function listApps(hardware = null) {
   if (hardware?.processesList) {
     const fromCore = await hardware.processesList().catch(() => null);
     if (fromCore && fromCore.length > 0) return fromCore;
   }
-  if (process.platform === 'darwin') {
-    try {
-      const helper = nativeHelper();
-      if (helper) {
-        const { stdout } = await run(helper, ['processes'], { timeout: 5000 });
-        const list = JSON.parse(stdout);
-        const apps = list
-          .filter((p) => p.pid > 0 && p.name && /\.(app|dylib)$|^[A-Z]/.test(p.name) && !p.name.startsWith('com.apple.'))
-          .map((p) => ({ name: p.name, pid: p.pid, audioActive: !!p.audioActive, playing: !!p.playing, recording: !!p.recording, devices: p.devices || [], inputDevices: p.inputDevices || [], bundleId: p.bundleId || null }));
-        if (apps.length > 0) return apps;
-      }
-    } catch {
-      /* fall through to ps */
-    }
-    try {
-      const { stdout } = await run('ps', ['-Ao', 'pid,comm'], { timeout: 5000 });
-      const apps = new Map();
-      for (const line of stdout.split('\n')) {
-        const m = line.match(/^\s*(\d+)\s+(.*\.app\/Contents\/MacOS\/([^/]+))\s*$/);
-        if (!m) continue;
-        const pid = Number(m[1]);
-        const name = m[3];
-        if (!apps.has(name)) apps.set(name, pid);
-      }
-      if (apps.size > 0) return [...apps.entries()].map(([name, pid]) => ({ name, pid, audioActive: false }));
-    } catch {
-      /* fall through */
-    }
-  }
-  return FALLBACK_APPS.map((name) => ({ name, pid: null, audioActive: false }));
+  return [];
 }

@@ -22,8 +22,8 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
-  return json;
+  if (!res.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${res.status}`);
+  return json?.data ?? json;
 }
 
 before(async () => {
@@ -32,7 +32,7 @@ before(async () => {
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
   process.env.WAVWAY_AUDIO_HELPER = wrapper;
   writeFileSync(FAKE_DEFAULT_FILE, '51'); // default output = Fake Speakers
-  ({ server, url: base, engine } = await startServer({ port: 0, home, helperCmd: HELPER, webRoot: join(home, 'noweb') }));
+  ({ server, url: base, engine } = await startServer({ port: 0, home, helperCmd: HELPER, webRoot: join(home, 'noweb'), autolife: false }));
 });
 
 after(async () => {
@@ -67,6 +67,10 @@ test('sysroute on: 切换环回并自动接线（system 源 + 原输出 + 声道
   assert.equal(status.supported, true);
   assert.equal(status.active, true);
   assert.equal(status.currentDefaultOutput.name, 'BlackHole Fake');
+
+  // sysroute on(带 profile) 同时激活该 Profile（全局唯一生效）
+  const snap = await api('GET', '/api/profiles');
+  assert.equal(snap.meta.activeProfileId, p.id, '系统音频路由自动生效');
 
   // 幂等：再次 on 不重复建节点
   await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });

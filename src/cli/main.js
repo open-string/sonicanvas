@@ -39,7 +39,7 @@ const pct = (v) => `${Math.round(v * 100)}%`;
 const onOff = (b) => (b ? 'on' : 'off');
 const KIND_LABEL = {
   input: 'input', application: 'application', system: 'system',
-  mixer: 'mixer', filter: 'filter', virtual: 'virtual-card', recorder: 'recorder', device: 'output',
+  mixer: 'mixer', filter: 'filter', recorder: 'recorder', device: 'output',
 };
 
 function table(rows) {
@@ -59,7 +59,7 @@ function nodeLabel(n) {
 }
 
 function printProfile(p) {
-  console.log(`${p.name}  [${onOff(p.enabled)}]  id=${p.id}`);
+  console.log(`${p.name}  id=${p.id}`);
   if (p.nodes.length === 0) {
     console.log('  (no nodes — add sources / processors / outputs)');
     return;
@@ -83,7 +83,7 @@ function printProfile(p) {
     for (const e of p.edges) {
       const f = byId.get(e.from.node);
       const t = byId.get(e.to.node);
-      console.log(`    ${nodeLabel(f)}#${e.from.ch + 1} -> ${nodeLabel(t)}#${e.to.ch + 1}  id=${e.id}`);
+      console.log(`    ${nodeLabel(f)}#${e.from.ch + 1} -> ${nodeLabel(t)}#${e.to.ch + 1}${e.muted ? '  [MUTED]' : ''}  id=${e.id}`);
     }
   }
 }
@@ -147,22 +147,22 @@ daemon:
   serve [--port N] [--host H] [--home DIR] [--no-open]   start daemon + web GUI
   status [--json]                                         daemon health + profile 概览
 
-profiles（配置集合：把音频从一处 route 到另一处的节点图）:
+profiles（配置集合：把音频从一处 route 到另一处的节点图；全局同一时刻只有一个生效）:
   profile list [--json]
   profile create <name> [--json]
   profile info <profile> [--json]
   profile rename <profile> <new-name>
-  profile on <profile> | profile off <profile>
+  profile on <profile> | profile off <profile>        激活/停止生效（全局唯一）
   profile rm <profile> [-y]
 
-nodes（源 / 处理 / 输出，端口按声道展开）:
-  node add <profile> (--input <hw> | --app <name> | --mixer | --filter | --virtual | --recorder | --to <hw>)
+nodes（源 / 处理 / 输出，端口按声道展开；双向设备拆为 input + output 两个节点）:
+  node add <profile> (--input <hw> | --app <name> | --mixer | --filter | --recorder | --to <hw>)
                     [--volume 0..1] [--channels N] [--in N] [--type gain|lowpass|highpass] [--freq Hz]
-  node set <profile> <node> [--volume 0..1] [--mute|--unmute] [--mono|--stereo] [--type ..] [--freq ..] [--x N] [--y N]
+  node set <profile> <node> [--volume 0..1] [--mute|--unmute] [--mono|--stereo] [--type ..] [--freq ..] [--x N] [--y N] [--ingain PORT,0..1]
   node rm <profile> <node>
   node list <profile> [--json]
 
-connections（声道级连线，多条线进同一输入端口即混音）:
+connections（声道级连线，多条线进同一输入端口即混音；点击/标记 muted = 静音该流）:
   connect <profile> <fromNode[:ch]> <toNode[:ch]>     省略 :ch 时按声道自动对齐
   disconnect <profile> <fromNode[:ch]> <toNode[:ch]>
 
@@ -217,23 +217,26 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   },
 
   async status({ flags }) {
-    const [health, profiles] = await Promise.all([api('/api/health'), api('/api/profiles')]);
+    const [health, snap] = await Promise.all([api('/api/health'), api('/api/profiles')]);
+    const profiles = snap.profiles ?? [];
     if (flags.json) {
-      return console.log(JSON.stringify({ ...health, profiles }, null, 2));
+      return console.log(JSON.stringify({ ...health, profiles, activeProfileId: snap.meta?.activeProfileId ?? null }, null, 2));
     }
     console.log(`daemon: ${DEFAULT_URL}  ok  (v${health.version})`);
-    console.log(`profiles: ${profiles.length}`);
-    for (const p of consoleList(profiles)) {
-      console.log(`  ${p.enabled ? '●' : '○'} ${p.line}`);
+    console.log(`profiles: ${profiles.length}（生效: ${snap.meta?.activeProfileId || '无'}）`);
+    for (const p of consoleList(snap)) {
+      console.log(`  ${p.active ? '●' : '○'} ${p.line}`);
     }
   },
 
   profile: {
     async list({ flags }) {
-      const profiles = await api('/api/profiles');
+      const snap = await api('/api/profiles');
+      const profiles = snap.profiles ?? [];
+      const activeId = snap.meta?.activeProfileId ?? null;
       if (flags.json) return console.log(JSON.stringify(profiles, null, 2));
       if (!profiles.length) return console.log('no profiles — create one with: wavway profile create <name>');
-      console.log(table([['ID', 'NAME', 'ON', 'NODES', 'EDGES'], ...profiles.map((p) => [p.id, p.name, onOff(p.enabled), p.nodes.length, p.edges.length])]));
+      console.log(table([['ID', 'NAME', 'ACTIVE', 'NODES', 'EDGES'], ...profiles.map((p) => [p.id, p.name, p.id === activeId ? '●' : '', p.nodes.length, p.edges.length])]));
     },
     async create({ words, flags }) {
       const [name] = words;
@@ -258,14 +261,14 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     async on({ words }) {
       const [key] = words;
       if (!key) throw new Error('usage: wavway profile on <profile>');
-      await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { enabled: true } });
-      console.log('profile enabled');
+      const p = await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { active: true } });
+      console.log(`profile 生效中（全局唯一）: ${p.name}`);
     },
     async off({ words }) {
       const [key] = words;
       if (!key) throw new Error('usage: wavway profile off <profile>');
-      await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { enabled: false } });
-      console.log('profile disabled');
+      await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { active: false } });
+      console.log('profile 已停止生效（系统路由恢复原状）');
     },
     async rm({ words, flags }) {
       const [key] = words;
@@ -290,7 +293,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     },
     async add({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--virtual|--recorder|--to <hw>)');
+      if (!key) throw new Error('usage: wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--recorder|--to <hw>)');
       let body = {};
       if (flags.input) {
         const hw = await resolvePhysicalInput(flags.input);
@@ -305,19 +308,13 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         body = { kind: 'filter', name: flags.name };
         if (flags.type || flags['filter-type']) body.filterType = flags.type || flags['filter-type'];
         if (flags.freq || flags['freq-hz']) body.freq = Number(flags.freq || flags['freq-hz']);
-      } else if (flags.virtual) {
-        body = { kind: 'virtual', name: flags.name };
-        if (flags.to) {
-          const hw = await resolvePhysicalOutput(flags.to);
-          body.device = { id: hw.id, name: hw.name };
-        }
       } else if (flags.recorder) {
         body = { kind: 'recorder', name: flags.name };
       } else if (flags.to) {
         const hw = await resolvePhysicalOutput(flags.to);
         body = { kind: 'device', device: { id: hw.id, name: hw.name } };
       } else {
-        throw new Error('specify one of --input <hw>, --app <name>, --mixer, --filter, --virtual, --recorder, --to <hw>');
+        throw new Error('specify one of --input <hw>, --app <name>, --mixer, --filter, --recorder, --to <hw>');
       }
       if (flags.volume !== undefined) body.volume = Number(flags.volume);
       if (flags.channels !== undefined) body.channels = Number(flags.channels);
@@ -344,6 +341,10 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       if (flags.y !== undefined) body.y = Number(flags.y);
       if (flags.channels !== undefined) body.channels = Number(flags.channels);
       if (flags.in !== undefined) body.inChannels = Number(flags.in);
+      if (flags.ingain !== undefined) {
+        const [port, vol] = String(flags.ingain).split(',').map((s) => Number(s));
+        body.inputGain = { port: port - 1, volume: vol }; // 1 起始端口号
+      }
       if (Object.keys(body).length === 0) throw new Error('nothing to set — pass e.g. --volume 0.5');
       const n = await api(`/api/profiles/${encodeURIComponent(key)}/nodes/${encodeURIComponent(nodeKey)}`, { method: 'PATCH', body });
       if (flags.json) return console.log(JSON.stringify(n, null, 2));
@@ -367,6 +368,13 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     if (from.ch !== null && to.ch !== null) {
       const e = await api(`/api/profiles/${p.id}/edges`, { method: 'POST', body: { from: { node: from.node.id, ch: from.ch }, to: { node: to.node.id, ch: to.ch } } });
       made.push(e);
+    } else if (from.node.kind === 'mixer') {
+      // 混音器唯一输出端口：扇出到目标全部输入端口（mono 总线复制）
+      const n = to.node.inChannels || to.node.channels || 1;
+      for (let c = 0; c < n; c++) {
+        const e = await api(`/api/profiles/${p.id}/edges`, { method: 'POST', body: { from: { node: from.node.id, ch: 0 }, to: { node: to.node.id, ch: c } } });
+        made.push(e);
+      }
     } else {
       const n = Math.min(from.node.channels, to.node.inChannels || to.node.channels);
       for (let c = 0; c < n; c++) {
@@ -450,12 +458,13 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
   /** 当前音频流拓扑图：profile 节点/连线 + 系统实时（录音来源/播放去向/声卡静音）。 */
   async graph({ words, flags }) {
-    const [profiles, apps, physical] = await Promise.all([
+    const [snap, apps, physical] = await Promise.all([
       api('/api/profiles'),
       api('/api/apps').catch(() => []),
       api('/api/physical').catch(() => ({ inputs: [], outputs: [] })),
     ]);
-    const list = profiles.profiles ?? profiles;
+    const list = snap.profiles ?? snap;
+    const activeId = snap.meta?.activeProfileId ?? null;
     const key = words[0];
     const sel = key
       ? list.filter((p) => p.id === key || p.id.startsWith(key) || p.name === key)
@@ -467,9 +476,9 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     }
     const appBy = (name) => apps.find((a) => a.name === name);
     const inByHw = (hwId) => physical.inputs.find((x) => x.hwId === hwId);
-    const kindTag = { input: '输入', application: '应用', system: '系统', mixer: '混音', filter: '滤波', virtual: '虚拟卡', recorder: '录音机', device: '输出' };
+    const kindTag = { input: '输入', application: '应用', system: '系统', mixer: '混音', filter: '滤波', recorder: '录音机', device: '输出' };
     for (const p of sel) {
-      console.log(`\n◆ ${p.name} [${onOff(p.enabled)}] ${p.nodes.length}n/${p.edges.length}e`);
+      console.log(`\n◆ ${p.name} ${p.id === activeId ? '[生效中]' : '[未生效]'} ${p.nodes.length}n/${p.edges.length}e`);
       if (!p.nodes.length) { console.log('  (空)'); continue; }
       const byId = new Map(p.nodes.map((n) => [n.id, n]));
       const incoming = new Map();
@@ -648,11 +657,12 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     });
 
     // clean slate
-    for (const p of await api('/api/profiles')) {
+    const listProfiles = async () => (await api('/api/profiles')).profiles ?? [];
+    for (const p of await listProfiles()) {
       if (p.name.startsWith('doctor-')) await api(`/api/profiles/${p.id}`, { method: 'DELETE' });
     }
 
-    const p = (await api('/api/profiles', { method: 'POST', body: { name: 'doctor-main' } }));
+    const p = (await api('/api/profiles', { method: 'POST', body: { name: 'doctor-main', active: true } }));
     const nodes = {};
     const addNode = async (body) => {
       const n = await api(`/api/profiles/${p.id}/nodes`, { method: 'POST', body });
@@ -662,7 +672,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
     allOk &= await check('node add (mixer/input/output/recorder)', async () => {
       const phys = await api('/api/physical');
-      await addNode({ kind: 'mixer', role: 'mixer', channels: 2 });
+      await addNode({ kind: 'mixer', role: 'mixer', inChannels: 2 });
       await addNode({ kind: 'input', role: 'src', device: { id: phys.inputs[0].id, name: phys.inputs[0].name } });
       await addNode({ kind: 'device', role: 'out', device: { id: phys.outputs[0].id, name: phys.outputs[0].name } });
       await addNode({ kind: 'recorder', role: 'rec', inChannels: 2 });
@@ -673,15 +683,15 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       const edge = async (from, to) => api(`/api/profiles/${p.id}/edges`, { method: 'POST', body: { from, to } });
       await edge({ node: nodes.src.id, ch: 0 }, { node: nodes.mixer.id, ch: 0 });
       await edge({ node: nodes.src.id, ch: 1 }, { node: nodes.mixer.id, ch: 1 });
+      // mixer 唯一输出端口（ch0）：扇出到输出/录音机
       await edge({ node: nodes.mixer.id, ch: 0 }, { node: nodes.out.id, ch: 0 });
-      await edge({ node: nodes.mixer.id, ch: 1 }, { node: nodes.out.id, ch: 1 });
+      await edge({ node: nodes.mixer.id, ch: 0 }, { node: nodes.out.id, ch: 1 });
       await edge({ node: nodes.mixer.id, ch: 0 }, { node: nodes.rec.id, ch: 0 });
-      await edge({ node: nodes.mixer.id, ch: 1 }, { node: nodes.rec.id, ch: 1 });
       try {
         await edge({ node: nodes.mixer.id, ch: 0 }, { node: nodes.src.id, ch: 0 });
       } catch (err) {
         if (!/feedback loop|没有输入端口/.test(err.message)) throw err;
-        return 'src→mix→out/rec wired, output→source rejected';
+        return 'src→mix→out/rec wired, mixer→source rejected';
       }
       throw new Error('cycle was accepted');
     });
@@ -742,13 +752,13 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     }
 
     allOk &= await check('persistence (config survives reload)', async () => {
-      const before = (await api('/api/profiles')).length;
+      const before = (await listProfiles()).length;
       if (before < 1) throw new Error('expected profiles present');
       return `${before} profile(s) stored`;
     });
 
     // cleanup
-    for (const prof of await api('/api/profiles')) {
+    for (const prof of await listProfiles()) {
       if (prof.name.startsWith('doctor-')) await api(`/api/profiles/${prof.id}`, { method: 'DELETE' });
     }
 
@@ -758,9 +768,11 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   },
 };
 
-function consoleList(profiles) {
+function consoleList(snap) {
+  const profiles = snap.profiles ?? [];
+  const activeId = snap.meta?.activeProfileId ?? null;
   return profiles.map((p) => ({
-    enabled: p.enabled,
+    active: p.id === activeId,
     line: `${p.name} (${p.nodes.length} 节点, ${p.edges.length} 连线)`,
   }));
 }

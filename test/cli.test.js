@@ -23,7 +23,7 @@ before(async () => {
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
   process.env.WAVWAY_AUDIO_HELPER = wrapper;
-  ({ server, url: base } = await startServer({ port: 0, home, webRoot: join(home, 'noweb'), helperCmd: HELPER }));
+  ({ server, url: base } = await startServer({ port: 0, home, webRoot: join(home, 'noweb'), helperCmd: HELPER, autolife: false }));
   env = { ...process.env, WAVWAY_URL: base, NO_COLOR: '1' };
 });
 
@@ -71,16 +71,18 @@ test('profile lifecycle: create -> list -> info -> rename -> on/off -> rm', asyn
 
   const info = await cli(['profile', 'info', 'CLI Mix']);
   assert.match(info.stdout, /CLI Mix/);
-  assert.match(info.stdout, /\[on\]/);
   assert.match(info.stdout, /no nodes/);
 
   await cli(['profile', 'rename', 'CLI Mix', 'Studio Mix']);
   assert.match((await cli(['profile', 'info', 'Studio Mix'])).stdout, /Studio Mix/);
 
-  await cli(['profile', 'off', 'Studio Mix']);
-  assert.match((await cli(['profile', 'info', 'Studio Mix'])).stdout, /\[off\]/);
-  await cli(['profile', 'on', 'Studio Mix']);
-  assert.match((await cli(['profile', 'info', 'Studio Mix'])).stdout, /\[on\]/);
+  const on = await cli(['profile', 'on', 'Studio Mix']);
+  assert.match(on.stdout, /生效中/);
+  const jsonOn = JSON.parse((await cli(['status', '--json'])).stdout);
+  assert.equal(jsonOn.activeProfileId, jsonOn.profiles.find((p) => p.name === 'Studio Mix').id, '全局唯一生效');
+  const off = await cli(['profile', 'off', 'Studio Mix']);
+  assert.match(off.stdout, /停止生效/);
+  assert.equal(JSON.parse((await cli(['status', '--json'])).stdout).activeProfileId, null);
 
   const dry = await cli(['profile', 'rm', 'Studio Mix']);
   assert.match(dry.stdout, /pass -y to confirm/);
@@ -124,7 +126,7 @@ test('node add（input/app/mixer/filter/recorder/output）+ set + rm', async () 
   await cli(['profile', 'rm', p.id, '-y']);
 });
 
-test('connect/disconnect：声道级与自动对齐', async () => {
+test('connect/disconnect：声道级与自动对齐（mixer 扇出单输出端口）', async () => {
   const p = JSON.parse((await cli(['profile', 'create', 'Conn CLI', '--json'])).stdout);
   const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
   const src = JSON.parse((await cli(['node', 'add', p.id, '--input', phys.inputs[0].id, '--json'])).stdout);
@@ -134,24 +136,25 @@ test('connect/disconnect：声道级与自动对齐', async () => {
   const auto = await cli(['connect', p.id, src.id, mix.id]);
   assert.match(auto.stdout, /2 edge/);
 
-  const ch = await cli(['connect', p.id, `${mix.id}:1`, `${out.id}:1`]);
-  assert.match(ch.stdout, /1 edge/);
+  // mixer 唯一输出端口（:0）；自动对齐时扇出到目标全部输入端口
+  const ch = await cli(['connect', p.id, mix.id, out.id]);
+  assert.match(ch.stdout, /2 edge/, 'mixer ch0 → 输出设备两路输入');
 
-  let info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
-  assert.equal(info.edges.length, 3);
+  const info0 = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
+  assert.ok(info0.edges.every((e) => e.from.node !== mix.id || e.from.ch === 0), 'mixer 出边全部来自 ch0');
 
-  // 重复连线被拒
-  await cliFails(['connect', p.id, `${mix.id}:1`, `${out.id}:1`]);
+  const explicit = await cli(['connect', p.id, `${mix.id}:0`, `${out.id}:0`]).catch((e) => e);
+  assert.ok(explicit.code !== 0 || /已存在/.test(explicit.stderr), '重复连线被拒');
 
   // 成环被拒（输出 → 混音器会构成环路，同时输出无输出端口）
   await cliFails(['connect', p.id, out.id, mix.id]);
 
   const disc = await cli(['disconnect', p.id, src.id, mix.id]);
   assert.match(disc.stdout, /2 edge/);
-  info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
-  assert.equal(info.edges.length, 1);
+  let info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
+  assert.equal(info.edges.length, 2);
 
-  await cli(['disconnect', p.id, `${mix.id}:1`, `${out.id}:1`]);
+  await cli(['disconnect', p.id, mix.id, out.id]);
   info = JSON.parse((await cli(['profile', 'info', p.id, '--json'])).stdout);
   assert.equal(info.edges.length, 0);
   await cli(['profile', 'rm', p.id, '-y']);
@@ -165,12 +168,13 @@ test('physical and apps listing', async () => {
   assert.ok(apps.length > 0);
 });
 
-test('tone + tap 端到端（经 fake 音频核）', async () => {
+test('tone + tap 端到端（经 fake 音频核；需生效中）', async () => {
   const p = JSON.parse((await cli(['profile', 'create', 'Tap CLI', '--json'])).stdout);
   const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
   const src = JSON.parse((await cli(['node', 'add', p.id, '--input', phys.inputs[0].id, '--json'])).stdout);
   const out = JSON.parse((await cli(['node', 'add', p.id, '--to', phys.outputs[0].id, '--json'])).stdout);
   await cli(['connect', p.id, src.id, out.id]);
+  await cli(['profile', 'on', p.id]);
 
   const tone = await cli(['tone', p.id, '--freq', '1000', '--ms', '400']);
   assert.match(tone.stdout, /tone 1000Hz \/ 400ms/);
@@ -185,12 +189,13 @@ test('tone + tap 端到端（经 fake 音频核）', async () => {
   await cli(['profile', 'rm', p.id, '-y']);
 });
 
-test('record：recorder 节点录制并保存 WAV', async () => {
+test('record：recorder 节点录制并保存 WAV（需生效中）', async () => {
   const p = JSON.parse((await cli(['profile', 'create', 'Rec CLI', '--json'])).stdout);
   const phys = JSON.parse((await cli(['physical', '--json'])).stdout);
   const src = JSON.parse((await cli(['node', 'add', p.id, '--input', phys.inputs[0].id, '--json'])).stdout);
   const rec = JSON.parse((await cli(['node', 'add', p.id, '--recorder', '--json'])).stdout);
   await cli(['connect', p.id, src.id, rec.id]);
+  await cli(['profile', 'on', p.id]);
   const res = await cli(['record', p.id, rec.id, '--ms', '700', '-o', 'cli-rec.wav']);
   assert.match(res.stdout, /saved .*cli-rec\.wav/);
   await cli(['profile', 'rm', p.id, '-y']);

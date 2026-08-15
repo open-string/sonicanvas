@@ -44,11 +44,12 @@ test('DSP: 源→输出直连有声；音量减半电平减半', { skip: !HAS_BI
   });
   assert.ok(dev(full, 'o', 'output') > 0.1, `out rms=${dev(full, 'o', 'output')}`);
 
-  const half = runGraph({
-    nodes: [src('s', 3000), { key: 'o', kind: 'mixer', channels: 2, inChannels: 2, gain: 0.5 }],
-    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
-  });
-  const ratio = dev(full, 'o', 'output') / (dev(half, 'o', 'output') || 1e-9);
+  const gain = (g) =>
+    runGraph({
+      nodes: [src('s', 3000), { key: 'm', kind: 'mixer', channels: 1, inChannels: 2, gain: g }],
+      edges: [wire('s', 0, 'm', 0)],
+    });
+  const ratio = dev(gain(1), 'm', 'output') / (dev(gain(0.5), 'm', 'output') || 1e-9);
   assert.ok(Math.abs(ratio - 2) < 0.2, `ratio=${ratio.toFixed(2)}`);
 });
 
@@ -63,6 +64,25 @@ test('DSP: 双源进同一输入端口求和（≈2×RMS）', { skip: !HAS_BIN }
   });
   const ratio = dev(both, 'mix', 'device') / (dev(single, 'mix', 'device') || 1e-9);
   assert.ok(Math.abs(ratio - 2) < 0.25, `ratio=${ratio.toFixed(2)}`);
+});
+
+test('DSP: mixer inputGains — 每输入端口音量在求和时应用（0.5 衰减 / 0 静音）', { skip: !HAS_BIN }, () => {
+  const run = (inputGains) =>
+    runGraph({
+      nodes: [src('a', 3000), { key: 'mix', kind: 'mixer', channels: 1, inChannels: 2, inputGains }],
+      edges: [wire('a', 0, 'mix', 0), wire('a', 1, 'mix', 1)],
+    });
+  const full = run([]);
+  const half = run([0.5, 1]);
+  const mutedIn = run([0, 1]);
+  const rmsFull = dev(full, 'mix', 'output');
+  const rmsHalf = dev(half, 'mix', 'output');
+  const rmsMuted = dev(mutedIn, 'mix', 'output');
+  // 两路等幅输入：单路 0.5 → 总幅 0.75；单路静音 → 总幅减半
+  assert.ok(Math.abs(rmsHalf / (rmsFull || 1e-9) - 0.75) < 0.05,
+    `half ratio=${(rmsHalf / (rmsFull || 1e-9)).toFixed(2)}（期望 0.75）`);
+  assert.ok(Math.abs(rmsMuted / (rmsFull || 1e-9) - 0.5) < 0.05,
+    `muted ratio=${(rmsMuted / (rmsFull || 1e-9)).toFixed(2)}（期望 0.5）`);
 });
 
 test('DSP: 声道路由 — 源 ch0 只进目标 ch1', { skip: !HAS_BIN }, () => {
