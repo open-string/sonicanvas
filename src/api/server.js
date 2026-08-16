@@ -158,8 +158,13 @@ const ROUTES = [
       if (profileId) {
         const profile = c.engine.resolveProfile(profileId);
         if (!profile) throw new Error(`profile not found: ${profileId}`);
-        // 系统音频路由是「要生效的配置」——接线的同时激活该 Profile（全局唯一生效）
-        if (c.engine.activeProfileId !== profile.id) c.engine.activate(profile.id);
+        // 系统音频路由是「要生效的配置」——接线的同时激活该 Profile（全局唯一生效）；
+        // 记住此前生效的 Profile，off 时还原（sysroute 不永久改变用户的生效选择）
+        if (c.engine.activeProfileId !== profile.id) {
+          c.engine.meta.systemAudioPrevProfileId = c.engine.activeProfileId ?? null;
+          c.engine.activate(profile.id);
+          c.engine.meta.systemAudioProfileId = profile.id;
+        }
         // system 源节点（ref 指向环回输入）+ 原输出设备节点 + 直连声道连线
         const sysRef = { id: `${slug(loopback.name)}_in`, name: `${loopback.name} (Input)` };
         let sysNode = profile.nodes.find((n) => n.kind === 'system' && n.ref?.id === sysRef.id);
@@ -187,6 +192,16 @@ const ROUTES = [
       let restored = null;
       if (prev) restored = await c.hardware.setSystemDefaultOutput(prev.id);
       c.engine.meta.systemAudioActive = false;
+      // 恢复 sysroute 前生效的 Profile（仅当当前仍是 sysroute 激活的那个 ——
+      // 用户在 sysroute 期间手动切换过则尊重当前选择）
+      const prevProfileId = c.engine.meta.systemAudioPrevProfileId;
+      const sysProfileId = c.engine.meta.systemAudioProfileId;
+      if (prevProfileId && sysProfileId && c.engine.activeProfileId === sysProfileId
+          && c.engine.profiles.has(prevProfileId)) {
+        c.engine.activate(prevProfileId);
+      }
+      delete c.engine.meta.systemAudioPrevProfileId;
+      delete c.engine.meta.systemAudioProfileId;
       // 恢复 sysroute 前记录的环回设备音量（真实聆听设备的音量从未被动过）
       if (c.engine.meta.systemAudioLoopVol !== undefined) {
         const loop = c.hardware.findLoopbackDevice?.();
