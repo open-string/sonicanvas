@@ -714,7 +714,7 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .pr-row.selected .pr-name { color: var(--text); }
 .pr-row .pr-meta { font-size: 10px; color: var(--text-3); flex: none; }
 .pr-row .pr-acts { display: none; gap: 2px; flex: none; }
-.pr-row:hover .pr-acts { display: inline-flex; }
+.pr-row:hover .pr-acts, .pr-row:focus-within .pr-acts { display: inline-flex; }
 .pr-row .pr-acts .btn { padding: 3px 5px; }
 .pr-name-input {
   flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; padding: 2px 6px;
