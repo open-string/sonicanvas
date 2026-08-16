@@ -1,5 +1,13 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v10.10（环境坑实录 · 2026-08-17）**：
+> - **重编译后二进制派生楔死（syspolicyd 校验陷阱，与已知「ad-hoc 签名 TCC 失效」同族）**：
+>   `swiftc` 原地覆盖 bin/ww-audio 后，新派生进程（graph-selftest/list）全部卡 U 态
+>   （uninterruptible，SIGKILL 无效），连带 chromium/python3 等多进程派生一并楔死；
+>   已在跑的进程不受影响。**恢复手段：`codesign -f -s - bin/ww-audio` 重签名即解**（刷新
+>   校验记录）。建议 build:native 后统一补一步重签名；派生楔死时先怀疑签名校验而非代码回归
+>   （本次一度误判为测试/代码挂起）。
+>
 > **v10.9 落地（流式录音 + 可访问性轮 · 2026-08-17）**：
 > - **RecordState 流式写盘（#5 落地）**：占位 WAV 头 + 音频线程只入小缓冲（ioLock，阈值 8192 帧）
 >   + writer 串行队列异步转 Int16 落盘 + 停止回填 RIFF/data 长度。取代全量驻内存 + 600s 截断：

@@ -14,7 +14,7 @@
     "test:api": "node --test test/api.test.js",
     "test:cli": "node --test test/cli.test.js",
     "test:gui": "node scripts/gui-test.mjs",
-    "build:native": "swiftc -swift-version 5 -O -o bin/ww-audio native/ww-audio.swift",
+    "build:native": "swiftc -swift-version 5 -O -o bin/ww-audio native/ww-audio.swift && codesign -f -s - bin/ww-audio",
     "build:dmg": "scripts/build-dmg.sh"
   },
   "engines": {
