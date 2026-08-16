@@ -761,12 +761,21 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     const hw = await api('/api/hardware').catch(() => null);
     if (hw?.available) {
       allOk &= await check('audio core running (tone shows live meters)', async () => {
-        // tone 播放期间读表（读晚了 tone 已结束、电平归零 —— ms 要大于读表延迟）
+        // tone 播放期间读表（读晚了 tone 已结束、电平归零）；激活/拆除 churn 期间
+        // 规范图恢复可能短暂清掉 tone 边 —— 静音时等图稳定再注入一次才判失败。
+        const readMix = async () => {
+          const tap = await api(`/api/audio/tap/${p.id}`);
+          return { mixLv: tap.nodes[nodes.mixer.id]?.in ?? 0, srcLv: tap.nodes[nodes.src.id]?.out ?? 0 };
+        };
         await api('/api/audio/tone', { method: 'POST', body: { profileId: p.id, freq: 440, ms: 1500, amp: 0.8 } });
         await new Promise((r) => setTimeout(r, 500));
-        const tap = await api(`/api/audio/tap/${p.id}`);
-        const srcLv = tap.nodes[nodes.src.id]?.out ?? 0; // 物理输入电平：无麦克风权限/安静环境为 0（不作硬性断言）
-        const mixLv = tap.nodes[nodes.mixer.id]?.in ?? 0; // tone 驱动的链路电平 —— 硬性断言
+        let { mixLv, srcLv } = await readMix();
+        if (mixLv < 0.05) {
+          await new Promise((r) => setTimeout(r, 1200)); // 等上一支 tone 结束 + 图稳定
+          await api('/api/audio/tone', { method: 'POST', body: { profileId: p.id, freq: 440, ms: 1500, amp: 0.8 } });
+          await new Promise((r) => setTimeout(r, 500));
+          ({ mixLv, srcLv } = await readMix());
+        }
         if (mixLv < 0.05) throw new Error(`mixer input silent (${mixLv})`);
         return `mix=${mixLv.toFixed(3)}${srcLv < 0.05 ? ` (src=${srcLv.toFixed(3)} — 输入静音：无麦克风权限或安静环境)` : ` src=${srcLv.toFixed(3)}`}`;
       });
