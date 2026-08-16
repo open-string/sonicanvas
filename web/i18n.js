@@ -112,6 +112,9 @@ const zh = {
   'rec.empty': '还没有录音',
 
   'canvas.emptyTitle': '空画布',
+  'canvas.zoomOut': '缩小画布（⌘−）',
+  'canvas.zoomIn': '放大画布（⌘+）',
+  'canvas.zoomReset': '重置缩放（⌘0）',
   'canvas.emptyBody': '右下角「添加」可加入设备、应用或插件；把一个节点的输出端口拖到另一个节点的输入端口即完成连线。<br/>绿色 = 你创建的连线（点击静音，悬停断开）；红色 = 系统默认播放（点击静音）。<br/>正在播放的应用和使用中的设备会自动出现在画布上。',
 
   'empty.title': '创建你的第一个配置',
@@ -369,6 +372,9 @@ const en = {
   'rec.empty': 'No recordings yet',
 
   'canvas.emptyTitle': 'Empty canvas',
+  'canvas.zoomOut': 'Zoom out (⌘−)',
+  'canvas.zoomIn': 'Zoom in (⌘+)',
+  'canvas.zoomReset': 'Reset zoom (⌘0)',
   'canvas.emptyBody': 'Use "Add" at the bottom-right to add devices, apps, or plugins; drag from a node\u2019s output port to another node\u2019s input port to connect.<br/>Green = your links (click to mute, hover to disconnect); red = system default playback (click to mute).<br/>Apps that are playing and devices in use appear on the canvas automatically.',
 
   'empty.title': 'Create your first profile',

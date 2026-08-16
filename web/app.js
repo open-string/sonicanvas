@@ -102,6 +102,11 @@ function applyLang() {
     sb.setAttribute('aria-label', t('topbar.settings'));
   }
   $('#profile-capsule')?.setAttribute('aria-label', t('topbar.profilesAria'));
+  $('#zoom-out')?.setAttribute('aria-label', t('canvas.zoomOut'));
+  $('#zoom-out')?.setAttribute('title', t('canvas.zoomOut'));
+  $('#zoom-in')?.setAttribute('aria-label', t('canvas.zoomIn'));
+  $('#zoom-in')?.setAttribute('title', t('canvas.zoomIn'));
+  $('#zoom-level')?.setAttribute('title', t('canvas.zoomReset'));
 }
 
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
