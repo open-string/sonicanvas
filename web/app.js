@@ -461,19 +461,23 @@ function sourceCardHtml(n, p) {
   // 下层 = taps（现有控件：音量/静音只管 wavway 路由副本，不关联原输出）
   if (app) {
     const origOn = n.ref.muteOriginal !== true;
-    const origPorts = [0, 1].map((ch) => `
-      <span class="port orig dir-out" data-origport="${n.id}:${ch}"
-        title="原输出 ${ch === 0 ? '左' : '右'}声道 — 系统默认音频流（红色连线到输出设备，点击连线或开关关闭）">
+    const playing = !!appInfo?.playing;
+    // 端口显示：ON 常显；OFF 且正在播放也显示（灰色 — 0 数据流仍在，红连线锚点）；
+    // OFF 且无播放 = 无系统流 → 端口隐藏
+    const showOrigPorts = origOn || playing;
+    const origPorts = showOrigPorts ? `<div class="ports pr-out">${[0, 1].map((ch) => `
+      <span class="port orig dir-out ${origOn ? '' : 'off'}" data-origport="${n.id}:${ch}"
+        title="原输出 ${ch === 0 ? '左' : '右'}声道 — 系统默认音频流（红色连线到输出设备，点击连线或开关切换）">
         <span class="pd"></span><span class="pl">${ch === 0 ? 'L' : 'R'}</span>
-      </span>`).join('');
+      </span>`).join('')}</div>` : '';
     return `
   <div class="card kind-application two-layer ${muted ? 'muted' : ''} has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${nodeHeadHtml(n, meta.icon, n.ref?.name || kindMeta.application.label, recBadge)}
     <div class="app-orig-row">
       <span class="ao-label">原输出</span>
       <button class="btn sm orig ${origOn ? 'toggled' : ''}" data-action="orig" data-node="${n.id}"
-        title="${origOn ? '原输出开启中：应用自身播放走系统默认输出（红色连线）' : '原输出已关闭：应用自身播放被静音，仅 taps 路由副本可用'}">${origOn ? 'ON' : 'OFF'}</button>
-      ${origOn ? `<div class="ports pr-out">${origPorts}</div>` : ''}
+        title="${origOn ? '原输出开启中：应用自身播放走系统默认输出（红色连线）' : '原输出已关闭：应用自身播放被静音（0 数据流，灰线），仅 taps 路由副本可用'}">${origOn ? 'ON' : 'OFF'}</button>
+      ${origPorts}
     </div>
     <div class="layer-divider" title="上层 = 原输出（系统默认流）；下层 = taps 路由"></div>
     <div class="app-taps-layer">
@@ -812,15 +816,16 @@ function drawFlows() {
   }
 
   // 红线（系统默认音频流，不可删除）：
-  // 1) 正在播放且「原输出」开启的应用 → 从原输出端口（上层）到其实际播放去向设备节点
-  //    （outputDeviceInfo；无归因则系统默认输出）。点击 = 关闭原输出（再点开启）。
+  // 1) 正在播放的应用 → 从原输出端口（上层）到其实际播放去向设备节点（outputDeviceInfo；
+  //    无归因则系统默认输出）。原输出 ON = 红色；OFF = 灰色但保留动画（应用仍在播放，
+  //    流以 0 数据存在 —— tap 数字静音）。应用无播放 = 无系统流 → 连线隐藏。
   const defOut = state.physical.outputs.find((o) => o.default);
   const defNode = defOut ? byId.get(p.nodes.find((n) => n.kind === 'device' && n.ref?.id === defOut.id)?.id) : null;
   for (const n of p.nodes) {
     if (n.kind !== 'application') continue;
-    if (n.ref.muteOriginal === true) continue; // 原输出关闭：端口隐藏，无红线
     const info = state.apps.find((a) => a.name === n.ref?.name);
-    if (!info?.playing) continue; // 没在播放就没有原声可路由
+    if (!info?.playing) continue; // 无播放 = 无系统流 → 连线隐藏
+    const origOn = n.ref.muteOriginal !== true;
     // 播放去向：进程归因的输出设备（缺画布节点时兜底默认输出）
     const targets = [];
     for (const d of (info.outputDeviceInfo || []).slice(0, 4)) {
@@ -840,8 +845,10 @@ function drawFlows() {
         const b = centerOf(toEl, base);
         makeFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
-          label: `${n.ref.name} 原声 → ${tNode.ref.name}（点击关闭原输出）`,
-          from: n.id, to: tNode.id, muted: false, animate: true, syncKey: `vsys-${n.id}-${tNode.id}`,
+          label: origOn
+            ? `${n.ref.name} 原声 → ${tNode.ref.name}（点击关闭原输出）`
+            : `${n.ref.name} 原输出已关闭 — 0 数据流 → ${tNode.ref.name}（点击开启）`,
+          from: n.id, to: tNode.id, muted: !origOn, animate: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
       }
     }

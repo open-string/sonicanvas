@@ -413,6 +413,8 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .port.orig { cursor: default; }
 .port.orig .pd { border-color: rgba(240, 78, 94, 0.8); }
 .port.orig:hover .pd { transform: none; background: var(--surface); }
+/* 原输出 OFF 但仍在播放：端口灰显（0 数据流的锚点） */
+.port.orig.off .pd { border-color: rgba(139, 149, 165, 0.55); }
 
 .pnode-sub { font-size: 10px; color: var(--text-3); font-family: var(--mono); padding: 0 11px 2px; }
 .pnode-body { padding: 4px 11px 11px; display: flex; flex-direction: column; gap: 7px; }
