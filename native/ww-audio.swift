@@ -596,20 +596,25 @@ final class CoreSession: @unchecked Sendable {
 
     func emit(_ obj: [String: Any]) {
         emitLock.lock()
-        if let data = try? JSONSerialization.data(withJSONObject: obj),
-           var line = String(data: data, encoding: .utf8) {
-            line += "\n"
-            let ok = line.withCString { cstr -> Bool in
-                var written = 0
-                let len = strlen(cstr)
-                while written < len {
-                    let n = write(1, cstr + written, len - written)
-                    if n <= 0 { return false }
-                    written += n
+        // autoreleasepool：emit 会从音频 IOProc / mixLoop 等无 autorelease pool 的线程调用，
+        // JSONSerialization 的 Foundation 临时对象（NSJSONWriter/NSConcreteData）否则永久滞留
+        // （实测 ~4KB/事件线性累积：33 分钟 67MB）。
+        autoreleasepool {
+            if let data = try? JSONSerialization.data(withJSONObject: obj),
+               var line = String(data: data, encoding: .utf8) {
+                line += "\n"
+                let ok = line.withCString { cstr -> Bool in
+                    var written = 0
+                    let len = strlen(cstr)
+                    while written < len {
+                        let n = write(1, cstr + written, len - written)
+                        if n <= 0 { return false }
+                        written += n
+                    }
+                    return true
                 }
-                return true
+                if !ok { emitLock.unlock(); exit(3) } // parent closed the pipe
             }
-            if !ok { emitLock.unlock(); exit(3) } // parent closed the pipe
         }
         emitLock.unlock()
     }
