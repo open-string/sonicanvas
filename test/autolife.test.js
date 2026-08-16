@@ -97,26 +97,22 @@ test('用户连线即「采纳」：auto 节点置 pinned，停止活动后不�
   assert.ok(adopted, '连线后 auto 节点置 pinned（永不自动移除）');
 });
 
-test('停止生效 → 未采纳的 auto 节点全部回收；再次激活重建', async () => {
+test('停止生效 → 正在被使用的节点保留（不消失）；再次激活无需重建', async () => {
   const p = (await api('GET', '/api/profiles')).profiles.find((x) => x.name === 'Life');
   await api('PATCH', `/api/profiles/${p.id}`, { active: false });
-  const cleared = await waitFor(async () => {
-    const cur = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-    return cur.nodes.filter((n) => n.params.origin === 'auto' && !n.params.pinned).length === 0 &&
-      cur.nodes.some((n) => n.id && n.kind === 'mixer')
-      ? cur : null;
-  });
-  assert.ok(cleared, '未采纳的 auto 节点被回收');
-  assert.ok(cleared.nodes.some((n) => n.kind === 'mixer'), '手动节点保留');
-  const adoptedApp = cleared.nodes.find((n) => n.kind === 'application');
+  await new Promise((r) => setTimeout(r, 1500)); // 超过一轮 reconcile
+  const cur = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  // fake 核固定活动：FakeCall 录音（来源 Fake Mic）、FakeMusic 播放（默认输出 Fake Speakers）
+  assert.ok(nodeOf(cur, (n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in'), '录音来源声卡保留（正在被使用）');
+  assert.ok(nodeOf(cur, (n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out'), '默认输出设备保留（正在被使用）');
+  assert.ok(nodeOf(cur, (n) => n.kind === 'mixer'), '手动节点保留');
+  const adoptedApp = cur.nodes.find((n) => n.kind === 'application');
   assert.ok(adoptedApp?.params.pinned, '采纳的应用节点保留');
 
   await api('PATCH', `/api/profiles/${p.id}`, { active: true });
-  const rebuilt = await waitFor(async () => {
-    const cur = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-    return cur.nodes.some((n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in') ? cur : null;
-  });
-  assert.ok(rebuilt, '重新激活后自动节点重建');
+  await new Promise((r) => setTimeout(r, 1200));
+  const cur2 = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(nodeOf(cur2, (n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in'), '再次激活后节点仍在（从未消失）');
 });
 
 test('用户删除的 auto 节点本会话不再自动重建', async () => {
@@ -312,4 +308,32 @@ test('AutoLife 自动节点不覆盖既有节点（落位扫描空位）', async
   }
   assert.deepEqual(bad, [], `自动落位无重叠：${JSON.stringify(bad)}`);
   await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+
+test('停用配置上活动停止的 auto 节点仍被回收（保留≠永久）', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
+  const home2 = mkdtempSync(join(tmpdir(), 'wavway-inactive-'));
+  const engine = new RoutingEngine({ home: home2 });
+  const p = engine.addProfile({ name: 'Inact', active: true });
+  const core = {
+    ready: true,
+    devices: [{ id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 }],
+    defaults: { output: 51 },
+    coreSources: new Map(),
+    appList: [{ name: 'RealApp', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] }],
+  };
+  const life = new AutoLifeCls(engine, core, { idleMs: 60_000 });
+  await life.reconcile();
+  let cur = engine.getProfile(p.id);
+  assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'RealApp'), '生效时自动节点出现');
+  // 停用 + 活动停止 → 即使未采纳也回收
+  engine.deactivate();
+  core.appList = [];
+  await life.reconcile();
+  cur = engine.getProfile(p.id);
+  assert.ok(!cur.nodes.some((n) => n.params?.origin === 'auto' && !n.params?.pinned), '活动停止的 auto 节点在停用配置上被回收');
+  engine.stop();
+  rmSync(home2, { recursive: true, force: true });
 });

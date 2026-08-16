@@ -96,6 +96,23 @@ export class AutoLife {
     return { id: slug(d.name), hwId: d.id, name: `${d.name} (Input)`, channels: d.inputs || 2, virtual: /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '') };
   }
 
+  /** 正在被外部进程使用的物理输入设备（running 且非本核采集、非环回/自建聚合）。
+   *  这些设备有真实音频流（即使无录音归因），应上画布且不因未采纳/停用而消失。 */
+  _runningInputs() {
+    const captured = new Set();
+    for (const s of (this.core.coreSources?.values() || [])) {
+      if (s.method === 'capture.start') captured.add(Number(s.params?.hwId));
+    }
+    const out = [];
+    for (const d of (this.core.devices || [])) {
+      if (!((d.inputs || 0) > 0) || !d.runningInput) continue;
+      if (captured.has(Number(d.id))) continue;
+      const entry = this._inputEntry(Number(d.id));
+      if (entry && !entry.virtual) out.push(entry);
+    }
+    return out;
+  }
+
   _outputEntry(hwId) {
     const slug = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_out';
     const d = this.core.devices.find((x) => x.id === hwId);
@@ -150,6 +167,14 @@ export class AutoLife {
         });
       }
     }
+    // 正在被外部进程使用的输入设备（无录音归因也算 —— 有音频流即上画布）
+    for (const entry of this._runningInputs()) {
+      if (!desired.has(`input|${entry.id}`)) {
+        desired.set(`input|${entry.id}`, {
+          kind: 'input', device: { id: entry.id, name: entry.name }, channels: entry.channels, x: 36, _lane: 36,
+        });
+      }
+    }
     return desired;
   }
 
@@ -183,15 +208,18 @@ export class AutoLife {
           if (e) anchorKeys.add(`input|${e.id}`);
         }
       }
+      for (const e of this._runningInputs()) anchorKeys.add(`input|${e.id}`);
       for (const profile of this.engine.profiles.values()) {
         const isActive = profile.id === activeId;
-        // 只在生效 Profile 上添加自动节点；未生效 Profile 上的遗留 auto 节点统一回收
-        const desired = isActive ? this._desired(profile) : new Map();
+        // 系统活动（desired）与 Profile 无关：停用配置上的自动节点同样按“活动是否仍在”回收 ——
+        // 正在被使用的节点不因停用而消失，活动真正停止才移除。自动节点仍只在生效 Profile 上添加。
+        const desired = this._desired(profile);
+        const addWanted = isActive ? desired : new Map();
         const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
 
         // 1) 缺失的自动节点（用户删除过 / 宽限回收后同一活动期的 ref 跳过；
         //    红线锚点例外 —— dismissed 不适用，活动在锚点就该在）
-        for (const [key, spec] of desired) {
+        for (const [key, spec] of addWanted) {
           if (existing.has(key)) {
             // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
             const node = existing.get(key);
