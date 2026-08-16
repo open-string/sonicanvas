@@ -1055,13 +1055,22 @@ final class CoreSession: @unchecked Sendable {
     /// wanted = 有输入通道 && 正被录音使用 && 图未采集（避免与核心采集重复占用）。
     func managePassiveMeters(_ devs: [[String: Any]]) {
         lock.lock()
-        let captured = Set(sources.values.filter { $0.kind == "capture" }.map { UInt32($0.hwId) })
+        // 被动电平只针对「被其他进程使用」的物理输入设备：跳过本核已占用的
+        // （capture 源的设备，以及 tap 源的聚合设备 —— 在同一设备上再开只读
+        // IOProc 会顶掉 tap 的数据回调，实测 tap 流 0.3s 后永久静音）
+        var busy = Set<UInt32>()
+        for s in sources.values {
+            if s.kind == "capture" { busy.insert(UInt32(s.hwId)) }
+            if s.kind == "tap" && s.aggID != kAudioObjectUnknown { busy.insert(UInt32(s.aggID)) }
+        }
         lock.unlock()
         var wanted = Set<UInt32>()
         for d in devs {
             guard (d["inputs"] as? Int ?? 0) > 0, let id = d["id"] as? Int else { continue }
             let hw = UInt32(id)
-            if captured.contains(hw) { continue }
+            if busy.contains(hw) { continue }
+            // wavway 自建的私有聚合（tap/权限探针）一律不做被动电平
+            if let name = d["name"] as? String, name.lowercased().hasPrefix("wavway") { continue }
             if deviceRunningSomewhereInput(AudioDeviceID(hw)) { wanted.insert(hw) }
         }
         CoreSession.passiveSLock.lock(); defer { CoreSession.passiveSLock.unlock() }

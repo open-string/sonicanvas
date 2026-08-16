@@ -63,6 +63,9 @@ if (!daemonUrl) {
   });
   daemonUrl = url;
   seedDemo(engine);
+  // 密闭 fake helper 的权限态恒为“未授权”——关掉“自动打开权限引导”，
+  // 否则每次加载页面都会按设计自动弹出设置弹层，遮挡画布断言
+  engine.updatePreferences({ autoOnboard: false });
   cleanupServer = async () => {
     server.closeAllConnections?.();
     await server.shutdown().catch(() => {});
@@ -136,11 +139,11 @@ await page.screenshot({ path: join(SHOT_DIR, 'settings-zh-dark.png') });
 await page.click('.st-row .seg [data-action="set-theme"][data-theme="light"]');
 await page.waitForTimeout(500);
 ok('[交互] 设置切换主题 → light', (await page.evaluate(() => document.documentElement.dataset.theme)) === 'light');
-// 偏好开关 → PUT /api/preferences（多端同步落服务端）
+// 偏好开关 → PUT /api/preferences（多端同步落服务端；默认 true，点击后应变 false）
 await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]');
 await page.waitForTimeout(600);
 const prefs = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data));
-ok('[偏好] meters 开关同步到服务端', prefs.meters === true, JSON.stringify(prefs));
+ok('[偏好] meters 开关同步到服务端', prefs.meters === false, JSON.stringify(prefs));
 await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
 await page.waitForTimeout(400);
 await page.click('.st-row .seg [data-action="set-lang"][data-lang="en"]');
@@ -171,6 +174,10 @@ await page.click('.vol-row .mute-btn.toggled >> nth=0');
 await page.waitForTimeout(400);
 
 /* ---- 多端同步：第二个页面（本地 meters=false 起步）实时应用第一页的偏好改动 ---- */
+await page.evaluate(() => fetch('/api/preferences', {
+  method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meters: false }),
+})); // 服务端先置 false（页面经 SSE 同步为关）
+await page.waitForTimeout(600);
 const page2 = await ctx.newPage();
 await page2.addInitScript(() => {
   localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: false, autoOnboard: false, selfNode: false, theme: 'dark', lang: 'zh' }));

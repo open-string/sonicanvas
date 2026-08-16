@@ -468,7 +468,10 @@ export class AudioCore {
     // 默认输入占用（上次进程送音未正常关闭时从持久化 meta 恢复原设备）
     await this._manageDefaultInput(false).catch((err) => this.log(`default-input manage: ${err.message}`));
 
-    // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点
+    // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点。
+    // tap 重建必须给 coreaudiod 留拆除缓冲（旧 aggregate/tap 销毁是异步的）：立即重建
+    // 实测偶发进入持续静音态 —— 应用照常发声、tap 流全 0，直到下一次重建。
+    const restartTaps = new Set();
     for (const key of [...this.coreSources.keys()]) {
       if (key.startsWith('tone:')) continue;
       const want = needSources.get(key);
@@ -478,11 +481,13 @@ export class AudioCore {
       if (!want || muteChanged || pidChanged) {
         this.coreSources.delete(key);
         this.call('source.stop', { key }).catch(() => {});
+        if (want?.method === 'tap.start') restartTaps.add(key);
       }
     }
     // tap/capture 并发挂载（串行最坏 3s×N —— 多应用源冷启动太慢）
     await Promise.all([...needSources.entries()].map(async ([key, spec]) => {
       if (this.coreSources.has(key)) return;
+      if (restartTaps.has(key)) await new Promise((r) => setTimeout(r, 250)); // 等旧 tap 拆除完成
       try {
         await this.call(spec.method, spec.params, 3000);
         this.coreSources.set(key, spec);

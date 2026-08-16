@@ -46,7 +46,10 @@ const ROUTES = [
   ['POST', /^\/api\/profiles\/([^/]+)\/activate$/, (c) => ok(c.engine.activate(c.params[0]))],
   ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => ok(c.engine.addNode(c.params[0], c.body), 201)],
   ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.updateNode(c.params[0], c.params[1], c.body))],
-  ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.removeNode(c.params[0], c.params[1]))],
+  ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, async (c) => {
+    await assertNodeDeletable(c);
+    return ok(c.engine.removeNode(c.params[0], c.params[1]));
+  }],
   ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => {
     // 技术可行性校验：设备源/目标必须能解析到真实硬件（核内设备表），否则拒绝 ——
     // 不建立永远无声的连线；应用节点不在运行时允许连接（期望流，虚线待命，应用启动即接通）
@@ -171,6 +174,31 @@ const ROUTES = [
 
 export async function __systemAudioStatus(engine, hardware) {
   return systemAudioStatus(engine, hardware);
+}
+
+/** 删除保护（偏好 allowDeleteActive=false 默认生效）：正在播放/录音的应用、
+ *  使用中的设备节点不可删，防止误删正在工作的路由；开启偏好后放行。
+ *  无音频核（配置模式）时无活动信息，直接放行。 */
+async function assertNodeDeletable(c) {
+  if (c.engine.getPreferences().allowDeleteActive) return;
+  const profile = c.engine.resolveProfile(c.params[0]);
+  const node = profile && c.engine.resolveNode(profile, c.params[1]);
+  if (!node) return; // 交给 removeNode 报 not found
+  const hint = '可在设置中开启「允许删除使用中的节点」';
+  if (node.kind === 'application' && c.hardware) {
+    const apps = await listApps(c.hardware).catch(() => []);
+    const info = apps.find((a) => a.name === node.ref?.name);
+    if (info?.recording) throw new Error(`「${node.ref?.name}」正在录音，不能删除；${hint}`);
+    if (info?.playing) throw new Error(`「${node.ref?.name}」正在播放，不能删除；${hint}`);
+  }
+  if ((node.kind === 'input' || node.kind === 'device') && c.hardware?.devices) {
+    const phys = await listPhysical({ hardware: c.hardware }).catch(() => null);
+    const list = phys ? (node.kind === 'input' ? phys.inputs : phys.outputs) : [];
+    const entry = list.find((x) => x.id === node.ref?.id);
+    const dev = entry && c.hardware.devices.find((d) => d.id === entry.hwId);
+    const inUse = dev && (node.kind === 'input' ? dev.runningInput : dev.runningOutput);
+    if (inUse) throw new Error(`「${node.ref?.name}」正在使用中（${node.kind === 'input' ? '录音' : '播放'}），不能删除；${hint}`);
+  }
 }
 
 async function systemAudioStatus(engine, hardware) {

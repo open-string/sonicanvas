@@ -1,5 +1,20 @@
 # 代码反馈（v9 · feedback 落地轮）
 
+> **v9.1 落地（用户反馈轮）**：
+> - **修复：应用节点电平条不动（严重）**。根因在 b0c90cc 引入的被动电平巡检 `managePassiveMeters`：
+>   tap 聚合设备（wavway 自建、正在 IO）被当成"被外部使用的输入设备"，巡检在同一聚合上再开只读
+>   IOProc，把 tap 的数据回调顶掉 —— tap 建立后 ~0.3s 起 IOProc 不再被调用（应用照常发声、电平恒 0、
+>   一次性 tap 命令正常，极具迷惑性）。修复：被动电平跳过本核 capture/tap 已占用设备与 `wavway*`
+>   私有聚合（`ww-audio.swift managePassiveMeters`）。诊断手段：IOProc 回调计数 + ring 水位临时日志。
+> - tap 因 mute/pid 变化重建时，停止后留 250ms 拆除缓冲再重建（coreaudiod 异步拆除的竞态余量）。
+> - 偏好默认值对齐：服务端空值不再反向覆盖客户端（flowAnim/meters/autoOnboard 默认 true）——
+>   此前 `/api/preferences` 默认全 false，会把 GUI 的电平条/动画关掉（"电平看不到变化"的另一成因）。
+> - **删除保护**：新增偏好 `allowDeleteActive`（默认关）——正在播放/录音的应用、使用中的设备节点
+>   不可删（服务端 400 + 提示"正在播放/录音，不能删除"），开启后放行（`assertNodeDeletable`）。
+> - **点击连线不再出现大矩形框**：`.flow-hit` 命中区 focus 不着色（选中反馈只加粗可见线条）。
+> - 文案：权限提示简化为「权限授予给 Wavway」「按应用捕获声音所需」；「连线流动动画」→「流动动画」；
+>   添加弹层应用 tab 去掉整段说明文本，只留轻量"想要捕获全部系统声音？"入口行（`.pop-sys`）。
+>
 > **v9 落地（本文档驱动）**：
 > - ✅ 偏好下沉 daemon：`GET/PUT /api/preferences`（布尔白名单，随 config.json 持久化）+ SSE `preferences` 广播；
 >   GUI 开关双写（本地 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 wavway 自身进程（#一2）

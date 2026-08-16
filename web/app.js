@@ -39,7 +39,7 @@ const SETTINGS_KEY = 'wavway-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -50,7 +50,7 @@ function saveSettings() {
 /* ---------------- 偏好服务端同步（多端一致；localStorage 作离线缓存） ---------------- */
 
 /** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard'];
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
@@ -1614,8 +1614,9 @@ function addBodyHtml() {
       .filter((a) => a.name.toLowerCase().includes(q))
       .filter((a) => settings.selfNode || !isSelfApp(a.name));
     return `
-    <div class="pop-note">
-      ${t('add.noteApp')}<b data-action="sysaudio" data-sys="${sys.active ? 'off' : 'on'}" role="button" tabindex="0" style="cursor:pointer;border-bottom:1px dashed var(--accent)">${sys.active ? t('add.sysOn') : t('add.sysOff')}</b>
+    <div class="pop-sys">
+      <span>${t('add.sysPrompt')}</span>
+      <b data-action="sysaudio" data-sys="${sys.active ? 'off' : 'on'}" role="button" tabindex="0">${sys.active ? t('add.sysOn') : t('add.sysOff')}</b>
     </div>
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
@@ -2438,6 +2439,7 @@ const SETTINGS_TOGGLES = [
   ['flowAnim', 'settings.flowAnim', 'settings.flowAnimDesc'],
   ['meters', 'settings.meters', 'settings.metersDesc'],
   ['selfNode', 'settings.selfNode', 'settings.selfNodeDesc'],
+  ['allowDeleteActive', 'settings.deleteActive', 'settings.deleteActiveDesc'],
   ['autoOnboard', 'settings.autoOnboard', 'settings.autoOnboardDesc'],
 ];
 

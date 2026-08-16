@@ -280,6 +280,7 @@ test('双向设备拆分：input（采集）+ device（播放）两个节点各�
 });
 
 test('移除源节点停止 capture 端点', async () => {
+  await api('PUT', '/api/preferences', { allowDeleteActive: true }); // 本用例需删除使用中的输入设备
   const profiles = (await api('GET', '/api/profiles')).profiles;
   const p = profiles.find((x) => x.name === 'HW Pass');
   const src = p.nodes.find((n) => n.kind === 'input');

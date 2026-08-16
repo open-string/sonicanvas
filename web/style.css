@@ -349,7 +349,8 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 
 .flow-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
 .flow-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
-.flow-hit:focus-visible { stroke: rgba(76, 141, 255, 0.35); stroke-dasharray: 3 5; outline: none; }
+/* 点击/键盘聚焦命中区都不着色（14px 宽的命中区会显示成大矩形框）；选中反馈只加粗可见线条 */
+.flow-hit:focus, .flow-hit:focus-visible { outline: none; stroke: transparent; }
 .flow-temp { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 5; opacity: 0.85; }
 .flow-g.hovered .flow-path, .flow-g.flowing.hovered .flow-path { stroke-width: 3; }
 .flow-tip {
@@ -659,6 +660,16 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
   background: rgba(76, 141, 255, 0.07); border: 1px solid rgba(76, 141, 255, 0.18); color: var(--text-2);
 }
 .pop-note b { color: var(--text); }
+/* 应用 tab 顶部的系统声音捕获入口（轻量一行，不占说明篇幅） */
+.pop-sys {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  margin: 6px 10px 8px; font-size: 11px; color: var(--text-3);
+}
+.pop-sys b {
+  cursor: pointer; color: var(--accent); font-weight: 600;
+  border-bottom: 1px dashed var(--accent); white-space: nowrap;
+}
+.pop-sys b:hover { color: var(--accent-strong); }
 .pop-empty { padding: 26px 12px; text-align: center; color: var(--text-3); font-size: 12px; }
 .pop-foot { padding: 8px; border-top: 1px solid var(--line); }
 

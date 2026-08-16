@@ -238,8 +238,8 @@ test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽�
   const initial = await api('GET', '/api/preferences');
   assert.equal(initial.status, 200);
   assert.equal(initial.json.ok, true);
-  // 默认全 false（meta.preferences 未设置时）
-  assert.deepEqual(initial.json.data, { flowAnim: false, meters: false, selfNode: false, autoOnboard: false });
+  // 默认值与 GUI localStorage 默认一致（否则服务端空值会反向覆盖客户端）
+  assert.deepEqual(initial.json.data, { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, allowDeleteActive: false });
 
   // SSE：PUT 偏好应广播 preferences 事件（多端同步）
   const controller = new AbortController();
@@ -272,7 +272,7 @@ test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽�
 
   const put = await api('PUT', '/api/preferences', { meters: true, selfNode: true, evil: 'hack', lang: 'en' });
   assert.equal(put.status, 200);
-  assert.deepEqual(put.json.data, { flowAnim: false, meters: true, selfNode: true, autoOnboard: false });
+  assert.deepEqual(put.json.data, { flowAnim: true, meters: true, selfNode: true, autoOnboard: true, allowDeleteActive: false });
 
   const deadline = Date.now() + 5000;
   while (!events.some((e) => e.event === 'preferences') && Date.now() < deadline) {

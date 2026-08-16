@@ -120,6 +120,7 @@ test('停止生效 → 未采纳的 auto 节点全部回收；再次激活重建
 });
 
 test('用户删除的 auto 节点本会话不再自动重建', async () => {
+  await api('PUT', '/api/preferences', { allowDeleteActive: true }); // 本用例需删除使用中的录音来源声卡
   const p = (await api('GET', '/api/profiles')).profiles.find((x) => x.name === 'Life');
   const cap = nodeOf(p, (n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in');
   assert.ok(cap, '录音来源声卡在画布');
@@ -127,6 +128,7 @@ test('用户删除的 auto 节点本会话不再自动重建', async () => {
   await new Promise((r) => setTimeout(r, 1300)); // 超过一轮 reconcile
   const cur = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
   assert.ok(!nodeOf(cur, (n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in'), '用户删除后不自动重建');
+  await api('PUT', '/api/preferences', { allowDeleteActive: false }); // 还原，避免影响后续用例
 });
 
 /* ---- pin 语义（设备/应用画布唯一；未 pin 且无连线 → 宽限回收；手动添加默认带 pin） ---- */
@@ -233,4 +235,44 @@ test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不�
   assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'node'), '开启偏好后自身节点出现');
   engine.stop();
   rmSync(home2, { recursive: true, force: true });
+});
+
+test('删除保护：正在播放/录音的应用与使用中的设备默认不可删（开启 allowDeleteActive 后放行）', async () => {
+  const raw = async (method, path, body) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+  const p = await api('POST', '/api/profiles', { name: 'DelGuard' });
+  // fake 核固定状态：FakeMusic 播放中、FakeCall 录音中；设备 51 runningOutput、50 runningInput
+  const music = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic', pinned: true });
+  const call = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeCall', pinned: true });
+  const spk = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' }, pinned: true });
+  const mic = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, pinned: true });
+  await new Promise((r) => setTimeout(r, 400)); // 等 appList / devices 就绪
+
+  const d1 = await raw('DELETE', `/api/profiles/${p.id}/nodes/${music.id}`);
+  assert.equal(d1.status, 400);
+  assert.match(d1.json.error, /正在播放/);
+  const d2 = await raw('DELETE', `/api/profiles/${p.id}/nodes/${call.id}`);
+  assert.equal(d2.status, 400);
+  assert.match(d2.json.error, /正在录音/);
+  const d3 = await raw('DELETE', `/api/profiles/${p.id}/nodes/${spk.id}`);
+  assert.equal(d3.status, 400);
+  assert.match(d3.json.error, /正在使用中（播放）/);
+  const d4 = await raw('DELETE', `/api/profiles/${p.id}/nodes/${mic.id}`);
+  assert.equal(d4.status, 400);
+  assert.match(d4.json.error, /正在使用中（录音）/);
+
+  // 开启偏好后放行（全部可删）
+  await api('PUT', '/api/preferences', { allowDeleteActive: true });
+  for (const n of [music, call, spk, mic]) {
+    const d = await raw('DELETE', `/api/profiles/${p.id}/nodes/${n.id}`);
+    assert.equal(d.status, 200, `node ${n.id} should be deletable with allowDeleteActive`);
+  }
+  await api('PUT', '/api/preferences', { allowDeleteActive: false }); // 还原，避免影响其他用例
+  await api('DELETE', `/api/profiles/${p.id}`);
 });
