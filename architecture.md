@@ -43,8 +43,12 @@
 wavway/
 ├── native/ww-audio.swift      # Swift CoreAudio 助手（约 2100 行，两种角色）
 │   ├── 一次性 CLI：list / processes / default[-input] / request-av /
-│   │   tap-permission / graph-selftest / capture / play（调试用，与核协议能力重叠）
+│   │   tap-permission / perm-status（无弹窗状态查询）/ graph-selftest /
+│   │   capture / play（调试用，与核协议能力重叠）
 │   └── 常驻核 `core`：JSON 行协议，全部实时音频与系统状态查询
+├── native/wavway-app.swift    # Wavway.app 壳（AppKit+WKWebView，约 300 行）：
+│                              #   拉起内嵌 Node daemon / 加载 GUI / 退出清理；
+│                              #   自管道模式捕获 SIGTERM/SIGHUP 走正常退出流程
 ├── src/
 │   ├── core/
 │   │   ├── model.js      # 纯数据模型 v3：createProfile/Node/Edge、端口数、
@@ -57,18 +61,24 @@ wavway/
 │   │   │                 #   端点并发同步、事件翻译、遗留默认输入恢复、设备控制转发
 │   │   ├── physical.js   # 设备/应用表：核内存(core.devices/processes)优先，
 │   │   │                 #   否则一次性 helper；无核=空表（仅配置模式，无假设备）
+│   │   ├── perms.js      # TCC 权限查询/请求/系统设置深链（一次性 ww-audio 子进程）
 │   │   ├── util.js / wav.js
 │   ├── api/server.js     # HTTP+SSE：统一 {ok,data} 信封、SSE 广播、静态文件(no-cache)
 │   └── cli/
-│       ├── main.js       # 命令注册与分发（profile on/off=生效、--ingain、doctor 等）
+│       ├── main.js       # 命令注册与分发（profile on/off=生效、--ingain、doctor、
+│       │                 #   .app 首启迁移 ~/.wavway → Application Support、孤儿看门狗）
 │       └── client.js     # REST 客户端（信封解包）+ 设备名模糊解析
 ├── web/                  # GUI（无构建步骤，vanilla ES Module）
-│   ├── index.html        # 骨架：topbar + main + 三个浮层
-│   ├── app.js            # 状态、渲染、画布连线（红/绿对象化）、meters 策略
+│   ├── index.html        # 骨架：topbar + main + 四个浮层（含 onboarding）
+│   ├── app.js            # 状态、渲染、画布连线（红/绿对象化）、meters 策略、
+│   │                     #   Profile 胶囊下拉、权限授权引导（onboarding）
 │   └── style.css         # 设计 token + 组件样式
 ├── bin/ww-audio          # swiftc -O 产物（npm run build:native）
 ├── bin/wavway.js         # CLI 入口
-├── scripts/term-agent.sh # FIFO 远程执行器（终端持音频权限，供 agent 驱动）
+├── scripts/
+│   ├── build-dmg.sh      # 打包 Wavway.app → DMG（npm run build:dmg）
+│   ├── make-icon.swift   # CoreGraphics 渲染应用图标 1024 PNG → icns
+│   └── term-agent.sh     # FIFO 远程执行器（终端持音频权限，供 agent 驱动）
 └── test/                 # node --test：core/dsp/api/cli/hardware/autolife/sysroute
     └── fixtures/fake-audio-helper.mjs  # 密闭测试桩：模拟核协议
 ```
@@ -184,7 +194,10 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile） |
-| `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile） |
+| `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |
+| `GET /api/permissions` | TCC 状态（不弹窗）：`{available, mic, audioCapture}` |
+| `POST /api/permissions/request` `{kind}` | 发起授权请求（触发系统弹窗，阻塞至应答，~200s 超时） |
+| `POST /api/permissions/open-settings` `{kind}` | 打开系统设置对应隐私面板（白名单深链，供被拒后引导） |
 | `GET /api/hardware`、`GET /api/health` | 核状态（captures 拆分 `pid`/`hwId` 字段）/健康 |
 
 SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `levels` / `apps` / `ambient`。
@@ -207,9 +220,10 @@ state = { profiles, activeId, physical:{inputs,outputs}, apps, selectedId,
 
 **自动节点生命周期**：核事件（processes/devices/defaults.changed）+ 5s 例行 → AutoLife.reconcile()（400ms 合并）：
 对生效 Profile 计算期望集合（有音频流的节点全部上画布：播放/录音应用、录音来源声卡（含环回）、
-播放应用的全部播放去向设备、有播放时的默认输出兜底），缺失则 `addNode({origin:'auto'})`；
-活动停止或 Profile 未生效的未采纳 auto 节点统一回收；用户删除的 ref 记入 `engine._userHidden`
-（**60s TTL**：删除后短期不复活，超时后活动仍在则自动恢复显示 —— 删除是即时的，不是永久的）。
+播放应用的全部播放去向设备、有播放时的默认输出兜底），缺失则 `addNode({origin:'auto'})`。回收规则：
+pinned（手动添加默认置位 / 点击 pin / 连线采纳）与有连线的节点永不回收；活动停止的 auto 节点立即回收；
+**未 pin 且无连线的设备/应用节点 60s 宽限后回收并记 dismissed（同一活动期不再复活，活动停止清除记忆）**；
+插件节点不参与（只能手动 × 删除）。用户删除的 ref 记入 `engine._userHidden`（60s TTL）。
 
 **状态事件**：HAL 属性监听 → `ambientSweep` 差分 → 核事件 → AudioCore 翻译（devices/defaults/appList 缓存回填）→
 SSE → GUI 节流 500ms 刷新。
@@ -233,7 +247,7 @@ SSE → GUI 节流 500ms 刷新。
 
 - **应用节点双层**：上层 = 原输出（系统默认流，ON/OFF 开关 + 2 个专属端口——播放中显示，ON 红 / OFF 灰，未播放时端口与连线隐藏；自动连线到输出设备不支持手动）；开关即 `ref.muteOriginal` → tap 的 mute 参数；虚线分隔；下层 = taps（音量/静音/电平/连线端口——**静音只管 wavway 路由副本，与原输出互不关联**）。
 - **混音器 = 混音台**：N 个输入端口各一条音量滑条，全部输入求和到唯一输出端口；只有输出侧一条能量条。
-- **电平条策略**：按节点类型取测量位置（application/system/mixer/filter=输出总线；recorder/device=输入总线）；**麦克风等纯输入源不显示能量条**；电平条与通道挂钩（核上报每通道 RMS，只连左通道时右通道条不动）。
+- **电平条策略**：按节点类型取测量位置（application/system/mixer/filter=输出总线；recorder/device/input=输入总线）。**输入设备节点也显示能量条**：wavway 采集（图内流）时测采集流；设备被其他进程录音而未采集时，核开**被动 IOProc**（只读、不进图、不与核心采集重复占用）测 RMS，经 meters 事件 `ambient:{hwId:{rms,ch}}` → levels `__ambient` → GUI。**输出设备节点**：wavway 自身驱动 + 正在播放到该设备的画布应用电平（outputDeviceInfo 归因，与红线同源）取最大。电平条与通道挂钩（核上报每通道 RMS，只连左通道时右通道条不动）。
 - **应用静音语义（解耦）**：下层静音 = 仅 wavway 路由副本 gain=0；原输出开关（上层/红线点击）= tap 的 mute 参数（应用自身播放），二者互不关联。
 - **自动 vs 手动节点**：auto 节点（服务端 AutoLife 管理）灰虚线边框；用户连线即采纳（实线化、永不移除）；手动添加打 `pinned`。
 - 动画：**跟随真实音频流**（`computeLive`：应用在播放/采集端点常驻/上游 live 且未静音）——已激活的流即使数据全 0 也恒流动，应用未播放则其连线静止；电平只调制速度与辉度；同组声道 `syncKey` 共享相位。
@@ -246,41 +260,44 @@ body
 └── #app
     ├── header#topbar
     │   ├── .brand（logo + wavway）
-    │   ├── nav#profile-tabs            // role=tablist；.prf-pill：状态点（绿=生效）+名称+节点数
-    │   │                               //   点击切换查看 / 双击重命名
-    │   ├── button#new-profile（＋）
     │   ├── .spacer
-    │   ├── #profile-actions            // 测试音（需生效中）/ 「生效」开关 / 删除 Profile
-    │   └── .topbar-status
-    │       ├── #conn-line  .dot + 文本   // daemon 连接状态
-    │       └── #hw-line    .dot + 文本   // 实时核 / 采集/播放端点数
+    │   ├── #profile-actions                // 「生效」开关（仅此一项；测试音按钮已移除）
+    │   ├── nav#profile-capsule            // Profile 胶囊下拉（右侧）：当前 Profile（绿点=生效）+ chevron；
+    │   │                                   //   下拉 = 列表（切换/重命名/删除）+ 模板新建；双击名称直接重命名
+    │   └── button#settings-btn             // 设置（最右）：权限未齐时齿轮上叠加警示红点
     └── main#main
         └── #canvas-scroll
-            └── #field                   // position:relative 画布
-                ├── svg#flow-svg         // 两类连线（贝塞尔 + glow + 流动圆点 + hit 命中区）
-                ├── .card.kind-input     // 输入设备源卡：出端口 / 头 / 系统输入音量·静音（⌘）/ 单声道 /（无电平条）
+            └── #field                     // position:relative 画布
+                ├── svg#flow-svg           // 两类连线（贝塞尔 + glow + 流动圆点 + hit 命中区）
+                ├── .card.kind-input       // 输入设备源卡：出端口 / 头 / 系统输入音量·静音（⌘）/ 单声道 /（无电平条）
                 ├── .card.kind-application  // 应用源卡：入端口(录音时) / 出端口 / 头(REC徽标) /
-                │                        //   内部音量·静音（只管 wavway 副本）/ L/R 电平
-                ├── .card.kind-system    // 系统音频源卡
+                │                          //   内部音量·静音（只管 wavway 副本）/ L/R 电平
+                ├── .card.kind-system      // 系统音频源卡
                 ├── .pnode.kind-mixer|filter|recorder   // 处理节点：
-                │                        //   mixer: 每输入端口音量行 + 唯一出端口 + 输出能量条
-                │                        //   recorder: 录音按钮+计时
-                ├── .card.kind-device    // 输出设备卡：入端口 / 头 / 系统输出音量·静音（⌘）/ 电平
-                └── .canvas-empty        // 空画布引导
+                │                          //   mixer: 每输入端口音量行 + 唯一出端口 + 输出能量条
+                │                          //   recorder: 录音按钮+计时
+                ├── .card.kind-device      // 输出设备卡：入端口 / 头 / 系统输出音量·静音（⌘）/ 电平
+                └── .canvas-empty          // 空画布引导
 浮层：
-├── #popover-layer > .popover            // 添加节点：搜索+页签(设备/应用/插件)；
-│                                        //   双向设备一次添加 输出+输入 两节点；新建 Profile 模板
-├── #modal-layer > .modal                // 危险操作确认（删除 Profile）
-├── #toast-layer > .toast                // 操作反馈（成功/错误,可关闭,最多3条）
-└── #flow-tip                            // 连线 hover 浮动标签（用户连线附「断开」按钮；
-                                         //   鼠标移入 tip 不隐藏，移出延迟隐藏）
+├── #settings-layer > .settings-card       // 设置 modal：通用（连线流动动画/节点电平条/显示
+│                                          //   wavway 自身节点 —— 默认隐藏，画布/添加弹层同步过滤/
+│                                          //   启动自动弹引导，localStorage 持久化）+ 权限（逐项状态
+│                                          //   徽标 + 授权/系统设置按钮，3s 轮询）+ 关于（版本/daemon/日志）
+├── #popover-layer > .popover              // 添加：搜索+页签(设备/应用/插件)，三类风格统一——
+│                                          //   设备/应用画布唯一，右侧 固定/已固定（pin/unpin）；
+│                                          //   双向设备输出/输入两行独立固定；插件右侧 + 可多个同类；
+│                                          //   Profile 管理（列表/重命名/删除/新建）
+├── #modal-layer > .modal                  // 危险操作确认（删除 Profile）
+├── #toast-layer > .toast                  // 操作反馈（成功/错误,可关闭,最多3条）
+└── #flow-tip                              // 连线 hover 浮动标签（用户连线附「断开」按钮；
+                                           //   鼠标移入 tip 不隐藏，移出延迟隐藏）
 ```
 
 ### 5.3 主要交互
 
 - **连线**：端口点击-点击（sticky）或拖拽；兼容端口高亮；Esc 取消。点击已有连线 = 静音/恢复 + 选中（绿线 PATCH edge.muted；红线按类型走 muteOriginal / 声卡输入静音）。
 - **选中与删除**：点击节点（卡片/头部非交互区）或连线选中（描边高亮，跨 SSE 重渲染保持）；**Delete/Backspace 删除选中项**（节点连带连线；红线为系统默认流不可删，仅提示）；Esc/点击空白取消。输入框与弹层内按键不触发。
-- **节点**：header 拖拽移动（PATCH 坐标）；双击标题重命名（应用除外）；×移除（用户删除的 ref 本会话不再自动重建）。
+- **节点**：header 拖拽移动（PATCH 坐标）；双击标题重命名（应用除外）。**设备/应用节点 = pin 语义**（画布每 ref 唯一）：头部 pin 图标切换常驻——实心 = 已固定，空心 = 未固定（未固定且无连线 → AutoLife 约 60s 宽限后回收，同一活动期不复活；活动停止后清除记忆，下次活动可再现）；手动添加默认带 pin。**插件节点 = × 删除**（可多个同类）。用户删除的 ref 本会话不再自动重建。
 - **设备控制**：设备卡音量条=系统音量（⌘ 图标、去抖写+乐观更新+事件回读校准），静音=系统静音。
 - **生效**：顶部「生效」开关（全局唯一）；未生效 Profile 画布降饱和、测试音/录音停用。
 - **meters**：`levels` SSE → meterTargets（按 METER_BUS 策略）→ rAF+interval 双驱动；-60..0 dBFS 刻度、峰值保持、静默 3s 自停。
@@ -289,13 +306,33 @@ body
 
 | 权限 | 用途 | 获取 |
 |---|---|---|
-| 麦克风 (`kTCCServiceMicrophone`) | 设备采集 | `ww-audio request-av`（daemon 必须从 Terminal.app 启动，权限归责宿主） |
-| 屏幕与系统音频录制 (`kTCCServiceAudioCapture`) | Process Tap | `ww-audio tap-permission` |
+| 麦克风 (`kTCCServiceMicrophone`) | 设备采集 | 授权引导「授权」按钮 → `ww-audio request-av`（daemon 宿主 = Wavway.app / Terminal.app，权限归责宿主） |
+| 屏幕与系统音频录制 (`kTCCServiceAudioCapture`) | Process Tap | 授权引导 → `ww-audio tap-permission`（系统设置 → 隐私与安全性 → 屏幕与系统音频录制） |
 | 输入静音（设备级） | 红色录音连线点击 | 无需额外权限（`kAudioDevicePropertyMute`） |
 
-注意：无麦克风权限的进程拿到的输入流是**数字静音**而非报错（macOS 行为）——排查录音无声先查 TCC。
+- **授权引导（onboarding）**：GUI 启动即查 `GET /api/permissions`（`ww-audio perm-status`，无弹窗：AVFoundation 查麦克风 + TCC SPI preflight 查系统音频录制），缺权限自动弹引导；未决项「授权」→ `POST /api/permissions/request`（阻塞至用户应答）；已拒绝项「打开系统设置」→ 白名单深链；打开期间 3s 轮询，授权齐备自动关闭。header 的「授权引导」chip 可随时重进。
+- **系统音频录制弹窗的三个坑（实测 macOS 15，缺一不可）**：
+  1. **Info.plist 必须有 `NSAudioCaptureUsageDescription`**（Xcode 下拉列表里没有的隐藏键，AudioCap README 记载）——缺它 TCC 无法构建弹窗，请求被静默吞掉；
+  2. **请求进程必须是有效签名身份**：`kTCCServiceAudioCapture` 的弹窗策略校验请求者（tccd 对裸二进制 helper 记为 `InvalidCode`，直接拒绝弹窗、静默无回应；麦克风服务无此门槛，故 helper 可弹）。因此 .app 内的授权按钮经 **WKWebView 消息桥**（`wavwayShell` handler）转由壳进程（com.wavway.app 本体）调用 `TCCAccessRequest`；终端开发模式下 helper 归责 Terminal（有效身份）可直接用 REST；
+  3. **tap 必须被消费才活着**：创建后包进 `kAudioAggregateDeviceTapAutoStartKey: true` 私有聚合并启动 IOProc——无消费者的 tap 会被 coreaudiod 当空闲回收，随之触发的检查也不持续。
+  壳侧 `shellRequestTapPermission()`：TCCAccessRequest（主路径）+ tap/聚合/IO 兜底触发（600s 轮询 preflight）；GUI 侧 `window.webkit.messageHandlers.wavwayShell` 探测，回调 `__shellPermResult`。
+- **归责链**：从 .app 启动时 TCC 归责 Wavway.app 本体（Info.plist 的 `NSMicrophoneUsageDescription` 即弹窗文案）；从终端启动时归责终端。壳、node、ww-audio 全部经由「责任进程」链继承，无需逐二进制授权。
+- **ad-hoc 签名的代价**：每次重编译二进制 cdhash 变化，TCC 视为新应用、历史授权失效（重新弹窗）。正式分发需 Developer ID 签名保持身份稳定。
+- 注意：无麦克风权限的进程拿到的输入流是**数字静音**而非报错（macOS 行为）——排查录音无声先查 TCC。
 
-## 7. 测试结构
+## 7. 打包分发（Wavway.app / DMG）
+
+`npm run build:dmg`（scripts/build-dmg.sh）：
+
+1. `swiftc -O` 编译音频核 `ww-audio` 与壳 `Wavway`（native/wavway-app.swift，AppKit+WKWebView）。
+2. 下载官方 Node 二进制入 `dist/cache`（可 `SKIP_NODE_DOWNLOAD=1` 离线复用），.app 完全自包含（仓库零 npm 运行时依赖）。
+3. 组装 `.app`：`MacOS/Wavway`（壳）+ `Resources/node` + `Resources/app/{src,web,bin}`（保留仓库目录结构，路径解析零改动）+ `Info.plist`（麦克风用途声明、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
+4. ad-hoc 签名（无开发者证书；对外分发需自签 Developer ID 并公证）。
+5. DMG：显式大小稀疏镜像 → 挂载拷贝（app + /Applications 快捷方式）→ UDZO 压缩（~42MB）。
+
+壳运行时：默认 7788 已有 wavway daemon 则复用（开发场景），否则选空闲端口；`WAVWAY_HOME=~/Library/Application Support/wavway`（首启自动迁移 `~/.wavway`，此后两目录独立）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `WAVWAY_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
+
+## 8. 测试结构
 
 `npm test`（76 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）。
 `test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。

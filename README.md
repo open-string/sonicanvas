@@ -40,19 +40,24 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 ## 快速开始
 
 ```bash
-npm test                          # 73 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点）
+npm test                          # 76 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点）
 node bin/wavway.js serve          # daemon + GUI: http://127.0.0.1:7788
 wavway dsp-test                   # Swift 核进程内 DSP 自检（混音/滤波/静音/输入增益，无需 CoreAudio）
+npm run build:dmg                 # 打包 Wavway.app → dist/Wavway_<ver>_<arch>.dmg（自包含，免装 Node）
 ```
 
-> **必须在 Terminal.app 中启动 daemon**（权限归责宿主）。
-> `./bin/ww-audio request-av` 请求麦克风权限；`./bin/ww-audio tap-permission` 请求按应用捕获权限（系统设置 → 隐私与安全性 → 屏幕与系统音频录制 → 终端）。
+**两种使用方式：**
 
-## GUI（v5）
+- **Wavway.app（DMG 安装包）**：`npm run build:dmg` 产出安装包（约 42MB）——Swift 壳（WKWebView）+ 内嵌 Node 运行时 + 全部源码，终端用户拖入 /Applications 即用，无需安装任何依赖。数据目录 `~/Library/Application Support/wavway`（首次启动自动迁移旧 `~/.wavway` 配置）。
+- **终端开发模式**：从 Terminal.app 启动 daemon（权限归责宿主）。`./bin/ww-audio request-av` 请求麦克风权限；`./bin/ww-audio tap-permission` 请求按应用捕获权限（系统设置 → 隐私与安全性 → 屏幕与系统音频录制 → 终端）。
 
-Profile 页签集成在顶部栏（绿点 = 生效中），画布为**统一自由画布**（所有节点同类呈现、可拖拽、统一节点头=图标+名称+关闭）：
+GUI 打开后若检测到权限未授权（麦克风 / 屏幕与系统音频录制），会自动弹出**授权引导界面**：逐项「授权」触发系统弹窗、被拒项跳转系统设置、引导期间 3s 轮询自动感知授权完成；之后也可从 header 的「授权引导」入口重新进入。
 
-- **添加节点（右下角 +）**：分类「设备 / 应用 / 插件」，带搜索与已添加标记；双向设备（BlackHole）一次添加**输出（播放）+ 输入（采集）两个节点**
+## GUI（v6）
+
+Profile 为顶栏**胶囊下拉**（当前 Profile + 绿点生效标记；点击展开列表切换 / 重命名 / 删除 / 从模板新建），画布为**统一自由画布**（所有节点同类呈现、可拖拽、统一节点头=图标+名称+关闭）：
+
+- **添加节点（右下角 +）**：分类「设备 / 应用 / 插件」，带搜索；设备/应用画布唯一，右侧 固定/已固定（pin/unpin），插件 + 可加多个同类；双向设备（BlackHole）的 输出（播放）与 输入（采集）为**两个独立节点**分行固定
 - **端口连线**：按声道展开，拖拽或点击-点击连线；点击线缆 = **静音/恢复该音频流**（灰虚线 = 已静音），悬停出「断开」按钮删除绿线
 - **插件**：混音器（N 路输入混至单一输出，每路独立音量）、滤波器（低通/高通/增益，RBJ biquad）、录音机（REC 在节点上）
 - **动态加载与即时刷新**：发声/录音中的应用、录音来源声卡、默认输出由服务端自动上下画布（虚线边框 = 自动节点，连线即采纳）；音频系统事件 SSE 即时推送，UI 半秒内跟上

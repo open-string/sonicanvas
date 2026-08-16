@@ -128,3 +128,75 @@ test('用户删除的 auto 节点本会话不再自动重建', async () => {
   const cur = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
   assert.ok(!nodeOf(cur, (n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in'), '用户删除后不自动重建');
 });
+
+/* ---- pin 语义（设备/应用画布唯一；未 pin 且无连线 → 宽限回收；手动添加默认带 pin） ---- */
+
+let idleServer; let idleBase; let idleHome;
+
+test.before(async () => {
+  idleHome = mkdtempSync(join(tmpdir(), 'wavway-pin-'));
+  const wrapper = join(idleHome, 'fake-helper.sh');
+  writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
+  ({ server: idleServer, url: idleBase } = await startServer({
+    port: 0,
+    home: idleHome,
+    helperCmd: HELPER,
+    webRoot: join(idleHome, 'noweb'),
+    autolife: { idleMs: 1500 }, // 宽限 1.5s（测试用）
+  }));
+});
+
+test.after(async () => {
+  idleServer.closeAllConnections?.();
+  await idleServer.shutdown().catch(() => {});
+  rmSync(idleHome, { recursive: true, force: true });
+});
+
+async function api2(method, path, body) {
+  const res = await fetch(idleBase + path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${res.status}`);
+  return json?.data ?? json;
+}
+
+test('未 pin 且无连线的 auto 节点宽限后回收，且同一活动期不再复活', async () => {
+  const p = await api2('POST', '/api/profiles', { name: 'Pin', active: true });
+  const app = await waitFor(async () => {
+    const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+    return nodeOf(cur, (n) => n.kind === 'application' && n.ref.name === 'FakeMusic');
+  });
+  assert.ok(app, 'auto 应用节点出现');
+  // 活动持续（fake 核 FakeMusic 一直在播放）但无 pin 无连线 → 宽限后回收
+  const gone = await waitFor(async () => {
+    const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+    return !nodeOf(cur, (n) => n.id === app.id) ? cur : null;
+  }, 8000);
+  assert.ok(gone, '未 pin 且无连线 → 宽限后回收');
+  await new Promise((r) => setTimeout(r, 1600)); // 再跑几轮 reconcile
+  const cur2 = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(!nodeOf(cur2, (n) => n.id === app.id), '同一活动期 dismissed —— 不复活');
+});
+
+test('PATCH pinned 切换：pin 住常驻，取消 pin 后宽限回收；手动添加默认带 pin', async () => {
+  const p = (await api2('GET', '/api/profiles')).profiles.find((x) => x.name === 'Pin');
+  // 手动添加（不带 pinned 字段）→ 默认 pinned=true（常驻）
+  const dev = await api2('POST', `/api/profiles/${p.id}/nodes`, {
+    kind: 'device', device: { id: 'hw_manual_out', name: 'Manual Out' },
+  });
+  assert.equal(dev.params.pinned, true, '手动添加默认带 pin');
+  await new Promise((r) => setTimeout(r, 2200)); // 超过宽限
+  let cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(nodeOf(cur, (n) => n.id === dev.id), 'pinned 手动节点常驻');
+
+  // 取消 pin（无连线）→ 宽限后回收
+  await api2('PATCH', `/api/profiles/${p.id}/nodes/${dev.id}`, { pinned: false });
+  const gone = await waitFor(async () => {
+    cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+    return !nodeOf(cur, (n) => n.id === dev.id) ? cur : null;
+  }, 8000);
+  assert.ok(gone, '取消 pin 且无连线 → 宽限回收');
+});

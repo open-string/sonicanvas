@@ -15,17 +15,41 @@
 
 const state = {
   profiles: [],
-  activeId: null, // 生效中的 Profile（全局唯一）
+  activeId: null,
   physical: { inputs: [], outputs: [] },
   apps: [],
-  selectedId: null, // 当前查看的 Profile（可与 activeId 不同）
+  selectedId: null,
   connected: false,
   hardware: null,
   sysAudio: null,
   recordings: [],
   levels: {},
   addTab: 'source',
+  perms: null, // /api/permissions：{available, mic, audioCapture}
 };
+
+/* ---------------- 客户端设置（localStorage 持久化） ---------------- */
+
+const SETTINGS_KEY = 'wavway-settings';
+const settings = Object.assign(
+  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false },
+  (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
+);
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 隐私模式等 */ }
+  document.body.classList.toggle('no-meters', !settings.meters);
+}
+/** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
+const animOn = () => settings.flowAnim && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** wavway 自身进程（node / ww-audio / Wavway 壳）在 HAL 的应用条目 —— 默认不显示。 */
+const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
+const isSelfApp = (name) => !!(name && SELF_APP_RE.test(String(name).trim()));
+/** 画布可见节点（设置关闭时滤掉 wavway 自身的应用节点；连线因端口缺失自动跳过）。 */
+function visibleNodes(p) {
+  if (settings.selfNode) return p.nodes;
+  return p.nodes.filter((n) => !(n.kind === 'application' && isSelfApp(n.ref?.name)));
+}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -56,16 +80,21 @@ const ICON = {
   trash: I('<path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/>'),
   rec: I('<circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/>'),
   stop: I('<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>'),
-  tone: I('<path d="M4 12h2.5l1.8-4.5 2.6 9 2.4-6.5 1.4 2h4.3"/>'),
   check: I('<path d="M4.5 12.5l5 5L19.5 7"/>'),
   warn: I('<path d="M12 4L2.8 19.5h18.4L12 4z"/><path d="M12 10.2v4.3"/><path d="M12 17.4h.01" stroke-width="2.6"/>'),
   x: I('<path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/>'),
   chev: I('<path d="M9 5.5l6.5 6.5L9 18.5"/>'),
+  chevDown: I('<path d="M5.5 9l6.5 6.5L18.5 9"/>'),
+  pencil: I('<path d="M4.5 19.5l.9-3.6L15.9 5.4a1.8 1.8 0 0 1 2.6 0l.1.1a1.8 1.8 0 0 1 0 2.6L8.1 18.6l-3.6.9z"/>'),
+  shield: I('<path d="M12 3.5l7 2.6v5.2c0 4.6-3 7.6-7 9.2-4-1.6-7-4.6-7-9.2V6.1l7-2.6z"/><path d="M8.8 12l2.2 2.2 4.2-4.4"/>'),
+  pin: I('<path d="M12 16.5V21"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6.5h1.5a1.75 1.75 0 0 0 0-3.5h-9a1.75 1.75 0 0 0 0 3.5H9z"/>'),
+  pinOff: I('<path d="M12 16.5V21"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6.5h1.5a1.75 1.75 0 0 0 0-3.5h-9a1.75 1.75 0 0 0 0 3.5H9z"/><path d="M4 4l16 16" stroke-width="2.2"/>'),
+  lock: I('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
+  gear: I('<circle cx="12" cy="12" r="3"/><path d="M12 4.8v2M12 17.2v2M4.8 12h2M17.2 12h2M6.9 6.9l1.4 1.4M15.7 15.7l1.4 1.4M17.1 6.9l-1.4 1.4M8.3 15.7l-1.4 1.4"/>'),
   globe: I('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5S14.5 18.2 12 20.5c-2.5-2.3-3.8-5.2-3.8-8.5S9.5 5.8 12 3.5z"/>'),
   cast: I('<path d="M4 8V6a1.5 1.5 0 0 1 1.5-1.5h13A1.5 1.5 0 0 1 20 6v8a1.5 1.5 0 0 1-1.5 1.5H13"/><path d="M4 12v4a1.5 1.5 0 0 0 1.5 1.5"/><circle cx="7" cy="17.5" r="1.3" fill="currentColor" stroke="none"/><path d="M9.5 17.5h4"/>'),
   flow: I('<circle cx="5.5" cy="12" r="2.3"/><circle cx="18.5" cy="5.5" r="2.3"/><circle cx="18.5" cy="18.5" r="2.3"/><path d="M7.8 12h4.4c1.5 0 1.7-6.5 4-6.5M7.8 12h4.4c1.5 0 1.7 6.5 4 6.5"/>'),
   filter: I('<path d="M4 5h16l-6.2 7.4v5.1L10.2 20v-7.6L4 5z"/>'),
-  sysIcon: I('<path d="M12 8.5h4.5L12 13h5"/><path d="M8.5 11H12m-3.5 2.5H12" opacity=".85"/>'),
 };
 
 const kindMeta = {
@@ -79,9 +108,9 @@ const kindMeta = {
 };
 
 /** 电平条策略：节点类型 → 取哪条总线（in=输入侧 / out=输出侧）。
- *  没有可测量位置的节点（如麦克风等纯输入源）不显示能量条。 */
+ *  麦克风等输入源：wavway 采集（图内流）或被动电平（设备被外部录音，核 ambient）时显示。 */
 const METER_BUS = {
-  input: null,
+  input: 'in',
   application: 'out',
   system: 'out',
   mixer: 'out',
@@ -158,6 +187,7 @@ async function doAction(fn) {
   try {
     return await fn();
   } catch (err) {
+    console.error(err); // 完整栈进控制台（toast 只显示一句话）
     toast(esc(err.message), { err: true });
   }
 }
@@ -165,13 +195,14 @@ async function doAction(fn) {
 /* ---------------- data ---------------- */
 
 async function loadAll() {
-  const [snap, physical, apps, hardware, sysAudio, recs] = await Promise.all([
+  const [snap, physical, apps, hardware, sysAudio, recs, perms] = await Promise.all([
     api('GET', '/api/profiles'),
     api('GET', '/api/physical'),
     api('GET', '/api/apps'),
     api('GET', '/api/hardware').catch(() => null),
     api('GET', '/api/system-audio').catch(() => null),
     api('GET', '/api/record/status').catch(() => []),
+    api('GET', '/api/permissions').catch(() => null),
   ]);
   applySnapshot(snap);
   state.physical = physical;
@@ -179,6 +210,7 @@ async function loadAll() {
   state.hardware = hardware;
   state.sysAudio = sysAudio;
   state.recordings = recs || [];
+  state.perms = perms;
   ensureSelection();
 }
 
@@ -309,56 +341,52 @@ function bindCanvasScroll() {
 }
 
 function renderTopbar() {
-  const ul = $('#profile-tabs');
-  ul.innerHTML = state.profiles
-    .map((p) => `
-      <button role="tab" data-id="${p.id}" class="prf-pill ${p.id === state.selectedId ? 'selected' : ''}"
-        aria-selected="${p.id === state.selectedId}" title="${esc(p.name)}（双击重命名）· ${p.nodes.length} 节点 ${p.edges.length} 连线${isActive(p) ? ' · 生效中' : ''}">
-        <span class="pp-dot ${isActive(p) ? 'on' : ''}"></span><span class="pp-name">${esc(p.name)}</span>
-        <span class="pp-meta">${p.nodes.length}n</span>
-      </button>`)
-    .join('');
-  $('#conn-dot').className = `dot ${state.connected ? 'on' : 'err'}`;
-  $('#conn-text').innerHTML = state.connected ? '<b>daemon</b>' : '离线';
-  renderHwLine();
   renderProfileActions();
+  renderProfileCapsule();
+  renderSettingsBtn();
 }
 
-function renderHwLine() {
-  const hw = state.hardware;
-  const dot = $('#hw-dot'), text = $('#hw-text');
-  if (!hw || !hw.available) {
-    dot.className = 'dot warn';
-    text.innerHTML = '仅配置模式（无音频核）';
-  } else if (hw.mode === 'core' && hw.started) {
-    dot.className = 'dot on';
-    text.innerHTML = `<b>实时核</b> ${hw.captures?.length || 0} 采集 / ${hw.players?.length || 0} 播放`;
-  } else {
-    dot.className = 'dot warn';
-    text.innerHTML = '音频核待机';
-  }
+/** Profile 胶囊：当前 Profile（绿点 = 生效中）+ 下拉切换；新建入口在下拉底部。 */
+function renderProfileCapsule() {
+  const nav = $('#profile-capsule');
+  const p = selectedProfile();
+  nav.innerHTML = `
+    <button id="profile-select" class="pc-btn" data-action="open-profiles" aria-haspopup="true" aria-expanded="false"
+      title="${p ? `${esc(p.name)}（点击切换 / 管理 Profile）` : '点击创建第一个 Profile'}">
+      <span class="pp-dot ${p && isActive(p) ? 'on' : ''}"></span>
+      <span class="pc-name">${esc(p?.name || '无 Profile')}</span>
+      <span class="pc-meta">${p ? `${p.nodes.length}n` : ''}</span>
+      ${ICON.chevDown.replace('width="15"', 'width="12"').replace('height="15"', 'height="12"')}
+    </button>`;
+}
+
+/** 设置按钮（header 最右）：权限未齐时叠加警示红点，点击打开设置。 */
+function renderSettingsBtn() {
+  const btn = $('#settings-btn');
+  if (!btn) return;
+  const missing = permsMissing();
+  btn.innerHTML = `${ICON.gear}<span class="perm-dot" ${missing ? '' : 'hidden'} title="系统权限未授权"></span>`;
+  btn.classList.toggle('perm-missing', !!missing);
 }
 
 function renderProfileActions() {
   const box = $('#profile-actions');
   const p = selectedProfile();
   if (!p) { box.innerHTML = ''; return; }
-  const wired = p.edges.some((e) => p.nodes.some((n) => n.type === 'source' && n.id === e.from.node));
   box.innerHTML = `
-    <button class="btn sm" data-action="tone" ${wired && isActive(p) ? '' : 'disabled'} title="向已接线的下游注入测试音（需生效中）">${ICON.tone} 测试音</button>
     <label class="switch" title="${isActive(p) ? '停止生效（系统路由恢复原状）' : '设为生效（全局唯一生效 Profile）'}">
       <input type="checkbox" data-action="toggle-active" ${isActive(p) ? 'checked' : ''} /><i></i><span class="sw-label">生效</span>
-    </label>
-    <button class="btn icon danger" data-action="delete-profile" aria-label="删除 Profile" title="删除 Profile">${ICON.trash}</button>`;
+    </label>`;
 }
 
 function renderMain() {
   const main = $('#main');
   const p = selectedProfile();
   if (!p) { main.innerHTML = emptyStateHtml(); return; }
-  const sources = p.nodes.filter((n) => n.type === 'source');
-  const processors = p.nodes.filter((n) => n.type === 'processor');
-  const outputs = p.nodes.filter((n) => n.type === 'output');
+  const nodes = visibleNodes(p);
+  const sources = nodes.filter((n) => n.type === 'source');
+  const processors = nodes.filter((n) => n.type === 'processor');
+  const outputs = nodes.filter((n) => n.type === 'output');
   main.innerHTML = `
     <div id="canvas-scroll">
       <div id="field" ${isActive(p) ? '' : 'class="profile-off"'}>
@@ -366,17 +394,17 @@ function renderMain() {
         ${sources.map((n) => sourceCardHtml(n, p)).join('')}
         ${processors.map((n) => procNodeHtml(n)).join('')}
         ${outputs.map((n) => outputCardHtml(n)).join('')}
-        ${p.nodes.length ? '' : canvasEmptyHtml()}
+        ${nodes.length ? '' : canvasEmptyHtml()}
       </div>
     </div>
-    <button class="fab" data-action="open-add">${ICON.plus} 添加节点</button>`;
+    <button class="fab" data-action="open-add">${ICON.plus} 添加</button>`;
 }
 
 function canvasEmptyHtml() {
   return `
   <div class="canvas-empty">
     <b>空画布</b><br/>
-    右下角「添加节点」分类添加 源 / 处理 / 输出；从输出端口连线到输入端口。<br/>
+    右下角「添加」分类添加 源 / 处理 / 输出；从输出端口连线到输入端口。<br/>
     绿线 = 你的路由（点击静音，悬停断开）；红线 = 系统默认音频流（点击静音）。<br/>
     正在发声的应用与使用中的设备会自动出现在画布上。
   </div>`;
@@ -402,15 +430,30 @@ function portsHtml(node, dir) {
   return `<div class="ports pr-${dir}" data-ports="${node.id}:${dir}">${html}</div>`;
 }
 
-/** 统一节点头：类型图标 + 名称 +（可选徽标）+ 关闭；整行 header 可拖动。 */
+/** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
+ *  设备与应用节点画布唯一，用 pin 控制常驻（未 pin 且无连线 → 一段时间自动隐藏）；
+ *  插件节点可多个同类，用 × 手动删除。 */
 function nodeHeadHtml(node, icon, title, badge = '') {
+  const pinnable = node.kind === 'input' || node.kind === 'application' || node.kind === 'device';
+  let action;
+  if (pinnable) {
+    const pinned = !!node.params?.pinned;
+    action = `
+    <button class="btn icon ghost nh-pin ${pinned ? 'pinned' : ''}" data-action="toggle-pin" data-node="${node.id}"
+      aria-label="${pinned ? '取消固定' : '固定常驻'}" title="${pinned
+        ? `已固定 —— 常驻画布，点击取消固定（未固定且无连线时约 1 分钟后自动隐藏）`
+        : '未固定 —— 点击固定常驻画布（当前无连线，一段时间后将自动隐藏）'}">${tiny(pinned ? ICON.pin : ICON.pinOff, 13)}</button>`;
+  } else {
+    action = `
+    <button class="btn icon danger ghost nh-close" data-action="rm-node" data-node="${node.id}"
+      aria-label="移除节点" title="移除节点">${tiny(ICON.x, 12)}</button>`;
+  }
   return `
   <div class="node-head" data-drag title="拖拽移动；双击名称重命名">
     <span class="card-icon">${icon}</span>
     <span class="node-title" title="${esc(title)}">${esc(title)}</span>
     ${badge}
-    <button class="btn icon danger ghost nh-close" data-action="rm-node" data-node="${node.id}"
-      aria-label="移除节点" title="移除节点">${tiny(ICON.x, 12)}</button>
+    ${action}
   </div>`;
 }
 
@@ -497,7 +540,7 @@ function sourceCardHtml(n, p) {
       <button class="btn sm ghost ${n.params.mono ? 'toggled' : ''}" data-action="mono" data-node="${n.id}"
         title="所有声道混合为单声道后复制到每个输出端口">${n.params.mono ? tiny(ICON.check, 11) + ' ' : ''}单声道</button>
     </div>` : ''}
-    ${meterHtml(n, 2, '节点输出电平')}
+    ${meterHtml(n, (inputEntry?.channels || n.channels || 2) >= 2 ? 2 : 1, n.kind === 'input' ? '采集电平（设备被外部录音时为被动测量）' : '节点输出电平')}
   </div>`;
 }
 
@@ -509,8 +552,7 @@ function devCtlHtml(hwId, scope, entry, label = '') {
   const vol = isIn ? entry.inVolume : entry.outVolume;
   const muted = isIn ? entry.inputMuted : entry.outMuted;
   const volHtml = (vol === null || vol === undefined) ? '' : `
-      <div class="vol dev-vol">
-        <span class="sys-mark" title="系统音量（与系统设置双向同步）">${ICON.sysIcon}</span>
+      <div class="vol dev-vol" title="系统音量（与系统设置双向同步）">
         <input type="range" min="0" max="100" value="${pct(vol)}" data-action="devvol" data-hwid="${hwId}" data-scope="${scope}"
           style="--fill:${pct(vol)}%" aria-label="${esc(entry.name)} ${isIn ? '输入' : '输出'}音量（系统同步）" />
         <span class="vol-val">${pct(vol)}%</span>
@@ -533,7 +575,7 @@ function outputCardHtml(n) {
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.speaker, (n.ref?.name || '输出设备').replace(/ \((Input|Output)\)$/, ''))}
     ${outCtl}
-    ${meterHtml(n, 2, '节点输入电平')}
+    ${meterHtml(n, (n.channels || 2) >= 2 ? 2 : 1, '节点输入电平')}
   </div>`;
 }
 
@@ -651,7 +693,7 @@ async function applyTemplate(id) {
     if (id === 'blank') {
       const p = await api('POST', '/api/profiles', { name: `Profile ${state.profiles.length + 1}` });
       state.selectedId = p.id;
-      toast('已创建空白 Profile，右下角「添加节点」开始接线；顶部「生效」开关启用路由');
+      toast('已创建空白 Profile，右下角「添加」开始接线；顶部「生效」开关启用路由');
       return;
     }
     if (id === 'podcast') {
@@ -1210,13 +1252,39 @@ function computeTargets() {
   }
   const lv = state.levels[p.id]?.nodes;
   if (!lv) return;
+  const ambient = state.levels.__ambient || {}; // 核被动输入电平：{hwId:{rms,ch}}
   for (const node of p.nodes) {
-    const e = lv[node.id];
     const bus = METER_BUS[node.kind];
-    if (!e || !bus) continue; // 无电平数据来源的节点（如麦克风）不更新目标
+    if (!bus) continue;
+    let e = lv[node.id];
+    if (!e && node.kind === 'input') {
+      // wavway 未采集：设备正被外部进程录音 → 核的被动电平
+      const entry = (state.physical.inputs || []).find((x) => x.id === node.ref?.id);
+      const amb = entry && ambient[String(entry.hwId)];
+      if (amb) e = { in: amb.rms, inCh: amb.ch || [], out: 0, outCh: [] };
+    }
+    if (!e) continue; // 无电平数据来源的节点不更新目标
     const main = bus === 'in' ? e.in : e.out;
     const chs = bus === 'in' ? e.inCh : e.outCh;
-    meterTargets[`nd-${node.id}`] = node.params?.muted ? 0 : main || 0;
+    let boost = 0;
+    if (node.kind === 'device') {
+      // 输出设备：wavway 自身驱动（e.in）之外，正在播放到该设备的画布应用电平也计入
+      // （与应用节点相同的 tap 测量；归因同红色原声连线 —— outputDeviceInfo）
+      const entry = (state.physical.outputs || []).find((x) => x.id === node.ref?.id);
+      if (entry) {
+        const defOut = (state.physical.outputs.find((o) => o.default) || {}).id === entry.id;
+        for (const app of p.nodes) {
+          if (app.kind !== 'application') continue;
+          const info = state.apps.find((a) => a.name === app.ref?.name);
+          if (!info?.playing) continue;
+          const targets = (info.outputDeviceInfo || []).map((d) => d.id);
+          if (targets.includes(Number(entry.hwId)) || (!targets.length && defOut)) {
+            boost = Math.max(boost, lv[app.id]?.out || 0, ...(lv[app.id]?.outCh || [0]));
+          }
+        }
+      }
+    }
+    meterTargets[`nd-${node.id}`] = node.params?.muted ? 0 : Math.max(main || 0, boost);
     meterTargets[`nd-${node.id}-L`] = chs?.[0] ?? main ?? 0;
     meterTargets[`nd-${node.id}-R`] = chs?.[1] ?? chs?.[0] ?? main ?? 0;
   }
@@ -1226,7 +1294,7 @@ function computeTargets() {
   }
 }
 
-const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// 减少动态效果系统偏好（连线动画开关见 settings.flowAnim / animOn()）
 let meterTimer = null;
 let lastFrameTs = 0;
 let idleSince = 0;
@@ -1253,43 +1321,49 @@ function stopMeters() {
 let flowPrevT = 0;
 function meterFrame(t) {
   let anySignal = false;
-  for (const key in meterDom) {
-    const target = meterTargets[key] || 0;
-    if (target > 0.004) anySignal = true;
-    let fx = meterFx[key];
-    if (!fx) fx = meterFx[key] = { disp: 0, peak: 0, peakAt: 0 };
-    fx.disp = target > fx.disp ? target : Math.max(target, fx.disp * 0.9);
-    if (target >= fx.peak) { fx.peak = target; fx.peakAt = t; }
-    else if (t - fx.peakAt > 900) fx.peak = Math.max(target, fx.peak * 0.975);
-    if (fx.disp > 0.0004) anySignal = true;
-    const dom = meterDom[key];
-    const w = pctDb(fx.disp);
-    if (dom.fill) dom.fill.style.width = w + '%';
-    if (dom.mini) dom.mini.style.width = w + '%';
-    if (dom.peak) {
-      const pw = pctDb(fx.peak);
-      dom.peak.style.opacity = fx.peak > 0.002 ? '1' : '0';
-      dom.peak.style.left = `calc(${pw}% - 1.5px)`;
+  if (settings.meters) {
+    for (const key in meterDom) {
+      const target = meterTargets[key] || 0;
+      if (target > 0.004) anySignal = true;
+      let fx = meterFx[key];
+      if (!fx) fx = meterFx[key] = { disp: 0, peak: 0, peakAt: 0 };
+      fx.disp = target > fx.disp ? target : Math.max(target, fx.disp * 0.9);
+      if (target >= fx.peak) { fx.peak = target; fx.peakAt = t; }
+      else if (t - fx.peakAt > 900) fx.peak = Math.max(target, fx.peak * 0.975);
+      if (fx.disp > 0.0004) anySignal = true;
+      const dom = meterDom[key];
+      const w = pctDb(fx.disp);
+      if (dom.fill) dom.fill.style.width = w + '%';
+      if (dom.mini) dom.mini.style.width = w + '%';
+      if (dom.peak) {
+        const pw = pctDb(fx.peak);
+        dom.peak.style.opacity = fx.peak > 0.002 ? '1' : '0';
+        dom.peak.style.left = `calc(${pw}% - 1.5px)`;
+      }
     }
   }
   // 连线动画与着色：流存在即恒流动（0 数据也动）；着色由 mute 状态决定
-  // （line-muted = 灰，见 CSS），电平只调制速度与辉光
+  // （line-muted = 灰，见 CSS），电平只调制速度与辉光。
+  // 设置「连线流动动画」关闭（或系统减少动态效果）→ 圆点静止半透明，连线仍着色。
   const dt = flowPrevT ? Math.min(0.1, Math.max(0, (t - flowPrevT) / 1000)) : 0.016;
   flowPrevT = t;
   const flows = Object.values(flowEls);
   for (const f of flows) anySignal = true;
+  const animate = animOn();
   for (const f of flows) {
-    const target = meterTargets[`flow-${f.g.dataset.key}`] || 0;
+    const target = settings.meters ? (meterTargets[`flow-${f.g.dataset.key}`] || 0) : 0;
     f.disp += (target - f.disp) * Math.min(1, dt * 10);
     f.g.classList.add('flowing');
     f.glow.style.opacity = (0.12 + 0.3 * Math.min(1, Math.sqrt(f.disp))).toFixed(3);
     f.dot.setAttribute('r', (2.1 + 1.1 * Math.min(1, Math.sqrt(f.disp))).toFixed(2));
-    f.dot.style.opacity = '1';
-    f.acc = (f.acc + dt * (0.24 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
-    if (!reduceMotion) {
+    if (animate) {
+      f.dot.style.opacity = '1';
+      f.acc = (f.acc + dt * (0.24 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
       const pt = f.path.getPointAtLength(f.acc * f.len);
       f.dot.setAttribute('cx', pt.x);
       f.dot.setAttribute('cy', pt.y);
+    } else {
+      f.dot.style.opacity = '0.35';
     }
   }
   if (!anySignal && !flows.length) {
@@ -1344,7 +1418,7 @@ async function openAddPopover(selector, tab) {
   const el = document.createElement('div');
   el.className = 'popover';
   el.setAttribute('role', 'dialog');
-  el.setAttribute('aria-label', '添加节点');
+  el.setAttribute('aria-label', '添加');
   layer.appendChild(el);
   popover = { el, kind: 'add', selector, opener: document.activeElement };
   popSearch = '';
@@ -1411,7 +1485,7 @@ function renderPopover() {
   ];
   el.innerHTML = `
     <div class="pop-head">
-      <div class="pop-title">${ICON.plus} 添加节点 <span style="color:var(--text-3);font-weight:400">— 分类添加到自由画布</span></div>
+      <div class="pop-title">${ICON.plus} 添加 <span style="color:var(--text-3);font-weight:400">— 设备 / 应用 / 插件</span></div>
       <input class="pop-search" type="search" placeholder="搜索…" value="${esc(popSearch)}" aria-label="搜索" />
       <div class="seg" style="margin-top:9px" role="tablist" aria-label="节点分类">
         ${tabs.map(([id, label]) => `<button role="tab" aria-selected="${state.addTab === id}" tabindex="${state.addTab === id ? '0' : '-1'}" class="${state.addTab === id ? 'active' : ''}" data-action="add-tab" data-tab="${id}">${label}</button>`).join('')}
@@ -1426,12 +1500,12 @@ function refreshPopoverBody() {
   if (!popover) return;
   const body = $('.pop-body', popover.el);
   if (!body) return;
-  body.innerHTML = addBodyHtml();
-  markPopoverAdded();
+  body.innerHTML = addBodyHtml(); // 行内自带状态；勿再调 markPopoverAdded（无限递归）
 }
 
 /** 添加节点分类：设备（输出/输入/双向环回）/ 应用 / 插件（mixer·filter·recorder）。
- *  双向设备（如 BlackHole）一次添加两个节点：输入（采集）+ 输出（播放）。 */
+ *  三类风格统一：右侧操作位 —— 设备/应用画布唯一，用 固定/已固定（pin/unpin）；
+ *  插件可添加多个同类，用 +。双向设备（如 BlackHole）一次固定两个节点：输入 + 输出。 */
 function addBodyHtml() {
   const d = selectedProfile();
   if (!d) return '<div class="pop-empty">先创建或选择一个 Profile</div>';
@@ -1442,59 +1516,90 @@ function addBodyHtml() {
       ['filter', ICON.filter, '滤波器', '低通 / 高通 / 增益', 'var(--kind-filter)'],
       ['recorder', ICON.rec, '录音机', '录制输入总线为 WAV', 'var(--kind-recorder)'],
     ].filter(([, , name, desc]) => `${name}${desc}`.toLowerCase().includes(q));
-    return `${meta.map(([k, icon, name, desc, tint]) => `
-      <div class="pop-item" data-action="add-plugin" data-kind="${k}" role="button" tabindex="0">
-        <span class="pi-icon" style="color:${tint}">${icon}</span>
-        <span class="pi-name"><b>${name}</b><div class="pi-meta">${desc}</div></span>
-        <span class="pi-add">${ICON.chev}</span>
-      </div>`).join('')}` || '<div class="pop-empty">没有匹配的插件</div>';
+    return `${meta.map(([k, icon, name, desc, tint]) =>
+      popoverRow({ icon, tint, name, meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('')}`
+      || '<div class="pop-empty">没有匹配的插件</div>';
   }
   if (state.addTab === 'app') {
     const sys = state.sysAudio || {};
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
-      .filter((a) => a.name.toLowerCase().includes(q));
+      .filter((a) => a.name.toLowerCase().includes(q))
+      .filter((a) => settings.selfNode || !isSelfApp(a.name));
     return `
     <div class="pop-note">
-      <b>应用</b> —— 按应用名记录路由，重启自动恢复；原声走红色系统连线（点击可静音）。录音中的应用可接收送音（输入端口）。
+      <b>应用</b> —— 按应用名记录路由，重启自动恢复；原声走红色系统连线（点击可静音）。画布上每个应用唯一，固定后常驻。
       全部系统声音？<b data-action="sysaudio" data-sys="${sys.active ? 'off' : 'on'}" role="button" tabindex="0" style="cursor:pointer;border-bottom:1px dashed var(--accent)">${sys.active ? '关闭系统音频捕获' : '启用系统音频捕获'}</b>
     </div>
-    ${apps.map((a) =>
-      popoverItem(ICON.app, a.name,
-        a.recording ? '<span class="pi-live">录音中</span>' : a.audioActive ? '<span class="pi-live">发声中</span>' : a.pid ? `pid ${a.pid}` : '未运行',
-        { 'data-action': 'add-app', 'data-ref-name': esc(a.name) })).join('')}
+    ${apps.map((a) => {
+      const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
+      return popoverRow({
+        icon: ICON.app, name: a.name,
+        meta: a.recording ? '录音中' : a.audioActive ? '发声中' : a.pid ? `pid ${a.pid}` : '未运行',
+        state: !node ? 'add' : (node.params?.pinned ? 'unpin' : 'pin'),
+        data: node
+          ? { 'data-action': 'pin-row', 'data-ids': node.id }
+          : { 'data-action': 'add-app', 'data-ref-name': esc(a.name) },
+      });
+    }).join('')}
     ${apps.length ? '' : '<div class="pop-empty">没有匹配的应用</div>'}`;
   }
-  // 设备 tab：输出 / 输入 / 双向（环回）统一列表，按能力建节点
+  // 设备 tab：输出 / 输入分行列出（双向设备 = 两个独立节点，各自固定/取消固定）
   const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q));
   const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q));
-  const outIds = new Set(outs.map((x) => x.id));
+  const devNode = (refId) => d.nodes.find((n) => (n.kind === 'device' || n.kind === 'input') && n.ref?.id === refId);
+  const devState = (nodes) => {
+    if (!nodes.every(Boolean)) return { state: 'add', nodes: nodes.filter(Boolean) };
+    return nodes.every((n) => n.params?.pinned)
+      ? { state: 'unpin', nodes }
+      : { state: 'pin', nodes };
+  };
   const items = [];
   for (const o of outs) {
-    const twin = ins.find((x) => x.id.replace(/_in$/, '') === o.id.replace(/_out$/, ''));
-    if (twin) {
-      // 双向（环回/虚拟）：一次添加 输出（播放）+ 输入（采集）两个节点
-      items.push(popoverItem(ICON.cast, o.name.replace(/ \(Output\)$/, ''), '双向 · 一次添加 播放+采集 两节点', { 'data-action': 'add-device', 'data-cap': 'both', 'data-ref-id': esc(o.id), 'data-ref-name': esc(o.name), 'data-cap-id': esc(twin.id), 'data-cap-name': esc(twin.name) }));
-    } else {
-      items.push(popoverItem(ICON.speaker, o.name, o.default ? '输出 · 系统默认' : '输出', { 'data-action': 'add-device', 'data-cap': 'out', 'data-ref-id': esc(o.id), 'data-ref-name': esc(o.name) }));
-    }
+    const { state: st, nodes } = devState([devNode(o.id)]);
+    items.push(popoverRow({
+      icon: ICON.speaker, name: o.name, meta: o.default ? '输出 · 系统默认' : '输出',
+      state: st,
+      data: st === 'add'
+        ? { 'data-action': 'add-device', 'data-cap': 'out', 'data-ref-id': esc(o.id), 'data-ref-name': esc(o.name) }
+        : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
+    }));
   }
   for (const i of ins) {
-    const twin = outs.find((x) => x.id.replace(/_out$/, '') === i.id.replace(/_in$/, ''));
-    if (twin) continue; // 已作为双向列出
-    items.push(popoverItem(ICON.mic, i.name, i.virtual ? '输入 · 虚拟环回' : '输入', { 'data-action': 'add-device', 'data-cap': 'in', 'data-ref-id': esc(i.id), 'data-ref-name': esc(i.name) }));
+    const { state: st, nodes } = devState([devNode(i.id)]);
+    items.push(popoverRow({
+      icon: ICON.mic, name: i.name, meta: i.virtual ? '输入 · 虚拟环回' : '输入',
+      state: st,
+      data: st === 'add'
+        ? { 'data-action': 'add-device', 'data-cap': 'in', 'data-ref-id': esc(i.id), 'data-ref-name': esc(i.name) }
+        : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
+    }));
   }
   return items.join('') || '<div class="pop-empty">没有匹配的设备</div>';
 }
 
-function popoverItem(icon, name, meta, data) {
+/** 统一行模板：图标 + 名称/说明 + 右侧操作位（随 state 变化）。
+ *  state ∈ add（固定到画布）| pin（已显示未固定 → 固定）| unpin（已固定 → 取消）| plus（插件添加） */
+function popoverRow({ icon, tint, name, meta, state, data }) {
   const attrs = Object.entries(data).map(([k, v]) => `${k}="${v}"`).join(' ');
+  const right = {
+    add: `<span class="pi-act">${tiny(ICON.pin, 13)}<i>固定</i></span>`,
+    pin: `<span class="pi-act accent">${tiny(ICON.pin, 13)}<i>固定</i></span>`,
+    unpin: `<span class="pi-act ok">${tiny(ICON.pinOff, 13)}<i>已固定</i></span>`,
+    plus: `<span class="pi-act">${tiny(ICON.plus, 13)}<i>添加</i></span>`,
+  }[state];
+  const hint = {
+    add: '固定到画布（常驻）',
+    pin: '已在画布 —— 点击固定常驻',
+    unpin: '已固定 —— 点击取消（无连线时自动隐藏）',
+    plus: '添加',
+  }[state];
   return `
-  <div class="pop-item" ${attrs} role="button" tabindex="0">
-    <span class="pi-icon">${icon}</span>
+  <div class="pop-item" ${attrs} data-state="${state}" role="button" tabindex="0" title="${hint}">
+    <span class="pi-icon" ${tint ? `style="color:${tint}"` : ''}>${icon}</span>
     <span class="pi-name">${esc(name)}</span>
     <span class="pi-meta">${meta}</span>
-    <span class="pi-add" data-add-mark>${ICON.plus.replace('width="15"', 'width="13"').replace('height="15"', 'height="13"')}</span>
+    ${right}
   </div>`;
 }
 
@@ -1507,37 +1612,9 @@ function bindPopoverSearch() {
   });
 }
 
+/** profile 快照更新后刷新弹层行（行内已带 固定/已固定 状态，重渲染即同步）。 */
 function markPopoverAdded() {
-  if (!popover) return;
-  const d = selectedProfile();
-  if (!d) return;
-  let action = null;
-  let isAdded = null;
-  if (state.addTab === 'device') {
-    action = 'add-device';
-    const ids = new Set(d.nodes.filter((n) => n.kind === 'device' || n.kind === 'input').map((n) => n.ref?.id));
-    isAdded = (item) => {
-      // 双向设备：两侧都已在画布才算已添加
-      if (item.dataset.cap === 'both') return ids.has(item.dataset.refId) && ids.has(item.dataset.capId);
-      return ids.has(item.dataset.refId);
-    };
-  } else if (state.addTab === 'app') {
-    action = 'add-app';
-    const names = new Set(d.nodes.filter((n) => n.kind === 'application').map((n) => n.ref?.name));
-    isAdded = (item) => names.has(item.dataset.refName);
-  } else {
-    return;
-  }
-  $$(`.pop-item[data-action="${action}"]`, popover.el).forEach((item) => {
-    const added = isAdded(item);
-    item.classList.toggle('added', added);
-    if (added) item.setAttribute('aria-disabled', 'true');
-    else item.removeAttribute('aria-disabled');
-    const mark = $('[data-add-mark]', item);
-    if (mark) mark.innerHTML = added
-      ? `<span style="color:var(--ok);display:inline-flex">${tiny(ICON.check, 13)}</span>`
-      : tiny(ICON.plus, 13);
-  });
+  if (popover?.kind === 'add') refreshPopoverBody();
 }
 
 /* ---------------- events ---------------- */
@@ -1560,6 +1637,10 @@ document.addEventListener('click', async (e) => {
 
   const layer = e.target.closest('#popover-layer');
   if (layer && e.target === layer) { closePopover(); return; }
+
+  // 设置 modal：点击遮罩关闭
+  const stLayer = e.target.closest('#settings-layer');
+  if (stLayer && e.target === stLayer) { closeSettings(); return; }
 
   // sticky 端口模式：点击兼容端口完成连线；点击空白/不兼容端口取消
   const clickedPort = e.target.closest?.('.port');
@@ -1628,6 +1709,69 @@ document.addEventListener('click', async (e) => {
   const action = el.dataset.action;
   const p = selectedProfile();
 
+  if (action === 'open-profiles') {
+    if (popover?.kind === 'profile') closePopover();
+    else openProfilePopover();
+    return;
+  }
+  if (action === 'open-settings') {
+    const layer = $('#settings-layer');
+    if (layer.getAttribute('aria-hidden') === 'false') closeSettings();
+    else openSettings(el.dataset.section);
+    return;
+  }
+  if (action === 'close-settings') { closeSettings(); return; }
+  if (action === 'reload-gui') { location.reload(); return; }
+  if (action === 'ob-req') { requestPermission(el.dataset.kind); return; }
+  if (action === 'ob-settings') {
+    const kind = el.dataset.kind;
+    await doAction(async () => {
+      await api('POST', '/api/permissions/open-settings', { kind });
+      toast('已打开系统设置 —— 开启对应开关后回到此处，状态将自动刷新');
+    });
+    return;
+  }
+  if (action === 'prf-new') {
+    if (popover?.kind === 'profile') renderProfilePopover('new');
+    return;
+  }
+  if (action === 'prf-select') {
+    const row = el.closest('.pr-row');
+    if (row && row.dataset.id !== state.selectedId) {
+      state.selectedId = row.dataset.id;
+      cancelSticky();
+      render();
+    }
+    closePopover();
+    return;
+  }
+  if (action === 'prf-rename') {
+    const row = el.closest('.pr-row');
+    const target = state.profiles.find((x) => x.id === el.dataset.id);
+    const nameEl = row?.querySelector('.pr-name');
+    if (!target || !nameEl) return;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'pr-name-input';
+    input.value = target.name;
+    nameEl.replaceWith(input);
+    renaming = true;
+    input.focus();
+    input.select();
+    const commit = async () => {
+      renaming = false;
+      const name = input.value.trim();
+      if (name && name !== target.name) await doAction(() => api('PATCH', `/api/profiles/${target.id}`, { name }));
+      if (popover?.kind === 'profile') renderProfilePopover('list');
+      render();
+    };
+    input.addEventListener('blur', commit);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') input.blur();
+      if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; renderProfilePopover('list'); render(); }
+    });
+    return;
+  }
   if (action === 'template') { const t = el.dataset.t; closePopover(); await applyTemplate(t); return; }
   if (action === 'add-tab') {
     if (!popover) return;
@@ -1649,8 +1793,19 @@ document.addEventListener('click', async (e) => {
     refreshPopoverBody();
     return;
   }
+  if (action === 'pin-row') {
+    // 设备/应用弹层行的固定/取消固定（双向设备一次作用于两个节点）
+    const ids = String(el.dataset.ids || '').split(',').filter(Boolean);
+    const toPin = el.dataset.state === 'pin';
+    await doAction(async () => {
+      for (const id of ids) await api('PATCH', `/api/profiles/${p.id}/nodes/${id}`, { pinned: toPin });
+      toast(toPin ? '已固定 —— 常驻画布' : '已取消固定 —— 无连线时约 1 分钟后自动隐藏');
+    });
+    refreshPopoverBody();
+    return;
+  }
   if (action === 'add-device') {
-    if (el.classList.contains('added')) return;
+    if (el.dataset.state !== 'add') return;
     const cap = el.dataset.cap;
     await doAction(async () => {
       const laneY = (lane) => 36 + p.nodes.filter((n) => (n.x ?? -1) >= lane && (n.x ?? -1) < lane + 240).length * 172;
@@ -1681,7 +1836,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (action === 'add-app') {
-    if (el.classList.contains('added')) return;
+    if (el.dataset.state !== 'add') return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: 36, y: 36 + cnt * 168 });
@@ -1719,11 +1874,16 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (action === 'delete-profile') {
+    const target = state.profiles.find((x) => x.id === el.dataset.id) || p;
+    if (!target) return;
     const ok = await confirmModal({
-      title: `删除 Profile「${p.name}」？`,
-      body: `将移除 ${p.nodes.length} 个节点、${p.edges.length} 条连线的全部配置。此操作不可撤销。`,
+      title: `删除 Profile「${target.name}」？`,
+      body: `将移除 ${target.nodes.length} 个节点、${target.edges.length} 条连线的全部配置。此操作不可撤销。`,
     });
-    if (ok) await doAction(() => api('DELETE', `/api/profiles/${p.id}`));
+    if (ok) {
+      await doAction(() => api('DELETE', `/api/profiles/${target.id}`));
+      if (popover?.kind === 'profile') renderProfilePopover('list');
+    }
     return;
   }
   if (action === 'rm-node') {
@@ -1731,6 +1891,18 @@ document.addEventListener('click', async (e) => {
     await doAction(async () => {
       await api('DELETE', `/api/profiles/${p.id}/nodes/${el.dataset.node}`);
       toast(`已移除 ${esc(nodeLabel(node))}（相关连线一并删除，本会话不再自动加载）`);
+    });
+    return;
+  }
+  if (action === 'toggle-pin') {
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    if (!node) return;
+    const pinned = !node.params?.pinned;
+    await doAction(async () => {
+      await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { pinned });
+      toast(pinned
+        ? `已固定 ${esc(nodeLabel(node))} —— 常驻画布`
+        : `已取消固定 ${esc(nodeLabel(node))} —— 无连线时约 1 分钟后自动隐藏`);
     });
     return;
   }
@@ -1790,18 +1962,6 @@ document.addEventListener('click', async (e) => {
       });
       render();
     }
-    return;
-  }
-  if (action === 'tone') {
-    await doAction(async () => {
-      await api('POST', '/api/audio/tone', { profileId: p.id, freq: 440, ms: 1500, amp: 0.85 });
-      toast('已注入 440 Hz 测试音（1.5s）');
-      const btn = $('[data-action="tone"]');
-      if (btn) {
-        btn.classList.add('tone-playing');
-        setTimeout(() => btn.classList.remove('tone-playing'), 1600);
-      }
-    });
     return;
   }
 });
@@ -1887,6 +2047,15 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  // 设置开关（本地持久化，即时生效）
+  const setEl = e.target.closest('[data-set]');
+  if (setEl) {
+    settings[setEl.dataset.set] = setEl.checked;
+    saveSettings();
+    if (setEl.dataset.set === 'meters' && settings.meters) startMeters();
+    if (setEl.dataset.set === 'selfNode') render(); // 自身节点显隐即时生效
+    return;
+  }
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const action = el.dataset.action;
@@ -1914,6 +2083,8 @@ document.addEventListener('keydown', (e) => {
     if (connectDrag) { clearConnect(); connectDrag = null; return; }
     if (stickyPort) { cancelSticky(); return; }
     if (popover) closePopover();
+    const ob = $('#settings-layer');
+    if (ob && ob.getAttribute('aria-hidden') === 'false') { closeSettings(); return; }
     const layer = $('#modal-layer');
     if (layer.getAttribute('aria-hidden') === 'false') layer.click();
     setSelection(null);
@@ -1932,25 +2103,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-/* profile 页签：点击切换查看、双击重命名（生效状态由「生效」开关控制） */
-$('#profile-tabs').addEventListener('click', (e) => {
-  const pill = e.target.closest('.prf-pill');
-  if (!pill || pill.dataset.id === state.selectedId) return;
-  state.selectedId = pill.dataset.id;
-  cancelSticky();
-  render();
-});
-$('#profile-tabs').addEventListener('dblclick', (e) => {
-  const pill = e.target.closest('.prf-pill');
-  if (!pill || pill.dataset.id !== state.selectedId) return;
+/* Profile 胶囊：点击展开下拉（切换 / 重命名 / 删除 / 新建）；双击名称直接重命名 */
+$('#profile-capsule').addEventListener('dblclick', (e) => {
+  if (!e.target.closest('.pc-name')) return;
   const p = selectedProfile();
   if (!p) return;
   const input = document.createElement('input');
   input.type = 'text';
-  input.className = 'pnode-title-input';
+  input.className = 'pc-name-input';
   input.value = p.name;
-  input.style.width = '140px';
-  pill.replaceWith(input);
+  input.style.width = '150px';
+  e.target.replaceWith(input);
   renaming = true;
   input.focus();
   input.select();
@@ -1966,33 +2129,64 @@ $('#profile-tabs').addEventListener('dblclick', (e) => {
     if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; render(); }
   });
 });
-$('#new-profile').addEventListener('click', () => openNewPopover());
 
-/** 新建 Profile 走模板 popover。 */
-async function openNewPopover() {
+/** Profile 下拉：列表（dot/名称/规模 + 重命名/删除）+ 底部新建（模板）。 */
+function openProfilePopover(view = 'list') {
+  const anchor = $('#profile-select') || $('#profile-capsule');
+  if (!anchor) return;
+  closePopover();
   const layer = $('#popover-layer');
   layer.setAttribute('aria-hidden', 'false');
   const el = document.createElement('div');
-  el.className = 'popover';
+  el.className = 'popover profile-pop';
   el.setAttribute('role', 'dialog');
-  el.setAttribute('aria-label', '新建 Profile');
+  el.setAttribute('aria-label', 'Profile 管理');
   layer.appendChild(el);
-  const meta = {
-    blank: [ICON.plus, '空白 Profile', '从零开始自由配置', 'var(--text-2)'],
-    podcast: [ICON.mic, '播客混录', '麦克风+混音器+输出，开箱即用', 'var(--kind-input)'],
-    app: [ICON.app, '录制应用音频', '只捕获单个应用并录音', 'var(--kind-application)'],
-    sys: [ICON.globe, '系统音频', '捕获全部系统声音（BlackHole）', 'var(--kind-system)'],
-  };
+  popover = { el, kind: 'profile', selector: '#profile-select', opener: document.activeElement };
+  renderProfilePopover(view);
+  positionPopover(anchor, el);
+  anchor.setAttribute('aria-expanded', 'true');
+}
+
+function renderProfilePopover(view) {
+  const el = popover?.el;
+  if (!el) return;
+  if (view === 'new') {
+    const meta = {
+      blank: [ICON.plus, '空白 Profile', '从零开始自由配置', 'var(--text-2)'],
+      podcast: [ICON.mic, '播客混录', '麦克风+混音器+输出，开箱即用', 'var(--kind-input)'],
+      app: [ICON.app, '录制应用音频', '只捕获单个应用并录音', 'var(--kind-application)'],
+      sys: [ICON.globe, '系统音频', '捕获全部系统声音（BlackHole）', 'var(--kind-system)'],
+    };
+    el.innerHTML = `
+      <div class="pop-head"><div class="pop-title">${ICON.plus} 新建 Profile</div></div>
+      <div class="pop-body">
+        ${['blank', 'podcast', 'app', 'sys'].map((t) => {
+          const m = meta[t];
+          return `<div class="pop-item" data-action="template" data-t="${t}" role="button" tabindex="0"><span class="pi-icon" style="color:${m[3]}">${m[0]}</span><span class="pi-name"><b>${m[1]}</b><div class="pi-meta">${m[2]}</div></span><span class="pi-add">${ICON.chev}</span></div>`;
+        }).join('')}
+      </div>`;
+    return;
+  }
+  const rows = state.profiles
+    .map((p) => `
+      <div class="pr-row ${p.id === state.selectedId ? 'selected' : ''}" data-action="prf-select" data-id="${p.id}" role="button" tabindex="0"
+        title="${esc(p.name)} — ${p.nodes.length} 节点 · ${p.edges.length} 连线${isActive(p) ? ' · 生效中' : ''}">
+        <span class="pp-dot ${isActive(p) ? 'on' : ''}"></span>
+        <span class="pr-name">${esc(p.name)}</span>
+        <span class="pr-meta">${p.nodes.length}n · ${p.edges.length}e</span>
+        <span class="pr-acts">
+          <button class="btn icon ghost" data-action="prf-rename" data-id="${p.id}" aria-label="重命名" title="重命名">${tiny(ICON.pencil, 13)}</button>
+          <button class="btn icon ghost danger" data-action="delete-profile" data-id="${p.id}" aria-label="删除 Profile" title="删除 Profile">${tiny(ICON.trash, 13)}</button>
+        </span>
+      </div>`)
+    .join('');
   el.innerHTML = `
-    <div class="pop-head"><div class="pop-title">${ICON.plus} 新建 Profile</div></div>
-    <div class="pop-body">
-      ${['blank', 'podcast', 'app', 'sys'].map((t) => {
-        const m = meta[t];
-        return `<div class="pop-item" data-action="template" data-t="${t}" role="button" tabindex="0"><span class="pi-icon" style="color:${m[3]}">${m[0]}</span><span class="pi-name"><b>${m[1]}</b><div class="pi-meta">${m[2]}</div></span><span class="pi-add">${ICON.chev}</span></div>`;
-      }).join('')}
+    <div class="pop-head"><div class="pop-title">${ICON.flow} Profile <span style="color:var(--text-3);font-weight:400">— 点击切换，绿点 = 生效中</span></div></div>
+    <div class="pop-body">${rows || '<div class="pop-empty">还没有 Profile</div>'}</div>
+    <div class="pop-foot">
+      <button class="btn sm block" data-action="prf-new">${ICON.plus} 新建 Profile</button>
     </div>`;
-  popover = { el, kind: 'new', selector: '#new-profile', opener: document.activeElement };
-  positionPopover($('#new-profile'), el);
 }
 
 /* window resize → redraw flows */
@@ -2029,7 +2223,7 @@ function connectSSE() {
     applySnapshot(JSON.parse(ev.data));
     ensureSelection();
     render();
-    api('GET', '/api/hardware').then((h) => { state.hardware = h; renderHwLine(); }).catch(() => {});
+    api('GET', '/api/hardware').then((h) => { state.hardware = h; }).catch(() => {});
     api('GET', '/api/system-audio').then((s2) => { state.sysAudio = s2; }).catch(() => {});
     markPopoverAdded();
   });
@@ -2064,16 +2258,193 @@ function onAmbientChange() {
       api('GET', '/api/physical?refresh=1').then((x) => { state.physical = x; }).catch(() => {}),
       api('GET', '/api/system-audio').then((x) => { state.sysAudio = x; }).catch(() => {}),
     ]);
-    renderTopbar();
-    renderHwLine();
     render(); // 自动节点由服务端 AutoLife 增删，profiles SSE 会带新图；这里刷新依赖 physical/apps 的红连线
   }, 500);
   ambientTimer.unref?.();
 }
 
+/* ---------------- 设置 modal（通用 / 权限授权 / 关于） ---------------- */
+
+/** 需要引导的两项权限（macOS TCC）。 */
+const PERMS = [
+  {
+    kind: 'mic', icon: ICON.mic, name: '麦克风',
+    desc: '采集输入设备（内置麦克风 / 声卡 / 环回）所需。',
+  },
+  {
+    kind: 'audioCapture', icon: ICON.wave, name: '屏幕与系统音频录制',
+    desc: '按应用捕获（Process Tap）所需；授予对象是宿主（Wavway.app / 终端）。',
+  },
+];
+
+/** 权限是否缺失（查询失败/不可用时不算 —— 不误打扰）。 */
+function permsMissing() {
+  const pm = state.perms;
+  return !!(pm && pm.available && (pm.mic !== 'authorized' || pm.audioCapture !== 'authorized'));
+}
+
+let settingsTimer = null; // 打开期间 3s 轮询权限（用户可能在系统设置里开启）
+let permRequesting = null; // 正在等 TCC 弹窗应答的 kind
+
+function openSettings(focusSection) {
+  const layer = $('#settings-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'false') return;
+  layer.setAttribute('aria-hidden', 'false');
+  renderSettings();
+  if (focusSection) $(`#set-${focusSection}`, layer)?.scrollIntoView({ block: 'start' });
+  clearInterval(settingsTimer);
+  settingsTimer = setInterval(async () => {
+    if (permRequesting) return;
+    const pm = await api('GET', '/api/permissions').catch(() => null);
+    if (!pm) return;
+    const wasMissing = permsMissing();
+    const changed = JSON.stringify(pm) !== JSON.stringify(state.perms);
+    state.perms = pm;
+    renderSettingsBtn();
+    if (layer.getAttribute('aria-hidden') !== 'false') return;
+    // 权限状态无变化时不重渲染（避免周期性重建 DOM 打断用户点击）
+    if (changed) updatePermRows();
+    if (wasMissing && !permsMissing()) toast('权限已就绪，开始使用吧');
+  }, 3000);
+}
+
+function closeSettings() {
+  clearInterval(settingsTimer);
+  settingsTimer = null;
+  const layer = $('#settings-layer');
+  layer.setAttribute('aria-hidden', 'true');
+  layer.innerHTML = '';
+}
+
+function permBadgeHtml(s) {
+  if (s === 'authorized') return `<span class="perm-badge ok">${ICON.check} 已授权</span>`;
+  if (s === 'denied') return '<span class="perm-badge no">已拒绝</span>';
+  if (s === 'restricted') return '<span class="perm-badge no">受限制</span>';
+  return '<span class="perm-badge">未授权</span>';
+}
+
+function permRowsHtml() {
+  const pm = state.perms || {};
+  return PERMS.map((P) => {
+    const s = pm[P.kind] || 'unknown';
+    const busy = permRequesting === P.kind;
+    const granted = s === 'authorized';
+    const denied = s === 'denied' || s === 'restricted';
+    const side = granted ? permBadgeHtml(s) : `
+      ${permBadgeHtml(s)}
+      ${busy
+        ? `<button class="btn sm" disabled>等待授权…</button>`
+        : denied
+          ? `<button class="btn sm" data-action="ob-settings" data-kind="${P.kind}">${ICON.gear} 打开系统设置</button>`
+          : `<button class="btn sm primary" data-action="ob-req" data-kind="${P.kind}">授权</button>`}`;
+    return `
+    <div class="perm-row ${granted ? 'granted' : ''}" data-kind="${P.kind}">
+      <span class="perm-ico">${P.icon}</span>
+      <div class="perm-info"><b>${P.name}</b><div class="perm-desc">${P.desc}</div></div>
+      <div class="perm-side">${side}</div>
+    </div>`;
+  }).join('');
+}
+
+const SETTINGS_TOGGLES = [
+  ['flowAnim', '连线流动动画', '连线上的流动圆点与辉光；关闭后连线仍按状态着色，只是不再流动'],
+  ['meters', '节点电平条', '节点上的 L/R 电平表与混音台电平；关闭可让画布更干净'],
+  ['selfNode', '显示 wavway 自身节点', 'wavway 进程自身在音频系统中的节点（播放/录音客户端）；默认隐藏 —— 一般只路由其他应用'],
+  ['autoOnboard', '启动时自动打开授权引导', '打开应用时若检测到权限未授权，自动弹出设置的权限分区'],
+];
+
+function renderSettings() {
+  const layer = $('#settings-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'true') return;
+  const hw = state.hardware || {};
+  layer.innerHTML = `
+    <div class="settings-card" role="dialog" aria-modal="true" aria-label="设置">
+      <div class="st-head">
+        <h2>${ICON.gear} 设置</h2>
+        <button class="btn icon ghost" data-action="close-settings" aria-label="关闭" title="关闭">${tiny(ICON.x, 13)}</button>
+      </div>
+      <div class="st-body">
+        <section id="set-general">
+          <h3>通用</h3>
+          ${SETTINGS_TOGGLES.map(([key, name, desc]) => `
+          <label class="st-row" title="${desc}">
+            <span class="st-name">${name}<div class="st-desc">${desc}</div></span>
+            <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
+          </label>`).join('')}
+        </section>
+        <section id="set-perms" class="${permsMissing() ? 'attention' : ''}">
+          <h3>权限 ${permsMissing() ? '<span class="perm-badge no">未就绪</span>' : `<span class="perm-badge ok">${ICON.check} 已就绪</span>`}</h3>
+          <div class="perm-list" id="set-perm-rows">${permRowsHtml()}</div>
+          <p class="st-hint">${ICON.shield} 授权归责于宿主应用（Wavway.app / 终端）。点击「授权」后请在系统弹窗中点「允许」；曾被拒绝的项目请到 系统设置 → 隐私与安全性 手动开启，开启后此处自动检测。</p>
+        </section>
+        <section id="set-about">
+          <h3>关于</h3>
+          <div class="st-kv"><span>版本</span><code>v${esc(String(hw.version ?? '—'))}（配置 v3）</code></div>
+          <div class="st-kv"><span>daemon</span><code>${esc(location.origin)}</code></div>
+          <div class="st-kv"><span>音频核</span><code>${hw.available ? (hw.started ? `运行中 · ${esc(String(hw.rate ?? ''))}Hz` : '待机') : '不可用（仅配置模式）'}</code></div>
+          <div class="st-kv"><span>数据目录</span><code>~/Library/Application Support/wavway</code></div>
+          <div class="st-kv"><span>日志</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
+          <div class="st-actions"><button class="btn sm" data-action="reload-gui">重新载入界面</button></div>
+        </section>
+      </div>
+    </div>`;
+}
+
+/** 只刷新权限行（轮询/请求返回后，不重建整个 modal）。 */
+function updatePermRows() {
+  const box = $('#set-perm-rows');
+  if (box) box.innerHTML = permRowsHtml();
+  const head = $('#set-perms h3 .perm-badge');
+  if (head) {
+    head.className = permsMissing() ? 'perm-badge no' : 'perm-badge ok';
+    head.innerHTML = permsMissing() ? '未就绪' : `${ICON.check} 已就绪`;
+  }
+  $('#set-perms')?.classList.toggle('attention', permsMissing());
+}
+
+/** 发起授权请求。audioCapture 在 .app 内经壳进程消息桥请求（裸 helper 的 TCC 请求会被
+ *  tccd 以无效签名身份拒绝弹窗）；其余/浏览器模式走 REST（由服务端 helper 触发）。 */
+async function requestPermission(kind) {
+  if (permRequesting) return;
+  const shell = window.webkit?.messageHandlers?.wavwayShell;
+  if (kind === 'audioCapture' && shell) {
+    permRequesting = kind;
+    updatePermRows();
+    shell.postMessage({ cmd: 'requestTapPermission' }); // 结果由 __shellPermResult 回调
+    return;
+  }
+  permRequesting = kind;
+  updatePermRows();
+  try {
+    const res = await api('POST', '/api/permissions/request', { kind });
+    state.perms = { available: true, mic: res.mic, audioCapture: res.audioCapture };
+    toast(res.granted ? `「${PERMS.find((x) => x.kind === kind).name}」已授权` : '未授权 —— 弹窗未出现或被拒绝，可在系统设置中手动开启', { err: !res.granted });
+  } catch (err) {
+    toast(esc(err.message), { err: true });
+  }
+  permRequesting = null;
+  updatePermRows();
+  renderSettingsBtn();
+}
+
+/** 壳进程权限请求回调（WKWebView 消息桥返回）：刷新状态并提示。 */
+window.__shellPermResult = async (granted) => {
+  permRequesting = null;
+  await refreshPerms();
+  toast(granted ? '「屏幕与系统音频录制」已授权' : '未授权 —— 弹窗未出现或被拒绝，可在系统设置中手动开启', { err: !granted });
+  updatePermRows();
+  renderSettingsBtn();
+};
+
+async function refreshPerms() {
+  const pm = await api('GET', '/api/permissions').catch(() => null);
+  if (pm) state.perms = pm;
+}
+
 /* ---------------- boot ---------------- */
 
 async function boot() {
+  saveSettings(); // 应用 no-meters class 等初始状态
   try {
     await loadAll();
     state.connected = true;
@@ -2083,6 +2454,9 @@ async function boot() {
   render();
   connectSSE();
   startMeters();
+  // 打开即检测：权限缺失 → 弹出授权引导（稍后可从 header 的「授权引导」重新进入）
+  // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
+  if (permsMissing() && settings.autoOnboard) openSettings('perms');
 }
 
 boot();

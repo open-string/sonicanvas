@@ -102,9 +102,11 @@ export function createNode(spec = {}) {
     volume: clamp(spec.volume ?? 1, 0, 1),
     muted: !!spec.muted,
   };
-  // 节点来源：manual=用户添加（永不自动移除）；auto=服务端按系统活动自动上下画布
+  // 节点来源：manual=用户添加（默认常驻画布）；auto=服务端按系统活动自动上下画布
+  // （未 pin 且无连线的节点由 AutoLife 宽限回收 —— 设备/应用「自动显示」语义）
   params.origin = spec.origin === 'auto' ? 'auto' : 'manual';
   if (spec.pinned !== undefined) params.pinned = !!spec.pinned;
+  else if (params.origin === 'manual') params.pinned = true; // 手动添加默认常驻
   if (kind === 'filter') {
     params.filterType = FILTER_TYPES.includes(spec.filterType) ? spec.filterType : 'gain';
     params.freq = clamp(spec.freq ?? 1000, 20, 20000);
@@ -311,6 +313,8 @@ export function migrateProfileV2(profile) {
     }
     if (!node.params) node.params = { volume: 1, muted: false, origin: 'manual' };
     if (node.params.origin !== 'auto') node.params.origin = 'manual';
+    // 历史数据归一：manual 节点默认常驻（否则会被 AutoLife 宽限回收）
+    if (node.params.origin === 'manual' && node.params.pinned === undefined) node.params.pinned = true;
   }
   pruneEdges(profile);
   return profile;

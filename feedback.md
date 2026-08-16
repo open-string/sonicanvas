@@ -1,117 +1,93 @@
-# 代码反馈（v5 · commit `153b851`）
+# 代码反馈（v7 · DMG 打包 + 设置/权限 + 节点 pin 化时期）
 
-> 本轮深度改造（录音归因/设备控制/自动节点生命周期）过程中积累的工程观察。
-按优先级分四类：可改进、可简化、设计不统一、已知风险。条目附代码位置。
+> v5 版反馈中过半条目已在 v6/v7 落地（见「已解决」）；本文为当前代码的工程观察快照。
+> 体例：已解决 → 建议改进 → 可简化 → 设计不统一 → 已知风险。条目附代码位置。
+
+## 〇、v5 → v7 已解决（对照旧条目）
+
+| 旧条目 | 现状 |
+|---|---|
+| 自动节点生命周期下沉服务端 | ✅ v6 AutoLife（`src/core/autolife.js`），GUI 只渲染 |
+| 双份图编译 `_currentGraph` | ✅ 单一 `compileGraph()`（`audiocore.js`） |
+| tap 挂载串行 | ✅ 端点并发增停 + `mix.set` 原子换图 |
+| `physical.js` 回退死链 | ✅ 无核=空表「仅配置模式」明示 |
+| REST 形状不一致 | ✅ 统一 `{ok,data}` 信封 |
+| `captures.hwId` 撒谎 | ✅ 拆 `pid`/`hwId` 字段 |
+| 连线渲染耦合 | ✅ 连线对象化（type ∈ user/vsys/live + 行为表） |
+| 同 ref 重复建节点 | ✅ 引擎同 ref 唯一约束 |
+| 送音默认输入依赖 | ✅ 应用输入连线整体禁用（macOS 无注入 API） |
+| daemon 无宿主管理 | ✅（部分）Wavway.app 壳拉起/SIGTERM 收割 + 孤儿看门狗（`wavway-app.swift` / `main.js`） |
+| GUI 状态位冗余（daemon/实时核） | ✅ v7 header 只剩 生效/Profile 胶囊/设置，状态信息进「设置 → 关于」 |
 
 ## 一、建议改进
 
 ### 架构
 
-1. **自动节点生命周期应下沉到服务端**（`web/app.js` autoLoadOnce/autoNodes/autoEdges，约 120 行）
-   目前"哪些节点该自动出现/消失"的裁决完全在浏览器内存里（会话级 Map/Set），导致：
-   - GUI 重启后要靠启发式重新识别存量自动节点（`isAutoFeedEdge` 模式匹配），用户手画的
-     "输入设备→应用"线与自动送音线**无法区分**，只能保守地当作采纳；
-   - **多标签页/多客户端并发会重复建节点**（实测发生过：两个 tab 各自 ensureNode）。
-   建议：Node 侧引入"节点来源"概念（engine 在创建时记录 `origin: auto|manual`），
-   生命周期裁决放 daemon，GUI 只渲染。pinned 已开了个好头，可顺势统一。
-
-2. **RecordState 全量驻内存**（`native/ww-audio.swift` RecordState.samples）
-   600s 上限 × 48k × 2ch × Float32 ≈ 220MB 峰值内存，且超时**静默截断**。
-   建议：环形缓冲流式写 WAV（data chunk 长度后补），超限事件上报。
-
-3. **ambientSweep 触发粒度**：任何属性脏（含音量拖动的连发变化）都会跑完整巡检
-   （collectAudioProcesses + deviceListFull，各 ~30 次 HAL IPC）。音量拖动时以 ~10Hz 全量扫。
-   建议按属性分频道脏标记（设备属性脏只刷设备表），或对 sweep 加 200ms 合并窗口。
-
-4. **tap 挂载串行且 3s 超时**（`audiocore.js` needSources 循环 await）：
-   多应用源冷启动最坏 3s×N。tap.start 可并发（Promise.all），"只录音不播放的应用跳过"
-   的启发式（tapEligible）也可在核内确认进程有输出流后再报错，减少猜测。
-
-5. **GUI 无自动化测试**：视觉回归只有截图目录。核心画布逻辑（连线/端口数/自动隐藏）
-   可用 fake-helper + Playwright 冒烟（现在 browser 环境已验证可行）。
+1. **GUI 无自动化测试**（v5 遗留，更痛了）：v7 连续两个真 bug（`devState` 块作用域 ReferenceError、
+   `markPopoverAdded ↔ refreshPopoverBody` 无限递归）都发生在弹层渲染路径，纯靠手工发现。
+   `scripts/debug-ui.mjs`（DOM stub 加载 app.js + 合成点击）已是可用雏形——补齐 querySelector
+   语义即可当回归 harness 用；比引入 Playwright 便宜得多。
+2. **设置项仅客户端 localStorage**（`web/app.js` settings）：多客户端不同步；
+   「显示 wavway 自身节点」是纯 GUI 过滤，服务端 AutoLife 仍会建/管自身节点——
+   长期应把偏好下沉 daemon（`~/.wavway/preferences`）并让 AutoLife 感知 selfNode。
+3. **被动输入电平的盲区**（`ww-audio.swift` passiveAccum）：无麦克风权限时输入是数字静音
+   （rms=0），UI 无法区分「静音」与「没权限」；多 buffer 非交错输入只测首 buffer（罕见，可接受）。
+4. **输出设备「被外部播放」电平是归因近似**（`web/app.js` computeTargets）：取画布应用 tap 电平
+   与 wavway 驱动电平的最大值——硬件输出流本身不可读（macOS 无输出侧旁路采集），不在画布的
+   播放应用不计入。 tooltip 已注明，属平台限制。
+5. **RecordState 全量驻内存**（v5 遗留，`ww-audio.swift`）：环形缓冲流式写 WAV 仍值得做。
+6. **ambientSweep 全量粒度**（v5 遗留）：被动电平管理挂在 sweep 里（每 500ms 全设备
+   `DeviceIsRunningSomewhere` 查询），设备多时可按 devices.changed 差分驱动。
+7. **分发身份**：ad-hoc 签名每次重编译 cdhash 变化 → TCC 授权全部失效需重弹（v7 反复踩）。
+   对外分发必须 Developer ID 签名 + 公证，`build-dmg.sh` 已留注释位。
+8. **`doAction` 错误只 toast 一句话**：已加 `console.error` 完整栈，但用户仍看不见——
+   可考虑把错误也写 daemon.log（POST 一个轻量 `/api/log`）。
 
 ### 功能
 
-6. 电平只有 RMS：无峰值/削波指示，专业场景缺 clip 检测与 hold 时间可调。
-7. 设备控制无批量接口：双向设备调音量要两次 POST（`device.control` 可接受 `{output:{...},input:{...}}`）。
-8. 核事件 `devices.changed` 携带全量表：设备多时（虚拟驱动堆积到 20+）每秒数次全量 JSON 序列化，
-   可改增量（哪些字段变了）。
-9. daemon 无 launchd/smoke 自愈：term-agent 是人肉监督，崩溃重启靠 audiocore 内部退避，
-   daemon 本身退出需要外部拉起。
-10. `graph-selftest` 的 meters 断言依赖阈值，DSP 回归可补充频域断言（单频能量位置）。
+9. 电平只有 RMS：无峰值/削波（v5 遗留）。
+10. 设备控制无批量接口：双向设备调音量仍要两次 POST（v5 遗留）。
+11. `devices.changed` 全量事件（v5 遗留；被动电平使设备表消费方又多一个）。
+12. daemon 崩溃自愈：壳现在弹窗提供「重新启动」——可改为静默退避重启 + 状态点。
 
 ## 二、可简化的代码
 
-1. **`ww-audio` 一次性 CLI 模式过多**：`capture`/`play`/`loop`/`tap`/`vol`/`fmt`/`default*`
-   与 core 协议能力重叠（现存价值是调试与 sysroute 的 set）。sysroute 写侧也可并入
-   `device.control`（scope=output 的默认设备选择），一次性模式可砍到 `list`/`processes`/权限两三个。
-
-2. **`_currentGraph()` 与 `_syncGraphInner()` 双份图编译**（`audiocore.js`）：
-   tone 临时改图走 `_currentGraph` 重建，与主编译器已经漂移（如 capture 语义、/in sink 细节不一致）。
-   应抽出单一 `compileGraph()`，tone 以"临时节点注入"表达。
-
-3. **`physical.js` 的回退链是死重**：`detectMac`（system_profiler 解析）、`FALLBACK_APPS`
-   在有真实 helper 时永不可达；无 helper 时这些假设备名反而制造 hwId 缺失的半功能节点。
-   建议无 helper 直接进入"仅配置模式"并明示。
-
-4. **FrameRing.push 残留占位循环**（`ww-audio.swift` ~L383）：`buf[...] = buf[...] // placeholder`
-   的死代码紧跟被真正的写入覆盖，删掉即可。
-
-5. **GUI `state.apps` 三条加载路径**（loadAll / onAmbientChange / autoLoadOnce 各自 fetch）：
-   可统一为单一 `refreshAmbient()`（现在逻辑等价但有细微时序差）。
-
-6. **进程表 payload 冗余字段**：`devices`（in∪out id 并集）自 v5 起已有 `inputDevices`/`outputDevices`
-   分列，`devices` 仅 CLI graph 兼容使用，可标 deprecated。
-
-7. **`tapProcessObjectID` 每次全表扫描 PID**（watchLoop 每 10s 对每个 tap 调一次）：
-   可缓存 AudioProcess 对象 id，仅 processObjectList 变化时重解。
+1. **`ww-audio` 一次性 CLI 模式仍多**（v5 遗留）：`capture/play/loop/tap/vol/fmt/default*`
+   与核协议重叠；`tap-permission` 是新常驻成员（权限专用）。
+2. **`add-device` 的 `cap:'both'` 路径成死代码**（`web/app.js`）：v7 弹层双向设备已拆两行独立
+   固定，both 分支保留兼容但 UI 不再触达，可择机删除（连带 `data-cap-id/cap-name`）。
+3. **两套 popover**：添加弹层与 Profile 下拉/新建模板各一套渲染函数（`renderPopover` vs
+   `renderProfilePopover`），锚定/键盘导航逻辑重复，可抽公共底座。
+4. **`scripts/debug-ui.mjs` 的 DOM stub 半成品**：querySelector 只支持 id/属性/类正则三种，
+   想复用先补齐；或标注「仅回归弹层路径」。
+5. **进程表 `devices` 冗余字段**（v5 遗留，CLI graph 兼容）：可标 deprecated。
 
 ## 三、设计不统一处
 
-1. **"静音"有三种语义**，UI 文案勉强区分但概念负担真实存在：
-   - 节点静音（`params.muted`）：wavway 路由副本 gain=0；应用节点**额外**静音原声（tap）；
-   - 原声静音（`ref.muteOriginal`）：只静 tap 原声；
-   - 声卡输入静音（`device.control`/`inputMute`）：系统级，影响该设备**所有**录音进程。
-   建议：应用节点静音不再隐式联动原声，改为静音按钮旁显式说明或拆成两个开关——
-   现在的行为正确但"静音一个节点改了系统里另一个声音"需要用户建立心智模型。
+1. **「静音」三语义并存**（v5 遗留）：节点静音（路由副本）/ 原输出开关（tap mute）/
+   声卡输入静音（系统级）。v7 移除了 ⌘ 图标后，设备音量=系统音量 与 应用音量=内部增益
+   的区分只剩 tooltip——文案压力更大了，可考虑设备控件加「系统」文字徽标（比图标大）。
+2. **端口数「配置值 vs 实时值」双轨**（v5 遗留）：v7 电平条已改用物理表实时通道数渲染，
+   但端口数仍取 `node.channels` 存量值——两者来源不一致的窗口仍在。
+3. **核内 `inputMute` 与 `device.control` 并存**（v5 遗留）。
 
-2. **音量语义按节点类型漂移**：设备节点音量=系统音量、应用/处理节点=内部增益，
-   两者 UI 控件完全同形（`input[type=range]`），仅 tooltip 区分。建议设备节点控件加
-   系统图标（⌘）或独立样式。
+## 四、已知风险与平台坑（v7 新增为主）
 
-3. **REST 响应形状不一致**：`/api/profiles` 返回裸数组，`/api/health` 返回 `{ok,...}`，
-   `/api/profiles/:id` 返回 profile 裸对象；SSE `profiles` 又是 `{profiles}` 包装。
-   CLI/GUI 各处 `.profiles ?? list` 兜底（本次开发中两次踩到）。建议统一信封。
-
-4. **`/api/hardware` 的 captures.hwId 字段名撒谎**（`audiocore.js` status()：
-   `hwId: spec.params.pid ?? spec.params.hwId`）——tap 模式下 hwId 里放的是 PID。
-   应拆成 `pid`/`hwId` 两字段（GUI/测试都靠 mode 猜）。
-
-5. **端口数"配置值 vs 渲染值"双轨**：`node.channels`（持久化、引擎校验边）与
-   GUI 渲染时的实时通道覆盖（`physCh`/`appInCh`/`appOutCh`）并存——有边的存量节点
-   不会同步 channels，可能出现"显示 1 个端口但引擎允许连 ch2"。长期应把"实时通道数"
-   作为一等属性由引擎维护。
-
-6. **核内两套 mute 属性名**：`device.inputMute`（旧，v4 录音线）与 `device.control{scope}`
-   （新，统一入口）并存，Node 侧两条路由两个方法。`/api/devices/mute` 可并入
-   `/api/devices/control`（scope=input, mute）。
-
-7. **GUI 状态连线与配置边渲染耦合**：vsys/live 线在 drawFlows 里靠约定 key 前缀
-   （`vsys-`/`live-`）区分点击行为，与配置边共用 makeFlow。行为分支（dataset.virtual/live/muted）
-   已有三个布尔，建议连线对象化（type 字段 + 行为表）。
-
-## 四、已知风险与边角
-
-1. **多客户端并发**：引擎层无节点唯一性约束（同 ref 可重复建），靠 GUI 端 Set 去重；
-   CLI 与 GUI 同时操作同一 profile 可能产生重复节点/竞态（本轮实测两 tab 重复建节点）。
-2. **送音依赖"应用用默认输入录音"**：应用显式选择了别的输入设备时，默认输入切换送不进音，
-   此时自动送音连线存在但不生效（无检测、无提示）。
-3. **录音归因的 inputDevices 语义是"进程选定的输入设备"**：个别应用全选设备导致
-   inputDeviceInfo 多项（GUI 取 slice(0,2) 绘制），极端情况归因可能"过报"。
-4. **GUI 渲染的时序假设**：autoLoad 依赖 SSE 可达 + 5s tick；SSE 断链期间自动节点
-   会滞留（重连后 onAmbientChange 全量校准，可接受但值得知晓）。
-5. **`interactingUntil` 抑制渲染**（拖拽/滑条 800ms）：长拖期间 SSE 状态变化延迟上屏，
-   电平动画不受影响（独立 rAF）。
-6. **`test.wav` 与 `gui-test-screenshots/` 混入仓库根目录**：建议移入 `test/fixtures/` 或加 .gitignore。
-7. **安全**：daemon 绑 127.0.0.1 无鉴权（本机工具合理），但 `POST /api/devices/control`
-   等已可改系统音频状态，若未来开放 LAN 需先加鉴权层。
+1. **TCC 系统音频录制三坑**（实测 macOS 15，已全部绕过并写入 architecture.md §6）：
+   - Info.plist 必须有隐藏键 `NSAudioCaptureUsageDescription`（Xcode 下拉没有）；
+   - 请求进程需有效签名身份——裸 helper（InvalidCode）的 TCCAccessRequest 被 tccd 静默吞掉，
+     .app 内走壳进程消息桥（WKWebView `wavwayShell`）；
+   - 无消费者的 tap 会被 coreaudiod 回收，弹窗随之消失——须聚合 auto-start + IOProc 激活。
+2. **ad-hoc 签名的 TCC 失效**：重编译即换 cdhash，麦克风/系统音频录制授权全部重来
+   （v7 调试期间反复发生）；终端开发模式归责 Terminal 不受影响。
+3. **`hdiutil create -srcfolder` 对含大二进制（node ~120MB）的目录会误算容量报 ENOSPC**：
+   `build-dmg.sh` 已改显式大小稀疏镜像 → 挂载拷贝 → UDZO 转换，勿改回。
+4. **视觉模型核验截图会「脑补」不存在的系统弹窗**：v7 权限排查中被误导多轮——
+   截图结论只能作线索，弹窗有无以用户证词/tccd 统一日志为准。
+5. **WKWebView 环境**：SSE/EventSource 正常；`window.webkit.messageHandlers` 探测是
+   壳桥唯一入口（浏览器无此对象自动落回 REST）。
+6. **多客户端并发**（v5 遗留收敛）：引擎同 ref 唯一后已安全；但设置（localStorage）
+   与 selfNode 过滤是每客户端独立的。
+7. **安全**：daemon 127.0.0.1 无鉴权（v5 遗留）——`/api/devices/control`、
+   `/api/permissions/request`（可弹 TCC 窗）都属本机敏感面，开放 LAN 前必须加鉴权。
+8. **`test.wav`、`gui-test-screenshots/` 仍在仓库根目录**（v5 遗留）。

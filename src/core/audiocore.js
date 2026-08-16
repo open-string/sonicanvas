@@ -207,6 +207,8 @@ export class AudioCore {
       entry.out = busVal(rms);
       entry.outCh = busCh(rms);
     }
+    // 被动输入电平（设备被外部录音）：{hwId:{rms,ch}} —— GUI 输入设备节点能量条
+    if (this._meters.ambient) levels.__ambient = this._meters.ambient;
     this.engine.levels = levels;
     this.engine.emit('levels', levels);
   }

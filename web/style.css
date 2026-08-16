@@ -89,36 +89,40 @@ body {
 .brand { display: flex; gap: 8px; align-items: center; padding-right: 6px; }
 .brand-name { font-size: 14.5px; font-weight: 700; letter-spacing: 0.2px; }
 
-#profile-tabs {
-  display: flex; gap: 4px; align-items: center; overflow-x: auto; max-width: 46vw;
-  scrollbar-width: thin; padding: 2px;
+/* Profile 胶囊：当前 Profile + 下拉切换（新建/重命名/删除在下拉里） */
+#profile-capsule { display: flex; align-items: center; gap: 8px; }
+.pc-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--elevated); border: 1px solid var(--line-strong); border-radius: 999px;
+  padding: 5px 12px 5px 11px; cursor: pointer; color: var(--text); font-size: 12.5px;
+  font-family: var(--font); white-space: nowrap; max-width: 320px;
+  transition: all var(--t-fast); box-shadow: var(--inset-light);
 }
-.prf-pill {
-  display: inline-flex; align-items: center; gap: 7px;
-  background: none; border: 1px solid transparent; border-radius: 999px;
-  padding: 5px 13px; cursor: pointer; color: var(--text-2); font-size: 12.5px;
-  font-family: var(--font); white-space: nowrap;
-  transition: all var(--t-fast);
+.pc-btn:hover { border-color: rgba(255, 255, 255, 0.24); background: var(--overlay); }
+.pc-btn .pc-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.pc-btn .pc-meta { font-size: 10px; color: var(--text-3); font-family: var(--mono); }
+.pc-btn svg { color: var(--text-3); flex: none; }
+.pc-name-input {
+  font-size: 12.5px; font-weight: 600; padding: 2px 6px; width: 150px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: 5px;
 }
-.prf-pill:hover { background: var(--elevated); color: var(--text); }
-.prf-pill.selected { background: var(--elevated); border-color: var(--line-strong); color: var(--text); font-weight: 600; box-shadow: var(--inset-light); }
-.prf-pill .pp-dot { width: 6px; height: 6px; border-radius: 50%; background: #3d4550; flex: none; }
-.prf-pill .pp-dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 132, 0.8); }
-.prf-pill .pp-meta { font-size: 10px; color: var(--text-3); font-family: var(--mono); }
-.prf-pill .mini-meter { width: 26px; height: 3px; border-radius: 2px; background: #2a313b; overflow: hidden; flex: none; }
-.prf-pill .mini-meter > i { display: block; height: 100%; width: 0%; background: var(--meter-grad); border-radius: 2px; }
-#new-profile { border-radius: 999px; font-size: 14px; line-height: 1; padding: 5px 11px; }
+.pp-dot { width: 6px; height: 6px; border-radius: 50%; background: #3d4550; flex: none; }
+.pp-dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 132, 0.8); }
 #profile-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.topbar-status { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
-.topbar-status .foot-line { font-size: 10.5px; padding: 0; }
+
+/* 设置按钮（header 最右）：权限未齐叠加警示红点 */
+#settings-btn { position: relative; flex: none; }
+#settings-btn .perm-dot {
+  position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--danger); box-shadow: 0 0 6px rgba(255, 95, 86, 0.7);
+}
+#settings-btn .perm-dot[hidden] { display: none; }
+#settings-btn.perm-missing { color: var(--warn); border-color: rgba(245, 197, 66, 0.45); }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; background: #3d4550; flex: none; }
 .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 132, 0.8); }
 .dot.warn { background: var(--warn); }
 .dot.err { background: var(--danger); }
-
-.foot-line { font-size: 11px; color: var(--text-2); display: flex; gap: 7px; align-items: center; padding: 0 4px; }
-.foot-line b { color: var(--text); font-weight: 600; }
 
 /* ================= buttons & inputs ================= */
 
@@ -234,9 +238,6 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .badge.off { background: rgba(152, 162, 179, 0.12); color: var(--text-2); }
 @keyframes pulse-o { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
-.btn.tone-playing { border-color: var(--accent); color: var(--accent-strong); }
-.btn.tone-playing svg { animation: pulse-o 0.8s ease-in-out infinite; }
-
 /* ================= 统一自由画布（源/处理/输出同一坐标系） ================= */
 
 #canvas-scroll { flex: 1; overflow: auto; position: relative; }
@@ -300,7 +301,7 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card);
   padding: 12px 18px 12px 14px; box-shadow: var(--inset-light);
   transition: border-color var(--t-fast), box-shadow var(--t-fast), opacity var(--t-fast);
-  z-index: 2;
+  z-index: 5; /* 节点在连线（flow-svg z-index 3）之上 */
 }
 .pnode {
   width: 216px;
@@ -318,7 +319,7 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 /* 选中（点击节点/连线；Delete 键删除） */
 .card.selected, .pnode.selected { border-color: var(--accent); box-shadow: 0 0 0 1.5px var(--accent), 0 4px 22px rgba(76, 141, 255, 0.28); }
 .flow-g.selected .flow-path { stroke-width: 3.5; }
-.flow-g.selected .flow-hit { stroke: rgba(76, 141, 255, 0.3); }
+/* 选中态只加粗可见线条 —— 不给 .flow-hit 上色（14px 宽的命中区会显示成大矩形框） */
 .card, .pnode { cursor: default; }
 
 .card.kind-input { --kind: var(--kind-input); }
@@ -383,6 +384,11 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
   background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: 5px;
 }
 .nh-close { padding: 3px 5px; flex: none; }
+/* pin：设备/应用节点常驻开关（未 pin = 虚线自动节点，无连线时自动隐藏） */
+.nh-pin { padding: 3px 5px; flex: none; color: var(--text-3); }
+.nh-pin:hover { color: var(--text); }
+.nh-pin.pinned { color: var(--accent); }
+.nh-pin.pinned:hover { color: var(--accent-strong); }
 
 /* 应用录音中徽标 */
 .rec-badge {
@@ -459,7 +465,6 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 
 /* 系统设备控件：⌘ 图标标记「系统音量」（与内部增益区分） */
 .vol.dev-vol { min-width: 150px; }
-.sys-mark { display: inline-flex; color: var(--text-3); flex: none; opacity: 0.9; }
 .peak {
   position: absolute; top: -2.5px; width: 3px; height: 11px; border-radius: 1.5px;
   background: rgba(255, 255, 255, 0.85); left: 0%; opacity: 0; pointer-events: none;
@@ -531,6 +536,16 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .pop-item .pi-meta { font-size: 10.5px; color: var(--text-3); display: flex; align-items: center; gap: 5px; flex: none; }
 .pi-live { color: var(--ok); font-weight: 600; display: inline-flex; gap: 4px; align-items: center; }
 .pi-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ok); animation: pulse-o 1.6s infinite; }
+/* 右侧操作位：设备/应用 = 固定/已固定（画布唯一）；插件 = 添加（可多个） */
+.pop-item .pi-act {
+  opacity: 0; flex: none; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; font-weight: 600; color: var(--text-2);
+  transition: opacity var(--t-fast);
+}
+.pop-item:hover .pi-act, .pop-item:focus-within .pi-act { opacity: 1; }
+.pop-item[data-state="unpin"] .pi-act { opacity: 1; } /* 已固定常显，无需悬停 */
+.pi-act.accent { color: var(--accent); }
+.pi-act.ok { color: var(--ok); }
 .pop-item .pi-add { opacity: 0; color: var(--accent); transition: opacity var(--t-fast); }
 .pop-item:hover .pi-add, .pop-item:focus-within .pi-add { opacity: 1; }
 .pop-note {
@@ -539,6 +554,83 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 .pop-note b { color: var(--text); }
 .pop-empty { padding: 26px 12px; text-align: center; color: var(--text-3); font-size: 12px; }
+.pop-foot { padding: 8px; border-top: 1px solid var(--line); }
+
+/* Profile 下拉行 */
+.pr-row {
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: var(--r-btn);
+  cursor: pointer; border: 1px solid transparent; transition: all var(--t-fast);
+}
+.pr-row:hover { background: var(--elevated); border-color: var(--line); }
+.pr-row.selected { background: var(--elevated); border-color: var(--line-strong); }
+.pr-row .pr-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-row.selected .pr-name { color: var(--text); }
+.pr-row .pr-meta { font-size: 10px; color: var(--text-3); font-family: var(--mono); flex: none; }
+.pr-row .pr-acts { display: none; gap: 2px; flex: none; }
+.pr-row:hover .pr-acts { display: inline-flex; }
+.pr-row .pr-acts .btn { padding: 3px 5px; }
+.pr-name-input {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; padding: 2px 6px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: 5px;
+}
+
+/* ================= 设置 modal（通用 / 权限授权 / 关于） ================= */
+
+#settings-layer { position: fixed; inset: 0; z-index: 75; display: grid; place-items: center; background: rgba(8, 10, 14, 0.72); backdrop-filter: blur(4px); }
+#settings-layer[aria-hidden="true"] { display: none; }
+.settings-card {
+  width: 540px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px);
+  display: flex; flex-direction: column;
+  background: var(--overlay); border: 1px solid var(--line-strong); border-radius: 16px;
+  box-shadow: var(--shadow-2); text-align: left;
+  animation: pop-in 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+.st-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 20px 12px; border-bottom: 1px solid var(--line);
+}
+.st-head h2 { margin: 0; font-size: 15.5px; display: flex; align-items: center; gap: 8px; }
+.st-head h2 svg { color: var(--text-3); }
+.st-body { overflow-y: auto; padding: 4px 20px 18px; }
+.st-body section { padding: 14px 0 4px; border-bottom: 1px solid var(--line); }
+.st-body section:last-child { border-bottom: none; }
+.st-body h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--text-3); letter-spacing: 0.4px; text-transform: uppercase; display: flex; align-items: center; gap: 8px; }
+.st-body section.attention h3 { color: var(--warn); }
+.st-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 10px; border-radius: 10px; cursor: pointer; }
+.st-row:hover { background: var(--surface); }
+.st-name { font-size: 12.5px; font-weight: 600; }
+.st-desc { font-size: 11px; font-weight: 400; color: var(--text-3); line-height: 1.5; margin-top: 2px; }
+.st-hint {
+  margin: 12px 0 0; font-size: 11px; color: var(--text-3); line-height: 1.65;
+  display: flex; gap: 8px; align-items: flex-start;
+}
+.st-hint svg { flex: none; margin-top: 2px; color: var(--warn); }
+.st-kv { display: flex; justify-content: space-between; gap: 14px; padding: 5px 10px; font-size: 12px; }
+.st-kv span { color: var(--text-3); flex: none; }
+.st-kv code { font-family: var(--mono); font-size: 11px; color: var(--text-2); text-align: right; word-break: break-all; }
+.st-actions { display: flex; justify-content: flex-end; padding: 10px 10px 4px; }
+
+.perm-list { display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.perm-row {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.perm-row.granted { border-color: rgba(61, 220, 132, 0.35); }
+.perm-ico {
+  width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none;
+  background: rgba(76, 141, 255, 0.1); border: 1px solid rgba(76, 141, 255, 0.25); color: var(--accent-strong);
+}
+.perm-row.granted .perm-ico { background: rgba(61, 220, 132, 0.1); border-color: rgba(61, 220, 132, 0.3); color: var(--ok); }
+.perm-info { flex: 1; min-width: 0; }
+.perm-info b { font-size: 13px; display: block; }
+.perm-info .perm-desc { font-size: 11px; color: var(--text-3); line-height: 1.5; margin-top: 2px; }
+.perm-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.perm-badge { font-size: 10.5px; font-weight: 600; color: var(--text-3); }
+.perm-badge.ok { color: var(--ok); display: inline-flex; align-items: center; gap: 4px; }
+.perm-badge.no { color: var(--danger); }
+
+/* 设置项：电平条关闭时隐藏全部电平表 */
+body.no-meters .card-meter { display: none !important; }
 
 /* ================= modal ================= */
 
@@ -582,8 +674,7 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 /* ================= responsive ================= */
 
 @media (max-width: 900px) {
-  #profile-tabs { max-width: 100%; }
-  .topbar-status { display: none; }
+  .pc-btn { max-width: 200px; }
   .card, .pnode { width: 210px; }
 }
 @media (prefers-reduced-motion: reduce) {

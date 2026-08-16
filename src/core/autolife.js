@@ -10,20 +10,28 @@ import { nodeKey } from './model.js';
  *   - 播放应用的全部播放去向设备    → device 节点（origin=auto）
  *   - 有应用发声时的系统默认输出    → device 节点（origin=auto，红色原声连线的兜底落点）
  *
- * 回收规则：活动停止即移除未采纳的 auto 节点；用户在其上连线 = 采纳
- * （engine.addEdge 置 pinned）；用户手动删除的 ref 本会话不再自动重建
- * （engine._userHidden）。
+ * 回收规则：
+ *   - 活动停止 → 未采纳的 auto 节点立即移除；
+ *   - 未 pin 且无连线（设备/应用节点）→ 出现 UNPINNED_IDLE_MS 后回收，
+ *     并记入 dismissed（同一活动期间不再自动复活；活动停止后清除，下次活动可再现）；
+ *   - 用户在其上连线 = 采纳（engine.addEdge 置 pinned，永不回收）；
+ *   - 插件节点不参与自动生命周期（只能手动删除）；
+ *   - 用户手动删除的 ref 本会话不再自动重建（engine._userHidden）。
  */
 const RECONCILE_MS = 5000;
+const UNPINNED_IDLE_MS = 60_000; // 未 pin 且无连线的节点存活宽限
 
 export class AutoLife {
-  constructor(engine, core, { logger = () => {} } = {}) {
+  constructor(engine, core, { logger = () => {}, idleMs = UNPINNED_IDLE_MS } = {}) {
     this.engine = engine;
     this.core = core; // AudioCore（可能为 null —— 仅配置模式，自动生命周期停用）
     this.log = logger;
+    this._idleMs = idleMs;
     this._timer = null;
     this._pending = false;
     this._running = false;
+    this._idleSince = new Map(); // `${profileId}|${nodeId}` → 未采纳起始时间
+    this._dismissed = new Map(); // `${profileId}|${refKey}` → 时间（宽限回收后同一活动期不再复活）
   }
 
   start() {
@@ -130,7 +138,7 @@ export class AutoLife {
         const desired = isActive ? this._desired(profile) : new Map();
         const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
 
-        // 1) 缺失的自动节点（用户删除过的 ref 跳过）
+        // 1) 缺失的自动节点（用户删除过 / 宽限回收后同一活动期的 ref 跳过）
         for (const [key, spec] of desired) {
           if (existing.has(key)) {
             // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
@@ -144,6 +152,7 @@ export class AutoLife {
             continue;
           }
           if (this.engine.isUserHidden(profile.id, key)) continue;
+          if (this._dismissed.has(`${profile.id}|${key}`)) continue;
           try {
             const { _lane, ...body } = spec;
             this.engine.addNode(profile.id, { ...body, origin: 'auto', y: this._laneY(profile, _lane ?? 36) });
@@ -153,17 +162,51 @@ export class AutoLife {
           }
         }
 
-        // 2) 活动停止/未生效的自动节点回收（pinned=用户采纳，永不回收）
+        // 2) 回收。插件节点跳过（只能手动删除）；pinned / 有连线 = 已采纳永不回收。
+        //    未 pin 且无连线 → 宽限后回收（auto 节点活动中回收即记 dismissed，同一活动期不复活）；
+        //    活动停止（不在 desired）的 auto 节点立即回收。
+        const now = Date.now();
         for (const node of [...profile.nodes]) {
-          if (node.params?.origin !== 'auto' || node.params?.pinned) continue;
+          if (node.type === 'processor') continue;
+          if (node.params?.pinned) { this._idleSince.delete(`${profile.id}|${node.id}`); continue; }
           const key = nodeKey(node);
-          if (desired.has(key)) continue;
+          const connected = profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id);
+          if (connected) { this._idleSince.delete(`${profile.id}|${node.id}`); continue; }
           if (this.engine.isUserHidden(profile.id, key)) continue;
-          try {
-            this.engine.removeNode(profile.id, node.id, { source: 'auto' });
-            this.log(`autolife: - ${key}`);
-          } catch (err) {
-            this.log(`autolife remove ${key}: ${err.message}`);
+          const notActive = !desired.has(key);
+          if (notActive && node.params?.origin === 'auto') {
+            // 活动停止 → 立即回收；活动已结束，dismissed 记忆清除（下次活动可自动出现）
+            try {
+              this.engine.removeNode(profile.id, node.id, { source: 'auto' });
+              this.log(`autolife: - ${key}（活动停止）`);
+            } catch (err) { this.log(`autolife remove ${key}: ${err.message}`); }
+            this._idleSince.delete(`${profile.id}|${node.id}`);
+            this._dismissed.delete(`${profile.id}|${key}`);
+            continue;
+          }
+          // 活动中/手动来源但未被采纳（未 pin、无连线）→ 宽限期后回收
+          const idleKey = `${profile.id}|${node.id}`;
+          if (!this._idleSince.has(idleKey)) this._idleSince.set(idleKey, now);
+          if (now - this._idleSince.get(idleKey) >= this._idleMs) {
+            try {
+              this.engine.removeNode(profile.id, node.id, { source: 'auto' });
+              this.log(`autolife: - ${key}（未固定且无连线，宽限到期）`);
+              if (!notActive) this._dismissed.set(`${profile.id}|${key}`, now);
+            } catch (err) { this.log(`autolife remove ${key}: ${err.message}`); }
+            this._idleSince.delete(idleKey);
+          }
+        }
+
+        // 3) dismissed 清理：ref 活动已结束 → 允许下次活动自动出现
+        //（key 形如 `prf_x|application|Name`——profile.id 无 `|`，首个 `|` 分隔）
+        for (const k of [...this._dismissed.keys()]) {
+          const i = k.indexOf('|');
+          if (k.slice(0, i) === profile.id && !desired.has(k.slice(i + 1))) this._dismissed.delete(k);
+        }
+        for (const k of [...this._idleSince.keys()]) {
+          const i = k.indexOf('|');
+          if (k.slice(0, i) === profile.id && !profile.nodes.some((n) => k.endsWith(`|${n.id}`))) {
+            this._idleSince.delete(k);
           }
         }
       }
