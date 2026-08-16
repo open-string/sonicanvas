@@ -6,6 +6,7 @@ import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
 import { listPhysical, listApps } from '../core/physical.js';
+import { createPerms } from '../core/perms.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -57,6 +58,10 @@ const ROUTES = [
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
+  // 权限（TCC）：状态查询 / 发起授权请求（触发系统弹窗）/ 打开系统设置对应隐私面板
+  ['GET', /^\/api\/permissions$/, async (c) => ok(await c.perms.status())],
+  ['POST', /^\/api\/permissions\/request$/, async (c) => ok(await c.perms.request(c.body?.kind))],
+  ['POST', /^\/api\/permissions\/open-settings$/, (c) => ok(c.perms.openSettings(c.body?.kind))],
   ['POST', /^\/api\/devices\/control$/, async (c) => {
     // 系统设备音量/静音统一入口：scope=output 播放侧 / scope=input 录音侧
     //（input mute = 声卡输入静音，对该设备全部录音进程生效）
@@ -193,7 +198,7 @@ function fail(err, status) {
   return { status: code, body: JSON.stringify({ ok: false, error: err.message }) };
 }
 
-export function createApiServer({ engine, webRoot, hardware, homeDir }) {
+export function createApiServer({ engine, webRoot, hardware, homeDir, perms }) {
   const sseClients = new Set();
 
   engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
@@ -257,6 +262,7 @@ export function createApiServer({ engine, webRoot, hardware, homeDir }) {
         body,
         hardware,
         homeDir,
+        perms,
         query: url.searchParams,
         params: null,
         profile() {
@@ -330,10 +336,13 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
       core.stop();
     }
   }
-  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home });
-  // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭）
+  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd) });
+  // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭/调宽限）
   if (hardware && autolife) {
-    const life = new AutoLife(engine, hardware, { logger: (m) => console.log(`[autolife] ${m}`) });
+    const life = new AutoLife(engine, hardware, {
+      logger: (m) => console.log(`[autolife] ${m}`),
+      ...(typeof autolife === 'object' ? autolife : {}),
+    });
     life.start();
     server.autolife = life;
   }

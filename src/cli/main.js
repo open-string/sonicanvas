@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +91,23 @@ function printProfile(p) {
 function errExit(err) {
   console.error(`error: ${err.message}`);
   process.exit(1);
+}
+
+/** .app 首启迁移：打包应用的数据目录是 ~/Library/Application Support/wavway，
+ *  若其为空且旧位置 ~/.wavway 有配置，则复制一份过来（仅一次，两目录之后各自独立）。 */
+function migrateLegacyHome(home) {
+  try {
+    if (!home || home === join(homedir(), '.wavway')) return;
+    const dst = join(home, 'config.json');
+    const src = join(homedir(), '.wavway', 'config.json');
+    if (!existsSync(dst) && existsSync(src)) {
+      mkdirSync(home, { recursive: true });
+      copyFileSync(src, dst);
+      console.log(`migrated config from ${src} → ${dst}`);
+    }
+  } catch {
+    /* 迁移失败不阻塞启动（引擎按空配置运行） */
+  }
 }
 
 async function resolvePhysicalOutput(key) {
@@ -187,6 +204,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     const host = flags.host || '127.0.0.1';
     // 默认落到 ~/.wavway（否则引擎无存储：不加载也不持久化配置）
     const home = flags.home || process.env.WAVWAY_HOME || join(homedir(), '.wavway');
+    migrateLegacyHome(home);
     const webRoot = new URL('../../web/', import.meta.url).pathname;
     const { url, engine, hardware, server } = await startServer({
       port,
@@ -209,11 +227,20 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       import('node:child_process').then(({ exec }) => exec(`open ${url}/`));
     }
     const shutdown = () => {
+      hardware?.stop(); // 停掉常驻音频核子进程（否则 SIGTERM 后遗留孤儿核）
       engine.stop();
       process.exit(0);
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
+    // 被 .app 壳托管（WAVWAY_SUPERVISED=1）时：壳若被强杀（SIGKILL）本进程会变孤儿，
+    // ppid 变 1 —— 轮询自退，避免遗留孤儿 daemon 与音频核。
+    if (process.env.WAVWAY_SUPERVISED === '1') {
+      const orphanWatch = setInterval(() => {
+        if (process.ppid === 1) shutdown();
+      }, 3000);
+      orphanWatch.unref?.();
+    }
   },
 
   async status({ flags }) {

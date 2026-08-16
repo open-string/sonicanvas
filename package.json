@@ -13,7 +13,8 @@
     "test:dsp": "node --test test/dsp.test.js",
     "test:api": "node --test test/api.test.js",
     "test:cli": "node --test test/cli.test.js",
-    "build:native": "swiftc -swift-version 5 -O -o bin/ww-audio native/ww-audio.swift"
+    "build:native": "swiftc -swift-version 5 -O -o bin/ww-audio native/ww-audio.swift",
+    "build:dmg": "scripts/build-dmg.sh"
   },
   "engines": {
     "node": ">=18"

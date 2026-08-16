@@ -1,0 +1,514 @@
+// wavway-app — Wavway.app 壳（AppKit + WKWebView）
+//
+// 职责（全部实时音频仍在 ww-audio 核内，本壳零音频代码）：
+//   1. 拉起 Node 控制面（Resources/node … serve --no-open，stdout 重定向 daemon.log）
+//   2. 轮询 /api/health 就绪后加载 Web GUI
+//   3. 退出时 SIGTERM 守护进程（其内部再停音频核），超时 SIGKILL
+//
+// 本地开发（不经 .app 打包）：./bin/wavway-app --root <repo> [--node /path/node] [--port N]
+//   --root 指向仓库根（含 src/ web/ bin/）；缺省从 Bundle Resources/app 解析。
+
+import AppKit
+import WebKit
+import CoreAudio
+import AudioToolbox
+
+// ---------------- 启动参数 ----------------
+
+struct Launch {
+    var root: String        // 应用树根（含 bin/wavway.js、src/、web/、bin/ww-audio）
+    var nodeBin: String     // node 可执行文件
+    var port: UInt16 = 7788 // 默认口：CLI（wavway 命令）可用同一 daemon
+    var reuseExisting = true
+}
+
+func parseLaunch() -> Launch {
+    var args = Array(CommandLine.arguments.dropFirst())
+    func take(_ flag: String) -> String? {
+        guard let i = args.firstIndex(of: flag) else { return nil }
+        let v = i + 1 < args.count ? args[i + 1] : nil
+        if i + 1 < args.count { args.removeSubrange(i...i + 1) } else { args.remove(at: i) }
+        return v
+    }
+    let res = Bundle.main.resourceURL?.path ?? ""
+    // 打包布局：Resources/app/…（源码树）与 Resources/node（内嵌 Node 运行时）
+    var l = Launch(
+        root: take("--root") ?? (res.isEmpty ? "" : res + "/app"),
+        nodeBin: take("--node") ?? (res.isEmpty ? "" : res + "/node")
+    )
+    if let p = take("--port").flatMap({ UInt16($0) }) { l.port = p }
+    return l
+}
+
+// ---------------- 工具 ----------------
+
+/** 绑 127.0.0.1:0 拿一个空闲端口（随即关闭；存在极小竞争窗口，daemon 起不来会走崩溃提示）。 */
+func findFreePort() -> UInt16? {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var one: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_port = 0
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let bindOK = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+    }
+    guard bindOK else { return nil }
+    var got = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let nameOK = withUnsafeMutablePointer(to: &got) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) == 0 }
+    }
+    guard nameOK else { return nil }
+    return UInt16(bigEndian: got.sin_port)
+}
+
+/** 该端口是否已有 wavway daemon（/api/health 信封 {ok:true}）。 */
+func daemonIsWavway(_ port: UInt16) -> Bool {
+    guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { return false }
+    let sem = DispatchSemaphore(value: 0)
+    var ok = false
+    var req = URLRequest(url: url)
+    req.timeoutInterval = 1.5
+    URLSession.shared.dataTask(with: req) { data, resp, _ in
+        if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+           let body = data.flatMap({ String(data: $0, encoding: .utf8) }),
+           body.contains("\"ok\":true") { ok = true }
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + 2)
+    return ok
+}
+
+/** 127.0.0.1:port 是否可绑定（空闲）。SO_REUSEADDR：TIME_WAIT 的旧连接不算占用。 */
+func portIsFree(_ port: UInt16) -> Bool {
+    guard port != 0 else { return false }
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    var one: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_port = port.bigEndian
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    return withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+    }
+}
+
+// ---------------- TCC System Audio Recording（必须由 .app 本体进程请求）----------------
+// kTCCServiceAudioCapture 的弹窗策略：请求进程需有效签名身份 —— 裸二进制 helper（InvalidCode）
+// 的请求被 tccd 拒绝弹窗（"Platform binary prompting is Deny"），静默失败；麦克风无此门槛。
+// 故 GUI 的授权按钮经 WKWebView 消息桥发到壳进程，由壳（com.wavway.app）代为请求。
+
+typealias TCCPreflightFunc = @convention(c) (CFString, CFDictionary?) -> Int
+typealias TCCRequestFunc = @convention(c) (CFString, CFDictionary?, @escaping (Bool) -> Void) -> Void
+
+private let tccHandle: UnsafeMutableRawPointer? = {
+    dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
+}()
+
+func tccPreflightAudioCapture() -> Int {
+    guard let handle = tccHandle, let sym = dlsym(handle, "TCCAccessPreflight") else { return -1 }
+    return unsafeBitCast(sym, to: TCCPreflightFunc.self)("kTCCServiceAudioCapture" as CFString, nil)
+}
+
+/** 由壳进程发起 TCC 请求（阻塞至用户应答）；失败时用「tap + 聚合激活 + IO 读取」兜底触发。 */
+func shellRequestTapPermission() -> Bool {
+    let pre = tccPreflightAudioCapture()
+    if pre == 0 { return true }
+    if pre == 1 { return false }
+    // 1) 直接请求（Permissions.framework 同款；壳有 bundle 身份，允许弹窗）
+    if let sym = tccHandle.flatMap({ dlsym($0, "TCCAccessRequest") }) {
+        let fn = unsafeBitCast(sym, to: TCCRequestFunc.self)
+        let sem = DispatchSemaphore(value: 0)
+        var granted = false
+        fn("kTCCServiceAudioCapture" as CFString, nil) { ok in
+            granted = ok
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 620)
+        if granted || tccPreflightAudioCapture() != pre { return tccPreflightAudioCapture() == 0 }
+    }
+    // 2) 兜底：实际创建并激活一个 tap（有消费者的聚合 + IO），轮询 preflight
+    return shellTriggerTapFallback()
+}
+
+func tapPropAddr(_ sel: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+}
+
+func tapSetCFArrayProperty(_ id: AudioObjectID, _ sel: AudioObjectPropertySelector, _ arr: [String]) -> OSStatus {
+    let cf = arr.map { $0 as CFString } as CFArray
+    var addr = tapPropAddr(sel)
+    var sz = UInt32(MemoryLayout<CFArray>.size)
+    return withUnsafePointer(to: cf) { AudioObjectSetPropertyData(id, &addr, 0, nil, sz, $0) }
+}
+
+func shellTriggerTapFallback() -> Bool {
+    // 进程表任取一个 HAL 进程建 tap
+    var listAddr = tapPropAddr(AudioObjectPropertySelector(kAudioHardwarePropertyProcessObjectList))
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size) == noErr, size > 0 else {
+        return false
+    }
+    let count = Int(size) / MemoryLayout<AudioObjectID>.size
+    var ids = [AudioObjectID](repeating: 0, count: count)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size, &ids) == noErr, count > 0 else {
+        return false
+    }
+    let td = CATapDescription(stereoMixdownOfProcesses: [ids[0]])
+    td.uuid = UUID()
+    td.muteBehavior = .unmuted
+    var tap = AudioObjectID(kAudioObjectUnknown)
+    guard AudioHardwareCreateProcessTap(td, &tap) == noErr, tap != kAudioObjectUnknown else { return false }
+    defer { AudioHardwareDestroyProcessTap(tap) }
+
+    // auto-start 聚合激活 + IO 读取（无消费者的 tap 会被回收，弹窗数秒消失）
+    var dAddr = tapPropAddr(kAudioHardwarePropertyDefaultOutputDevice)
+    var devID: AudioObjectID = kAudioObjectUnknown
+    var dsz = UInt32(MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &dAddr, 0, nil, &dsz, &devID) == noErr, devID != kAudioObjectUnknown else { return false }
+    var masterUID = ""
+    var nameAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var nameCF: CFString = "" as CFString
+    var nsz = UInt32(MemoryLayout<CFString>.size)
+    if withUnsafeMutablePointer(to: &nameCF, { AudioObjectGetPropertyData(devID, &nameAddr, 0, nil, &nsz, $0) }) == noErr {
+        masterUID = nameCF as String
+    }
+    guard !masterUID.isEmpty else { return false }
+
+    let aggDesc: [String: Any] = [
+        kAudioAggregateDeviceNameKey: "wavway perm probe",
+        kAudioAggregateDeviceUIDKey: "wavway.shellperm." + UUID().uuidString,
+        kAudioAggregateDeviceIsPrivateKey: true,
+        kAudioAggregateDeviceIsStackedKey: false,
+        kAudioAggregateDeviceTapAutoStartKey: true,
+    ]
+    var agg = AudioObjectID(kAudioObjectUnknown)
+    guard AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &agg) == noErr else { return false }
+    defer { AudioHardwareDestroyAggregateDevice(agg) }
+    _ = tapSetCFArrayProperty(agg, kAudioAggregateDevicePropertyFullSubDeviceList, [masterUID])
+    var tapUIDCF: CFString = "" as CFString
+    var tsz = UInt32(MemoryLayout<CFString>.size)
+    var tAddr = tapPropAddr(kAudioTapPropertyUID)
+    var tapUID = ""
+    if withUnsafeMutablePointer(to: &tapUIDCF, { AudioObjectGetPropertyData(tap, &tAddr, 0, nil, &tsz, $0) }) == noErr {
+        tapUID = tapUIDCF as String
+    }
+    if !tapUID.isEmpty { _ = tapSetCFArrayProperty(agg, kAudioAggregateDevicePropertyTapList, [tapUID]) }
+
+    var ioProc: AudioDeviceIOProcID?
+    let io: AudioDeviceIOProc = { _, _, _, _, _, _, _ in noErr }
+    if AudioDeviceCreateIOProcID(agg, io, nil, &ioProc) == noErr, let p = ioProc {
+        AudioDeviceStart(agg, p)
+        defer { AudioDeviceStop(agg, p); AudioDeviceDestroyIOProcID(agg, p) }
+        let deadline = Date().addingTimeInterval(600)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            let s = tccPreflightAudioCapture()
+            if s == 0 { return true }
+            if s == 1 { return false }
+        }
+    }
+    return tccPreflightAudioCapture() == 0
+}
+
+// ---------------- AppDelegate ----------------
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+    let launch = parseLaunch()
+    var window: NSWindow?
+    var webView: WKWebView?
+    var daemon: Process?
+    var daemonPort: UInt16 = 0
+    var daemonBaseURL: URL? { daemonPort == 0 ? nil : URL(string: "http://127.0.0.1:\(daemonPort)") }
+    var terminating = false
+    var booting = true // 首次加载完成前显示启动页
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        makeMenu()
+        makeWindow()
+        bootDaemon()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+
+    @discardableResult
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        window?.centeredMakeKeyAndVisible()
+        return true
+    }
+
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
+        terminating = true
+        stopDaemon()
+        return .terminateNow
+    }
+
+    // ----- 菜单 -----
+
+    func makeMenu() {
+        let app = NSApplication.shared
+        let main = NSMenu(title: "Main")
+
+        let appMenu = NSMenu(title: "wavway")
+        appMenu.addItem(withTitle: "关于 wavway", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "H")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 wavway", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let appItem = NSMenuItem(); appItem.submenu = appMenu; main.addItem(appItem)
+
+        let viewMenu = NSMenu(title: "显示")
+        viewMenu.addItem(withTitle: "重新载入", action: #selector(reload(_:)), keyEquivalent: "r")
+        viewMenu.addItem(withTitle: "强制重新载入", action: #selector(reloadIgnoringCache(_:)), keyEquivalent: "r").keyEquivalentModifierMask = [.command, .shift]
+        let viewItem = NSMenuItem(); viewItem.submenu = viewMenu; main.addItem(viewItem)
+
+        app.mainMenu = main
+    }
+
+    @objc func reload(_ s: Any?) { webView?.reload() }
+    @objc func reloadIgnoringCache(_ s: Any?) {
+        guard let url = daemonBaseURL else { return }
+        let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        webView?.load(req)
+    }
+
+    // ----- 窗口 -----
+
+    func makeWindow() {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "wavwayShell") // GUI ↔ 壳消息桥（权限请求等）
+        if ProcessInfo.processInfo.environment["WAVWAY_DEV"] != nil {
+            config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        }
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = self
+        let minSize = NSSize(width: 980, height: 620)
+        let rect = NSRect(x: 0, y: 0, width: 1360, height: 860)
+        let win = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        win.title = "wavway"
+        win.minSize = minSize
+        win.contentView = wv
+        win.setFrameAutosaveName("WavwayMainWindow")
+        win.centeredMakeKeyAndVisible()
+        window = win
+        webView = wv
+        wv.loadHTMLString(startupHTML, baseURL: nil)
+    }
+
+    // ----- daemon 生命周期 -----
+
+    func bootDaemon() {
+        // 默认口已有 wavway daemon（如终端里 serve）→ 直接复用（权限归责该宿主）
+        if launch.reuseExisting, launch.port != 0, daemonIsWavway(launch.port) {
+            daemonPort = launch.port
+            logLine("attach to existing daemon on \(launch.port)")
+            loadGUIWhenReady()
+            return
+        }
+        let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 7788)
+        spawnDaemon(port: port)
+    }
+
+    func spawnDaemon(port: UInt16) {
+        let jsEntry = launch.root + "/bin/wavway.js"
+        guard !launch.nodeBin.isEmpty, FileManager.default.fileExists(atPath: jsEntry) else {
+            failAlert("未找到应用资源", "缺少 node 或 bin/wavway.js（--root/--node 参数或 .app 资源不完整）")
+            return
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: launch.nodeBin)
+        proc.arguments = [jsEntry, "serve", "--port", String(port), "--no-open"]
+        proc.currentDirectoryURL = URL(fileURLWithPath: launch.root)
+        var env = ProcessInfo.processInfo.environment
+        let homeDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/wavway")
+        try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
+        env["WAVWAY_HOME"] = homeDir
+        env["WAVWAY_SUPERVISED"] = "1"
+        proc.environment = env
+        // 守护进程日志 → Application Support/wavway/daemon.log（排查问题用）
+        let logPath = homeDir + "/daemon.log"
+        FileManager.default.createFile(atPath: logPath, contents: nil, attributes: nil)
+        if let fh = FileHandle(forWritingAtPath: logPath) {
+            _ = try? fh.seekToEnd()
+            logLine("---- launch \(Date()) ----", to: fh)
+            proc.standardOutput = fh
+            proc.standardError = fh
+        }
+        proc.terminationHandler = { [weak self] p in
+            DispatchQueue.main.async { self?.daemonExited(p) }
+        }
+        do {
+            try proc.run()
+            daemon = proc
+            daemonPort = port
+            logLine("daemon pid \(proc.processIdentifier) on \(port)")
+            loadGUIWhenReady()
+        } catch {
+            failAlert("无法启动后台服务", "\(launch.nodeBin): \(error.localizedDescription)")
+        }
+    }
+
+    func stopDaemon() {
+        guard let proc = daemon, proc.isRunning else { return }
+        proc.terminationHandler = nil
+        proc.interrupt() // SIGTERM → serve 内部停音频核并退出
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            proc.waitUntilExit()
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 4)
+        if proc.isRunning { proc.terminate() } // SIGKILL 兜底
+        daemon = nil
+    }
+
+    /// daemon 非正常退出（用户未退出 app）：弹窗提供重启。
+    func daemonExited(_ p: Process) {
+        guard !terminating, daemon === p else { return }
+        daemon = nil
+        failAlert("后台服务已退出", "wavway daemon（状态码 \(p.terminationStatus)）意外停止。可选择重新启动；日志见 ~/Library/Application Support/wavway/daemon.log", offerRestart: true)
+    }
+
+    // ----- 就绪检测与加载 -----
+
+    func loadGUIWhenReady() {
+        guard let base = daemonBaseURL else { return }
+        let port = UInt16(base.port ?? 0)
+        DispatchQueue.global().async { [weak self] in
+            let deadline = Date().addingTimeInterval(25)
+            var healthOK = false
+            while Date() < deadline {
+                if daemonIsWavway(port) { healthOK = true; break }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            DispatchQueue.main.async {
+                guard let self, !self.terminating else { return }
+                if healthOK { self.loadGUI() }
+                else { self.failAlert("后台服务启动超时", "25 秒内未就绪。日志见 ~/Library/Application Support/wavway/daemon.log", offerRestart: true) }
+            }
+        }
+    }
+
+    func loadGUI() {
+        guard let base = daemonBaseURL, let wv = webView else { return }
+        wv.load(URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    // ----- Web 导航守卫：只允许本机 daemon -----
+
+    /** GUI 消息桥：{"cmd":"requestTapPermission"} —— 由壳进程（有效签名身份）代为发起
+     *  系统音频录制 TCC 请求（裸 helper 的请求会被 tccd 拒绝弹窗）。结果异步回推。 */
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
+        if cmd == "requestTapPermission" {
+            DispatchQueue.global().async { [weak self] in
+                let granted = shellRequestTapPermission()
+                DispatchQueue.main.async {
+                    self?.webView?.evaluateJavaScript("window.__shellPermResult && window.__shellPermResult(\(granted))", completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url, url.scheme == "http", url.host == "127.0.0.1" {
+            decisionHandler(.allow)
+        } else {
+            // 外链交给系统浏览器
+            if let url = navigationAction.request.url, url.scheme?.hasPrefix("http") == true { NSWorkspace.shared.open(url) }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        booting = false
+    }
+
+    // ----- 提示 -----
+
+    func failAlert(_ title: String, _ text: String, offerRestart: Bool = false) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        if offerRestart {
+            alert.addButton(withTitle: "重新启动")
+            alert.addButton(withTitle: "退出")
+            if alert.runModal() == .alertFirstButtonReturn {
+                let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 7788)
+                spawnDaemon(port: port)
+                return
+            }
+            NSApplication.shared.terminate(nil)
+        } else {
+            alert.addButton(withTitle: "退出")
+            alert.runModal()
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    func logLine(_ msg: String, to fh: FileHandle? = nil) {
+        NSLog("wavway-app: %@", msg)
+        if let fh { fh.write(Data((msg + "\n").utf8)) }
+    }
+}
+
+extension NSWindow {
+    func centeredMakeKeyAndVisible() {
+        if !setFrameUsingName(frameAutosaveName) { center() }
+        makeKeyAndOrderFront(nil)
+    }
+}
+
+// 启动占位页（daemon 就绪前的窗口内容，样式贴近 GUI 主题）
+let startupHTML = """
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0;display:flex;align-items:center;justify-content:center;background:#14181e;color:#8b95a3;
+font:14px -apple-system,"PingFang SC",sans-serif}
+.box{text-align:center}.mark{width:54px;height:54px;margin:0 auto 16px;border-radius:14px;background:#4C8DFF;
+display:flex;align-items:center;justify-content:center;box-shadow:0 8px 30px rgba(76,141,255,.35)}
+.spinner{width:26px;height:26px;border:3px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;
+animation:r .8s linear infinite}@keyframes r{to{transform:rotate(360deg)}}
+p{margin:4px 0}.dim{font-size:12px;color:#5c6672}
+</style></head><body><div class="box">
+<div class="mark"><div class="spinner"></div></div>
+<p>正在启动 wavway 音频引擎…</p><p class="dim">首次启动需要加载设备与权限状态，稍候片刻</p>
+</div></body></html>
+"""
+
+// ---------------- main ----------------
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+// SIGTERM/SIGHUP/SIGINT（kill、注销、关机）也走 AppKit 退出流程（applicationShouldTerminate 清理 daemon）。
+// 自管道模式：C 处理器只 write（异步信号安全），主线程读端 DispatchSource 触发 terminate。
+// （直接用 DispatchSource signal source 实测不触发，勿改回。）
+var sigpipe: [Int32] = [0, 0]
+pipe(&sigpipe)
+let sigpipeWrite = sigpipe[1]
+for sig in [SIGTERM, SIGHUP, SIGINT] {
+    signal(sig) { _ in
+        var b: UInt8 = 1
+        _ = write(sigpipeWrite, &b, 1)
+    }
+}
+let sigSrc = DispatchSource.makeReadSource(fileDescriptor: sigpipe[0], queue: .main)
+sigSrc.setEventHandler {
+    var b: UInt8 = 0
+    _ = read(sigpipe[0], &b, 1)
+    NSApplication.shared.terminate(nil)
+}
+sigSrc.resume()
+app.activate(ignoringOtherApps: true)
+app.run()

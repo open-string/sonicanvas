@@ -491,6 +491,7 @@ final class CoreSource {
     var tapID: AudioObjectID = kAudioObjectUnknown
     var ioProc: AudioDeviceIOProcID?
     var pid: Int32 = 0
+    var hwId: AudioDeviceID = 0 // capture：目标设备（被动电平据此跳过已采集设备）
     var ended = false
     var scratch = [Float32]()
     var captureABL: UnsafeMutablePointer<AudioBufferList>? = nil // 核内采集的专属缓冲（互不共享）
@@ -728,6 +729,7 @@ final class CoreSession: @unchecked Sendable {
         case "meters.rate":
             respond(id, result: ["ms": 100])
         case "core.shutdown":
+            stopPassiveMeters()
             running = false
             respond(id, result: [:])
             exit(0)
@@ -1032,6 +1034,91 @@ final class CoreSession: @unchecked Sendable {
         emit(["event": "meters", "data": snap])
     }
 
+    /* ---------- 被动输入电平（ambient input meters） ----------
+     输入设备正被其他进程录音、而 wavway 图未采集时，开只读 IOProc 量 RMS——
+     设备节点（麦克风等）据此显示能量条（与应用节点一致），不产生任何图内数据流。
+     累计字典为 static：@convention(c) IOProc 闭包不能捕获 self。 */
+
+    nonisolated(unsafe) private static var passiveAccum: [UInt32: (proc: AudioDeviceIOProcID?, sums: [Double], n: Double)] = [:]
+    nonisolated(unsafe) private static let passiveSLock = NSLock()
+
+    private func deviceRunningSomewhereInput(_ id: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                              mScope: kAudioDevicePropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var v: UInt32 = 0
+        var sz = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &sz, &v) == noErr && v != 0
+    }
+
+    /// 巡检（ambientSweep 调用）：需要的设备开被动 IOProc，不需要的关掉。
+    /// wanted = 有输入通道 && 正被录音使用 && 图未采集（避免与核心采集重复占用）。
+    func managePassiveMeters(_ devs: [[String: Any]]) {
+        lock.lock()
+        let captured = Set(sources.values.filter { $0.kind == "capture" }.map { UInt32($0.hwId) })
+        lock.unlock()
+        var wanted = Set<UInt32>()
+        for d in devs {
+            guard (d["inputs"] as? Int ?? 0) > 0, let id = d["id"] as? Int else { continue }
+            let hw = UInt32(id)
+            if captured.contains(hw) { continue }
+            if deviceRunningSomewhereInput(AudioDeviceID(hw)) { wanted.insert(hw) }
+        }
+        CoreSession.passiveSLock.lock(); defer { CoreSession.passiveSLock.unlock() }
+        for hw in wanted where CoreSession.passiveAccum[hw] == nil {
+            var proc: AudioDeviceIOProcID?
+            let cb: AudioDeviceIOProc = { _, _, inData, _, _, _, ctx in
+                guard let hPtr = ctx else { return noErr }
+                let h = UInt32(UInt(bitPattern: Int(bitPattern: uintptr_t(UInt(bitPattern: hPtr)))))
+                let abl = inData.pointee
+                guard abl.mNumberBuffers > 0, let data = abl.mBuffers.mData?.assumingMemoryBound(to: Float32.self) else { return noErr }
+                let ch = max(Int(abl.mBuffers.mNumberChannels), 1)
+                let n = Int(abl.mBuffers.mDataByteSize) / MemoryLayout<Float32>.size / ch
+                guard n > 0 else { return noErr }
+                var sums = [Double](repeating: 0, count: min(ch, 32))
+                for f in 0..<n { for c in 0..<sums.count { let v = Double(data[f * ch + c]); sums[c] += v * v } }
+                CoreSession.passiveIOAccumStatic(h, sums, Double(n))
+                return noErr
+            }
+            if AudioDeviceCreateIOProcID(AudioDeviceID(hw), cb, UnsafeMutableRawPointer(bitPattern: Int(hw)), &proc) == noErr {
+                if AudioDeviceStart(AudioDeviceID(hw), proc) == noErr {
+                    CoreSession.passiveAccum[hw] = (proc, [], 0)
+                } else if let p = proc {
+                    AudioDeviceDestroyIOProcID(AudioDeviceID(hw), p)
+                }
+            }
+        }
+        for (hw, m) in CoreSession.passiveAccum where !wanted.contains(hw) {
+            if let p = m.proc {
+                AudioDeviceStop(AudioDeviceID(hw), p)
+                AudioDeviceDestroyIOProcID(AudioDeviceID(hw), p)
+            }
+            CoreSession.passiveAccum[hw] = nil
+        }
+    }
+
+    /// 被动 IOProc 线程累计（HAL 线程调用；独立小锁避免与主图锁竞争）。
+    private static func passiveIOAccumStatic(_ hw: UInt32, _ sums: [Double], _ frames: Double) {
+        guard frames > 0 else { return }
+        passiveSLock.lock(); defer { passiveSLock.unlock() }
+        var m = passiveAccum[hw] ?? (nil, [], 0)
+        if m.sums.count < sums.count { m.sums.append(contentsOf: [Double](repeating: 0, count: sums.count - m.sums.count)) }
+        for c in 0..<sums.count { m.sums[c] += sums[c] }
+        m.n += frames
+        passiveAccum[hw] = m
+    }
+
+    private func stopPassiveMeters() {
+        CoreSession.passiveSLock.lock(); defer { CoreSession.passiveSLock.unlock() }
+        for (hw, m) in CoreSession.passiveAccum {
+            if let p = m.proc {
+                AudioDeviceStop(AudioDeviceID(hw), p)
+                AudioDeviceDestroyIOProcID(AudioDeviceID(hw), p)
+            }
+        }
+        CoreSession.passiveAccum = [:]
+    }
+
     /// 当前 meter 累计的 RMS 快照（reportMeters 与 graph-selftest 共用）。
     /// 形状：sources:{key:{rms, ch:[…]}}、devices:{key:{device:{rms,ch}, output:{rms,ch}}}
     /// （ch = 每通道 RMS —— GUI 电平条按通道显示）
@@ -1061,7 +1148,19 @@ final class CoreSession: @unchecked Sendable {
             ]
         }
         meterSources = [:]; meterDevices = [:]
-        return ["sources": srcs, "devices": devs]
+        // 被动输入电平（设备被外部录音）：ambient:{ "hwId": {rms, ch[]} }，取值即清零
+        CoreSession.passiveSLock.lock()
+        var ambient: [String: Any] = [:]
+        for (hw, m) in CoreSession.passiveAccum where m.n > 0 {
+            let n = m.n
+            ambient[String(hw)] = [
+                "rms": (m.sums.reduce(0, +) / (n * Double(max(m.sums.count, 1)))).squareRoot(),
+                "ch": m.sums.map { ($0 / n).squareRoot() },
+            ]
+            CoreSession.passiveAccum[hw] = (m.proc, [], 0)
+        }
+        CoreSession.passiveSLock.unlock()
+        return ambient.isEmpty ? ["sources": srcs, "devices": devs] : ["sources": srcs, "devices": devs, "ambient": ambient]
     }
 
     /// 解析并原子替换图（graph-selftest 复用）。
@@ -1133,6 +1232,7 @@ final class CoreSession: @unchecked Sendable {
         }
         let devs = deviceListFull()
         installDevicePropListeners()
+        managePassiveMeters(devs)
         // 签名含音量/静音：系统侧调整（控制中心/声音设置）也触发上报，GUI 同步
         let devSig = devs.map { "\($0["id"] ?? 0):\($0["name"] ?? ""):\($0["inputs"] ?? 0):\($0["outputs"] ?? 0):\($0["inVolume"] ?? "-"):\($0["outVolume"] ?? "-"):\($0["inputMuted"] ?? false):\($0["outMuted"] ?? false)" }.joined(separator: "|")
         if devSig != lastDevSigAmbient {
@@ -1267,6 +1367,7 @@ extension CoreSession {
     func startCapture(key: String, hwId: AudioDeviceID, channels: Int) throws {
         stopSource(key: key)
         let src = CoreSource(key: key, kind: "capture", channels: channels)
+        src.hwId = hwId
         // 按设备原生采样率开流（如 MacBook 麦克风 44.1k）：客户端强制 48k 时
         // IOProc 不投递（数据全无）；重采样到 48k 图在 coreSourceInput 统一做
         let nativeRate = deviceNativeRate(hwId)
@@ -1649,7 +1750,6 @@ var coreSessionRef: CoreSession?
 /* ------------------- TCC System Audio Recording SPI (AudioCap port) ------------------- */
 
 typealias TCCPreflightFunc = @convention(c) (CFString, CFDictionary?) -> Int
-typealias TCCRequestFunc = @convention(c) (CFString, CFDictionary?, @escaping (Bool) -> Void) -> Void
 
 private var tccHandle: UnsafeMutableRawPointer? = {
     dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
@@ -1661,30 +1761,143 @@ func tccPreflightAudioCapture() -> Int {
     return fn("kTCCServiceAudioCapture" as CFString, nil) // 1 = denied, 0 = authorized, other = unknown
 }
 
-func tccRequestAudioCapture() -> Bool {
-    guard let handle = tccHandle, let sym = dlsym(handle, "TCCAccessRequest") else {
-        FileHandle.standardError.write("ww-audio: TCC.framework unavailable\n".data(using: .utf8)!)
+/* kTCCServiceAudioCapture 不允许 TCCAccessRequest 主动弹窗（tccd 静默忽略，实测 macOS 15）——
+   唯一能触发系统弹窗的方式是实际创建一个 process tap（Apple 的设计，WWDC23 Core Audio taps）。
+   流程：把自己变成 HAL 客户端（输出单元 initialize，无需 IO）→ tap 自身进程 → 轮询 preflight
+   等用户应答（弹窗由系统弹出）→ 销毁 tap。 */
+func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
+    guard #available(macOS 14.2, *) else {
+        FileHandle.standardError.write("ww-audio: process taps require macOS 14.2+\n".data(using: .utf8)!)
         return false
     }
-    let fn = unsafeBitCast(sym, to: TCCRequestFunc.self)
-    let sem = DispatchSemaphore(value: 0)
-    var granted = false
-    DispatchQueue.global().async {
-        fn("kTCCServiceAudioCapture" as CFString, nil) { ok in
-            granted = ok
-            sem.signal()
+    // 0. 已决状态直接返回
+    let pre = tccPreflightAudioCapture()
+    if pre == 0 { return true }
+    if pre == 1 { return false }
+
+    // 1. 自身进程先尝试注册为 HAL 客户端（initialize 一个输出单元即可，不启 IO）
+    var bootUnit: AudioComponentInstance?
+    if (try? tapProcessObjectID(forPID: getpid())) == nil {
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_DefaultOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        if let comp = AudioComponentFindNext(nil, &desc) {
+            var unit: AudioComponentInstance?
+            if AudioComponentInstanceNew(comp, &unit) == noErr, let u = unit {
+                bootUnit = u
+                _ = AudioUnitInitialize(u)
+            }
         }
     }
-    // spin the main run loop while waiting for the TCC answer (the prompt needs it)
-    let deadline = Date().addingTimeInterval(180)
-    while Date() < deadline {
-        _ = sem.wait(timeout: .now() + 0.05)
-        if sem.wait(timeout: .now() ) == .success || granted { break }
-        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        if sem.wait(timeout: .now()) == .success { break }
+
+    // 2. 解析 tap 目标：优先自身（零副作用），否则进程表中任取一个（unmuted，仅拿副本）
+    var targetErr = "no audio process found"
+    var createdTap = AudioObjectID(kAudioObjectUnknown)
+    if let selfObj = try? tapProcessObjectID(forPID: getpid()) {
+        let td = CATapDescription(stereoMixdownOfProcesses: [selfObj])
+        td.uuid = UUID()
+        td.muteBehavior = .unmuted
+        let err = AudioHardwareCreateProcessTap(td, &createdTap)
+        if err != noErr || createdTap == kAudioObjectUnknown {
+            targetErr = "AudioHardwareCreateProcessTap(self) failed (\(err))"
+            createdTap = kAudioObjectUnknown
+        }
     }
-    return granted
+    if createdTap == kAudioObjectUnknown {
+        // 退路：tap 任一 HAL 进程
+        var listAddr = tapPropAddr(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size) == noErr, size > 0 {
+            let count = Int(size) / MemoryLayout<AudioObjectID>.size
+            var ids = [AudioObjectID](repeating: 0, count: count)
+            if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size, &ids) == noErr {
+                for id in ids {
+                    let td = CATapDescription(stereoMixdownOfProcesses: [id])
+                    td.uuid = UUID()
+                    td.muteBehavior = .unmuted
+                    var t = AudioObjectID(kAudioObjectUnknown)
+                    if AudioHardwareCreateProcessTap(td, &t) == noErr, t != kAudioObjectUnknown {
+                        createdTap = t
+                        break
+                    }
+                }
+            }
+        }
+    }
+    if createdTap == kAudioObjectUnknown {
+        // tap 创建本身被拒 = 权限被拒
+        FileHandle.standardError.write("ww-audio: 无法创建触发 tap（\(targetErr)）— preflight=\(tccPreflightAudioCapture())\n".data(using: .utf8)!)
+        if let u = bootUnit { AudioComponentInstanceDispose(u) }
+        return tccPreflightAudioCapture() == 0
+    }
+
+    // 3. 激活 tap（关键）：包进 auto-start 私有聚合设备 —— 未激活的"哑 tap"不触发 TCC 检查，
+    //    系统不会弹窗（与常驻核/一次性 tap 命令同一管线）。
+    var aggID = AudioObjectID(kAudioObjectUnknown)
+    if let master = tapDefaultOutputUID() {
+        let aggDesc: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "wavway perm probe",
+            kAudioAggregateDeviceUIDKey: "wavway.permprobe." + UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+        ]
+        if AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &aggID) == noErr {
+            _ = tapSetCFArrayProperty(aggID, kAudioAggregateDevicePropertyFullSubDeviceList, [master])
+            var uidCF: CFString = "" as CFString
+            var usz = UInt32(MemoryLayout<CFString>.size)
+            var uidAddr = tapPropAddr(kAudioTapPropertyUID)
+            var tapUID = ""
+            if withUnsafeMutablePointer(to: &uidCF, { AudioObjectGetPropertyData(createdTap, &uidAddr, 0, nil, &usz, $0) }) == noErr {
+                tapUID = uidCF as String
+            }
+            let attach = tapUID.isEmpty ? -1 : tapSetCFArrayProperty(aggID, kAudioAggregateDevicePropertyTapList, [tapUID])
+            if attach != noErr {
+                FileHandle.standardError.write("ww-audio: 激活聚合附加 tap 失败（\(attach)）\n".data(using: .utf8)!)
+            }
+        } else {
+            FileHandle.standardError.write("ww-audio: 创建激活聚合失败\n".data(using: .utf8)!)
+        }
+    }
+
+    // 4. 在聚合上启动 IOProc 持续读取 tap 数据 —— 没有消费者的 tap 会被 coreaudiod
+    //    当空闲回收，权限弹窗随之数秒内消失（实测）；跑起 IO 弹窗才能持续等用户点击。
+    if aggID != kAudioObjectUnknown {
+        var ioProc: AudioDeviceIOProcID?
+        let ioCallback: AudioDeviceIOProc = { _, _, _, _, _, _, _ in noErr }
+        if AudioDeviceCreateIOProcID(aggID, ioCallback, nil, &ioProc) == noErr {
+            if AudioDeviceStart(aggID, ioProc) == noErr {
+                permsIOProc = ioProc
+                permsAggID = aggID
+            } else if let p = ioProc {
+                AudioDeviceDestroyIOProcID(aggID, p)
+            }
+        }
+    }
+
+    // 5. 弹窗已出现：轮询 preflight 等用户应答（保持 run loop 活跃供 TCC 回调）
+    FileHandle.standardError.write("ww-audio: 已请求系统音频录制权限 —— 若见弹窗请点「允许」…\n".data(using: .utf8)!)
+    let deadline = Date().addingTimeInterval(timeout)
+    var result = false
+    while Date() < deadline {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.3))
+        let s = tccPreflightAudioCapture()
+        if s == 0 { result = true; break }
+        if s == 1 { result = false; break }
+    }
+    // 6. 清理：停 IO、聚合、tap 与引导用输出单元
+    if let p = permsIOProc, permsAggID != kAudioObjectUnknown {
+        AudioDeviceStop(permsAggID, p)
+        AudioDeviceDestroyIOProcID(permsAggID, p)
+    }
+    if aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggID) }
+    if createdTap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(createdTap) }
+    if let u = bootUnit { AudioComponentInstanceDispose(u) }
+    return result
 }
+
+private var permsIOProc: AudioDeviceIOProcID?
+private var permsAggID = AudioObjectID(kAudioObjectUnknown)
 
 func tapPropAddr(_ sel: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -2019,7 +2232,7 @@ func runLoopbackTest(deviceID: AudioDeviceID) {
 /* -------------------------------- main -------------------------------- */
 
 let args = CommandLine.arguments
-guard args.count >= 2 else { die("usage: ww-audio <list|processes|tap|tap-permission|capture|play|check|vol|fmt|default|loop> ...") }
+guard args.count >= 2 else { die("usage: ww-audio <list|processes|perm-status|tap|tap-permission|capture|play|check|vol|fmt|default|loop> ...") }
 switch args[1] {
 case "list":
     listDevices()
@@ -2069,8 +2282,31 @@ case "request-permission":
     FileHandle.standardError.write("ww-audio: 120 秒内未获得权限\n".data(using: .utf8)!)
     print("DENIED")
     exit(1)
+case "perm-status":
+    // 权限状态查询（不弹窗）：麦克风（AVFoundation TCC）+ 系统音频录制（TCC SPI preflight）。
+    // 输出 JSON：{"mic":"authorized|denied|restricted|notDetermined","audioCapture":"authorized|denied|notDetermined|unknown"}
+    let micMap: [AVAuthorizationStatus: String] = [
+        .authorized: "authorized", .denied: "denied",
+        .restricted: "restricted", .notDetermined: "notDetermined",
+    ]
+    let tapStatus: String
+    switch tccPreflightAudioCapture() {
+    case 0: tapStatus = "authorized"
+    case 1: tapStatus = "denied"
+    default: tapStatus = "notDetermined" // TCC 未决（首次请求会弹窗）
+    }
+    let status: [String: String] = [
+        "mic": micMap[AVCaptureDevice.authorizationStatus(for: .audio)] ?? "unknown",
+        "audioCapture": tapStatus,
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: status) {
+        FileHandle.standardOutput.write(data)
+    }
+    print()
+    exit(0)
 case "tap-permission":
-    // Check / request the System Audio Recording TCC permission (AudioCap's approach).
+    // Check / request the System Audio Recording TCC permission.
+    // 请求 = 创建临时 process tap（唯一能触发系统弹窗的方式；TCCAccessRequest 对本服务静默无效）。
     switch tccPreflightAudioCapture() {
     case 0:
         print("AUTHORIZED")
@@ -2081,9 +2317,9 @@ case "tap-permission":
         FileHandle.standardError.write("ww-audio: System Audio Recording 权限已被拒绝 — 请到 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 打开开关\n".data(using: .utf8)!)
         exit(1)
     default:
-        FileHandle.standardError.write("ww-audio: 权限状态未知，发起请求（若见弹窗请点“允许”）…\n".data(using: .utf8)!)
+        break
     }
-    let ok = tccRequestAudioCapture()
+    let ok = requestTapPermissionViaTapCreation()
     print(ok ? "GRANTED" : "DENIED")
     FileHandle.standardError.write((ok ? "ww-audio: 已授权 ✓\n" : "ww-audio: 未授权 ✗（被拒绝或超时）\n").data(using: .utf8)!)
     exit(ok ? 0 : 1)
