@@ -287,9 +287,10 @@ export class AudioCore {
     return res;
   }
 
-  /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。 */
+  /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。
+   *  wavway 自身模块（ww-audio 常驻核/一次性助手，含其他 daemon 实例）不作为应用显示。 */
   applyApps(rawApps) {
-    const apps = rawApps.filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && !/^com\.apple\./.test(a.name || ''));
+    const apps = rawApps.filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && a.name !== 'ww-audio' && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();
     const info = new Map(); // 应用名 -> {pid, playing, recording}（录音-only 应用无输出可 tap）
     for (const a of apps) {

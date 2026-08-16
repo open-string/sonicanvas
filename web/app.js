@@ -671,6 +671,34 @@ async function autoWire(profileId, node) {
 const SVGNS = 'http://www.w3.org/2000/svg';
 let flowEls = {}; // key -> { g, path, glow, dot, len, phase, fromNode }
 
+/** 节点是否真的有音频流（连线动画据此显示）：
+ *  应用节点 = 正在播放（有 tap 流）；input/system = 采集端点常驻；
+ *  处理节点 = 上游任一未静音连线来自 live 节点；节点静音 = 无流。
+ *  已激活的流即使数据全 0（静音音频）也保持流动。 */
+function computeLive(p, byId) {
+  const live = new Map();
+  const isLive = (n, seen) => {
+    if (live.has(n.id)) return live.get(n.id);
+    if (seen.has(n.id)) return false;
+    seen.add(n.id);
+    let v = false;
+    if (n && !n.params?.muted) {
+      if (n.kind === 'application') {
+        const info = state.apps.find((a) => a.name === n.ref?.name);
+        v = !!info?.playing;
+      } else if (n.type === 'source') {
+        v = true;
+      } else {
+        v = p.edges.some((e) => !e.muted && e.to.node === n.id && isLive(byId.get(e.from.node), seen));
+      }
+    }
+    live.set(n.id, v);
+    return v;
+  };
+  for (const n of p.nodes) isLive(n, new Set());
+  return live;
+}
+
 function drawFlows() {
   const field = $('#field');
   const svg = $('#flow-svg');
@@ -685,8 +713,10 @@ function drawFlows() {
   const p = selectedProfile();
   if (!p) return;
   const byId = new Map(p.nodes.map((n) => [n.id, n]));
+  const live = computeLive(p, byId);
 
   // 绿线：用户创建的音频流（profile.edges）。点击 = 静音/恢复；悬停 = 断开按钮。
+  // 动画 = 上游真的有音频流（应用未播放则静止，静音音频也保持流动）。
   for (const edge of p.edges) {
     const fromEl = portEl(edge.from.node, 'out', edge.from.ch);
     const toEl = portEl(edge.to.node, 'in', edge.to.ch);
@@ -702,7 +732,7 @@ function drawFlows() {
     makeFlow(edge.id, {
       type: 'user', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted,
-      animate: !muted, syncKey: `${edge.from.node}->${edge.to.node}`,
+      animate: !muted && !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
   }
 

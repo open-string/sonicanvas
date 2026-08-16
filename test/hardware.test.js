@@ -65,6 +65,7 @@ test('hardware status: resident core mode', async () => {
 test('应用源按应用名解析 PID 并启动 tap（captures 拆分 pid/hwId 字段）', async () => {
   const apps = await api('GET', '/api/apps');
   assert.ok(apps.some((a) => a.name === 'FakeMusic' && a.pid === 4242), 'processes 列表提供 pid');
+  assert.ok(!apps.some((a) => a.name === 'ww-audio'), 'wavway 自身模块不出现在应用表（含其他实例的核）');
 
   const p = await api('POST', '/api/profiles', { name: 'App Tap', active: true });
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic' });
