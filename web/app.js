@@ -263,7 +263,46 @@ function afterRender() {
   bindMeterDom();
   startMeters(); // 重渲染后恢复动画循环（闲置期间录音/播放开始时也能立即流动）
   bindCanvasScroll();
+  applySelection();
   if (popover) { const a = $(popover.selector); if (a) positionPopover(a, popover.el); }
+}
+
+/* ---------------- 选中 + Delete 删除 ---------------- */
+
+let selection = null; // { kind: 'node'|'edge'|'sys', id|key } — 点击选中，Delete 删除
+
+function setSelection(sel) {
+  selection = sel;
+  applySelection();
+}
+
+function applySelection() {
+  $$('.card, .pnode').forEach((el) =>
+    el.classList.toggle('selected', !!selection && selection.kind === 'node' && el.dataset.node === selection.id));
+  $$('.flow-g').forEach((g) =>
+    g.classList.toggle('selected', !!selection && selection.kind !== 'node' &&
+      (selection.kind === 'sys' ? g.dataset.key === selection.key : g.dataset.edgeId === selection.id)));
+}
+
+async function deleteSelection() {
+  const p = selectedProfile();
+  if (!p || !selection) return;
+  if (selection.kind === 'node') {
+    const node = p.nodes.find((n) => n.id === selection.id);
+    await doAction(async () => {
+      await api('DELETE', `/api/profiles/${p.id}/nodes/${selection.id}`);
+      toast(`已删除 <code>${esc(nodeLabel(node))}</code>（相关连线一并删除）`);
+    });
+  } else if (selection.kind === 'edge') {
+    await doAction(async () => {
+      await api('DELETE', `/api/profiles/${p.id}/edges/${selection.id}`);
+      toast('已删除连线');
+    });
+  } else {
+    toast('红色系统连线是系统默认音频流，不可删除（点击可静音/恢复）');
+    return;
+  }
+  setSelection(null);
 }
 
 function bindCanvasScroll() {
@@ -1077,7 +1116,11 @@ document.addEventListener('pointerup', async () => {
   const { el, nodeId, moved } = nodeDrag;
   el.classList.remove('dragging');
   nodeDrag = null;
-  if (!moved) return;
+  if (!moved) {
+    // header 单击 = 选中节点（pointerdown 的 preventDefault 吞掉了 click 事件）
+    setSelection({ kind: 'node', id: nodeId });
+    return;
+  }
   const p = selectedProfile();
   const x = Math.round(parseFloat(el.style.left));
   const y = Math.round(parseFloat(el.style.top));
@@ -1496,7 +1539,7 @@ document.addEventListener('click', async (e) => {
     }
   }
 
-  // 点击连线：绿线/红线统一 = 静音/恢复该音频流（删除走悬停「断开」按钮）
+  // 点击连线：绿线/红线统一 = 静音/恢复该音频流（删除走悬停「断开」按钮或 Delete 键）
   const hit = e.target.closest?.('.flow-hit');
   if (hit) {
     const g = hit.closest('.flow-g');
@@ -1504,6 +1547,7 @@ document.addEventListener('click', async (e) => {
     const type = g?.dataset.flowType;
     const muted = g?.dataset.muted === '1';
     if (type === 'user') {
+      setSelection({ kind: 'edge', id: g.dataset.edgeId });
       const edge = p?.edges.find((x) => x.id === g.dataset.edgeId);
       if (edge && p) {
         edge.muted = !edge.muted; // 乐观更新（SSE 随后校准）
@@ -1512,9 +1556,11 @@ document.addEventListener('click', async (e) => {
         toast(edge.muted ? '已静音该音频流（连线变灰）' : '已恢复该音频流');
       }
     } else if (type === 'vsys' && p) {
+      setSelection({ kind: 'sys', key: g.dataset.key });
       const node = p.nodes.find((n) => n.id === g.dataset.from);
       if (node) await toggleOriginal(node, !muted ? true : false);
     } else if (type === 'live') {
+      setSelection({ kind: 'sys', key: g.dataset.key });
       // 系统录音链路：静音/恢复该声卡输入（对该设备全部录音进程生效）
       const hwId = Number(g.dataset.hwId);
       await doAction(async () => {
@@ -1527,6 +1573,16 @@ document.addEventListener('click', async (e) => {
     }
     deactivateFlows({ immediate: true });
     return;
+  }
+
+  // 节点选中（点击卡片非交互区）；点击画布空白/其他区域取消选中
+  const card = e.target.closest?.('.card, .pnode');
+  if (card && !e.target.closest('button, input, select, [data-action], .port')) {
+    setSelection({ kind: 'node', id: card.dataset.node });
+    return;
+  }
+  if (!card && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip')) {
+    setSelection(null);
   }
 
   const el = e.target.closest('[data-action]');
@@ -1811,6 +1867,15 @@ document.addEventListener('keydown', (e) => {
     if (popover) closePopover();
     const layer = $('#modal-layer');
     if (layer.getAttribute('aria-hidden') === 'false') layer.click();
+    setSelection(null);
+  }
+  // Delete/Backspace 删除选中的节点或连线（输入框/弹层内不触发）
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+    const t = e.target;
+    if (t && (t.matches?.('input, select, textarea') || t.isContentEditable)) return;
+    if (popover) return;
+    e.preventDefault();
+    deleteSelection();
   }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"]') && !e.target.matches('button,li')) {
     e.preventDefault();

@@ -247,13 +247,14 @@ test('engine: auto 节点被用户连线即「采纳」（置 pinned），remove
   e.addEdge(p.id, { from: { node: app.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
   assert.equal(e.getProfile(p.id).nodes.find((n) => n.id === app.id).params.pinned, true, '连线后采纳');
 
-  // 用户删除 → userHidden 登记（本会话不再自动重建）
+  // 用户删除 → userHidden 登记（60s TTL 内不再自动重建；超时后活动仍在则可恢复）
   const inNode = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'M' }, origin: 'auto' });
   e.removeNode(p.id, inNode.id, { source: 'user' });
-  assert.ok(e.isUserHidden(p.id, 'input|hw_mic_in'));
+  assert.ok(e.isUserHidden(p.id, 'input|hw_mic_in'), '删除后 TTL 内隐藏');
   const again = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'M' }, origin: 'auto' });
   e.removeNode(p.id, again.id, { source: 'auto' });
   assert.ok(e.isUserHidden(p.id, 'input|hw_mic_in'), 'auto 回收不改变 userHidden');
+  assert.equal(e.isUserHidden(p.id, 'input|hw_mic_in', 0), false, 'TTL=0 视为过期（活动仍在则恢复显示）');
 });
 
 /* ---------------- 迁移 ---------------- */

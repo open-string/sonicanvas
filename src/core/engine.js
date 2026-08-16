@@ -37,7 +37,9 @@ export class RoutingEngine extends EventEmitter {
     this.meta = {};
     this.levels = {}; // profileId -> {nodes: {nodeId: {in, out}}}（由 audio core 回填）
     this.store = home ? new Store(home) : null;
-    this._userHidden = new Set(); // `${profileId}|${nodeKey}` — 用户删除过的节点，本会话不再自动加载
+    // `${profileId}|${nodeKey}` -> 删除时间戳。TTL 内自动生命周期不再重建该 ref；
+    // 超时后若系统活动仍在（应用还在录音/播放）则恢复显示 —— 删除是即时的，不是永久的。
+    this._userHidden = new Map();
 
     if (this.store) {
       const state = this.store.load();
@@ -220,22 +222,30 @@ export class RoutingEngine extends EventEmitter {
   }
 
   /**
-   * 删除节点。source='user'（REST/CLI）时登记 userHidden —— 自动生命周期
-   * 本会话不再自动重建该 ref；source='auto'（AutoLife 回收）不登记。
+   * 删除节点。source='user'（REST/CLI）时登记 userHidden（带时间戳，TTL 见
+   * isUserHidden）—— 刚删除的节点不会被自动生命周期立即复活；source='auto'
+   * （AutoLife 回收）不登记。
    */
   removeNode(profileKey, nodeKey_, { source = 'user' } = {}) {
     const { profile, node } = this._node(profileKey, nodeKey_);
     profile.nodes = profile.nodes.filter((n) => n.id !== node.id);
     profile.edges = profile.edges.filter((e) => e.from.node !== node.id && e.to.node !== node.id);
     delete (this.levels[profile.id]?.nodes || {})[node.id];
-    if (source === 'user') this._userHidden.add(`${profile.id}|${nodeKey(node)}`);
+    if (source === 'user') this._userHidden.set(`${profile.id}|${nodeKey(node)}`, Date.now());
     profile.updatedAt = Date.now();
     this._changed();
     return { removed: node.id };
   }
 
-  isUserHidden(profileId, key) {
-    return this._userHidden.has(`${profileId}|${key}`);
+  /** 用户删除记忆是否仍在有效期（默认 60s：删除后短期内不复活，活动仍在则之后恢复）。 */
+  isUserHidden(profileId, key, ttlMs = 60000) {
+    const ts = this._userHidden.get(`${profileId}|${key}`);
+    if (ts === undefined) return false;
+    if (Date.now() - ts >= ttlMs) {
+      this._userHidden.delete(`${profileId}|${key}`);
+      return false;
+    }
+    return true;
   }
 
   resolveNode(profile, key) {

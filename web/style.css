@@ -312,6 +312,10 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .card.auto-node, .pnode.auto-node { border-style: dashed; border-color: rgba(139, 149, 165, 0.5); }
 .card.auto-node:hover, .pnode.auto-node:hover { border-color: var(--line-strong); }
 .card.highlight, .pnode.highlight { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 4px 20px rgba(76, 141, 255, 0.18); }
+/* 选中（点击节点/连线；Delete 键删除） */
+.card.selected, .pnode.selected { border-color: var(--accent); box-shadow: 0 0 0 1.5px var(--accent), 0 4px 22px rgba(76, 141, 255, 0.28); }
+.flow-g.selected .flow-path { stroke-width: 3.5; }
+.flow-g.selected .flow-hit { stroke: rgba(76, 141, 255, 0.3); }
 .card, .pnode { cursor: default; }
 
 .card.kind-input { --kind: var(--kind-input); }

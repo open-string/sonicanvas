@@ -208,7 +208,8 @@ state = { profiles, activeId, physical:{inputs,outputs}, apps, selectedId,
 **自动节点生命周期**：核事件（processes/devices/defaults.changed）+ 5s 例行 → AutoLife.reconcile()（400ms 合并）：
 对生效 Profile 计算期望集合（有音频流的节点全部上画布：播放/录音应用、录音来源声卡（含环回）、
 播放应用的全部播放去向设备、有播放时的默认输出兜底），缺失则 `addNode({origin:'auto'})`；
-活动停止或 Profile 未生效的未采纳 auto 节点统一回收；用户删除的 ref 记入 `engine._userHidden`（会话级不再自动重建）。
+活动停止或 Profile 未生效的未采纳 auto 节点统一回收；用户删除的 ref 记入 `engine._userHidden`
+（**60s TTL**：删除后短期不复活，超时后活动仍在则自动恢复显示 —— 删除是即时的，不是永久的）。
 
 **状态事件**：HAL 属性监听 → `ambientSweep` 差分 → 核事件 → AudioCore 翻译（devices/defaults/appList 缓存回填）→
 SSE → GUI 节流 500ms 刷新。
@@ -276,7 +277,8 @@ body
 
 ### 5.3 主要交互
 
-- **连线**：端口点击-点击（sticky）或拖拽；兼容端口高亮；Esc 取消。点击已有连线 = 静音/恢复（绿线 PATCH edge.muted；红线按类型走 muteOriginal / 声卡输入静音）。
+- **连线**：端口点击-点击（sticky）或拖拽；兼容端口高亮；Esc 取消。点击已有连线 = 静音/恢复 + 选中（绿线 PATCH edge.muted；红线按类型走 muteOriginal / 声卡输入静音）。
+- **选中与删除**：点击节点（卡片/头部非交互区）或连线选中（描边高亮，跨 SSE 重渲染保持）；**Delete/Backspace 删除选中项**（节点连带连线；红线为系统默认流不可删，仅提示）；Esc/点击空白取消。输入框与弹层内按键不触发。
 - **节点**：header 拖拽移动（PATCH 坐标）；双击标题重命名（应用除外）；×移除（用户删除的 ref 本会话不再自动重建）。
 - **设备控制**：设备卡音量条=系统音量（⌘ 图标、去抖写+乐观更新+事件回读校准），静音=系统静音。
 - **生效**：顶部「生效」开关（全局唯一）；未生效 Profile 画布降饱和、测试音/录音停用。
