@@ -1,5 +1,13 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v10.8（长跑巡检轮续）**：
+> - **尝试修复换图拆除期核崩溃（SIGILL/SIGBUS，v9.2 已知残留）→ 失败回退**。崩溃报告定位：
+>   IOThread → render callback 内 EXC_BAD_ACCESS（IOProc 对 CoreOutput/CoreSource 为 passUnretained
+>   非持有引用，对象随 stop 即释放）。两次方案均回归：① 延迟销毁硬件 —— coreaudiod 复用 ID，
+>   旧闭包销毁新对象（doctor 3/4 失败）；② 仅延长对象生命周期 —— 反而使 SIGILL 变确定性。
+>   均已回退；拆除竞态根因（可能在 coreaudiod 代理层）未解，看门狗 1s 自愈兜底。
+>   doctor 电平检查加「图稳定重试」容忍自愈窗口（连跑 6 次 4-6 过 → 3/3 稳定）。
+>
 > **v10.7 落地（长跑巡检轮 · 2026-08-17）**：
 > - **修复：音频核稳态内存泄漏（~130MB/h，长时间运行必 OOM）**。静置 5 分钟 RSS +11MB 复现；
 >   \`leaks\` 0 泄漏但 \`heap\` 实证 16196×4KB 存活 NSConcreteData + 同数 _NSJSONWriter —— 与
