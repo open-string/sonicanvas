@@ -170,6 +170,27 @@ await page.waitForTimeout(300);
 const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
 ok('[弹层] 插件列表', pluginNames.join(',').includes('Mixer'), pluginNames.join(','));
 await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png') });
+
+/* 应用 tab：系统声音捕获入口已移除；未运行应用可从文件系统添加 */
+await page.click('.seg [data-action="add-tab"][data-tab="app"]');
+await page.waitForTimeout(400);
+const bodyText = await page.locator('.popover').innerText();
+ok('[弹层·应用] 无系统声音捕获入口', !/system audio|系统声音/i.test(bodyText), bodyText.slice(0, 60).replace(/\n/g, ' '));
+ok('[弹层·应用] 有未运行应用入口', /not running/i.test(bodyText));
+await page.click('[data-action="app-installed-view"]');
+await page.waitForTimeout(2500); // 首次文件系统扫描（plutil）
+const installedRows = await page.locator('.pop-item').count();
+ok('[弹层·应用] 已安装应用列表', installedRows >= 5, String(installedRows));
+ok('[弹层·应用] 返回运行中入口', (await page.locator('[data-action="app-running-view"]').count()) === 1);
+await page.screenshot({ path: join(SHOT_DIR, 'add-installed-apps-en-light.png') });
+// 添加一个已安装（未运行）应用 → 画布出现节点（按可执行名绑定）
+const firstInstalled = await page.locator('.pop-item[data-state="add"] .pi-name').first().textContent();
+const nodesBefore = await page.locator('.card, .pnode').count();
+await page.locator('.pop-item[data-state="add"]').first().click();
+await page.waitForTimeout(900);
+const nodesAfter = await page.locator('.card, .pnode').count();
+const addedCard = await page.locator(`.card.kind-application:has-text("${firstInstalled?.trim()}")`).count();
+ok('[弹层·应用] 添加未运行应用上画布', nodesAfter === nodesBefore + 1 && addedCard >= 1, `${firstInstalled} ${nodesBefore}->${nodesAfter}`);
 await page.keyboard.press('Escape');
 
 /* ---- 静音行为统一：节点静音后卡片不变灰、有流连线保持实线、静音同色变浅 ---- */

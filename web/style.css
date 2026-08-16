@@ -657,7 +657,7 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
   background: rgba(76, 141, 255, 0.07); border: 1px solid rgba(76, 141, 255, 0.18); color: var(--text-2);
 }
 .pop-note b { color: var(--text); }
-/* 应用 tab 顶部的系统声音捕获入口（轻量一行，不占说明篇幅） */
+/* 应用 tab 顶部的一行入口（未运行应用添加 / 返回运行列表） */
 .pop-sys {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
   margin: 6px 10px 8px; font-size: 11px; color: var(--text-3);

@@ -5,7 +5,7 @@ import { join, extname, normalize, dirname } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
-import { listPhysical, listApps } from '../core/physical.js';
+import { listPhysical, listApps, listInstalledApps } from '../core/physical.js';
 import { createPerms } from '../core/perms.js';
 
 const MIME = {
@@ -72,6 +72,8 @@ const ROUTES = [
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
+  // 已安装应用（文件系统扫描 /Applications + ~/Applications）—— 供“未运行应用”上画布
+  ['GET', /^\/api\/apps\/installed$/, async (c) => ok(await listInstalledApps())],
   // 权限（TCC）：状态查询 / 发起授权请求（触发系统弹窗）/ 打开系统设置对应隐私面板
   ['GET', /^\/api\/permissions$/, async (c) => ok(await c.perms.status())],
   ['POST', /^\/api\/permissions\/request$/, async (c) => ok(await c.perms.request(c.body?.kind))],

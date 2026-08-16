@@ -30,6 +30,8 @@ const state = {
   recordings: [],
   levels: {},
   addTab: 'device',
+  addAppMode: 'running', // 应用 tab 视图：running = 运行中列表 / installed = 已安装（未运行也能加）
+  installedApps: null, // /api/apps/installed 缓存：[{name, path}]
   perms: null, // /api/permissions：{available, mic, audioCapture}
 };
 
@@ -1551,6 +1553,7 @@ async function openAddPopover(selector, tab) {
   const anchor = $(selector);
   if (!anchor) return;
   if (tab) state.addTab = tab;
+  state.addAppMode = 'running';
   popSearch = '';
   const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover });
   const search = $('.pop-search', el);
@@ -1630,15 +1633,32 @@ function addBodyHtml() {
       || `<div class="pop-empty">${t('add.noPlugin')}</div>`;
   }
   if (state.addTab === 'app') {
-    const sys = state.sysAudio || {};
+    if (state.addAppMode === 'installed') {
+      const installed = (state.installedApps || []).filter((a) => a.name.toLowerCase().includes(q));
+      return `
+    <div class="pop-sys">
+      <b data-action="app-running-view" role="button" tabindex="0">${t('add.backToRunning')}</b>
+    </div>
+    ${state.installedApps === null ? `<div class="pop-empty">${t('add.loadingInstalled')}</div>` : installed.map((a) => {
+      const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
+      return popoverRow({
+        icon: ICON.app, name: a.name, meta: t('add.metaInstalled'),
+        state: !node ? 'add' : (node.params?.pinned ? 'unpin' : 'pin'),
+        data: node
+          ? { 'data-action': 'pin-row', 'data-ids': node.id }
+          : { 'data-action': 'add-app', 'data-ref-name': esc(a.name) },
+      });
+    }).join('')}
+    ${state.installedApps !== null && !installed.length ? `<div class="pop-empty">${t('add.noInstalled')}</div>` : ''}`;
+    }
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
       .filter((a) => settings.selfNode || !isSelfApp(a.name));
     return `
     <div class="pop-sys">
-      <span>${t('add.sysPrompt')}</span>
-      <b data-action="sysaudio" data-sys="${sys.active ? 'off' : 'on'}" role="button" tabindex="0">${sys.active ? t('add.sysOn') : t('add.sysOff')}</b>
+      <span>${t('add.notRunningHint')}</span>
+      <b data-action="app-installed-view" role="button" tabindex="0">+ ${t('common.add')}</b>
     </div>
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
@@ -1901,20 +1921,32 @@ document.addEventListener('click', async (e) => {
   if (action === 'add-tab') {
     if (!popover) return;
     state.addTab = el.dataset.tab;
+    state.addAppMode = 'running'; // 切 tab 回到运行中列表
     popSearch = '';
     const s = $('.pop-search', popover.el);
     if (s) s.value = '';
     renderPopover();
     return;
   }
-  if (action === 'sysaudio') {
+  if (action === 'app-installed-view') {
     if (!popover) return;
-    const sys = state.sysAudio || {};
-    await doAction(async () => {
-      if (sys.active) await api('POST', '/api/system-audio', { action: 'off' });
-      else await api('POST', '/api/system-audio', { action: 'on', profileId: p?.id });
-      state.sysAudio = await api('GET', '/api/system-audio').catch(() => state.sysAudio);
-    });
+    state.addAppMode = 'installed';
+    popSearch = '';
+    const s = $('.pop-search', popover.el);
+    if (s) s.value = '';
+    refreshPopoverBody();
+    if (state.installedApps === null) {
+      state.installedApps = await api('GET', '/api/apps/installed').catch(() => []);
+      refreshPopoverBody();
+    }
+    return;
+  }
+  if (action === 'app-running-view') {
+    if (!popover) return;
+    state.addAppMode = 'running';
+    popSearch = '';
+    const s = $('.pop-search', popover.el);
+    if (s) s.value = '';
     refreshPopoverBody();
     return;
   }

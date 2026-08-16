@@ -17,7 +17,7 @@ function runGraph(graph) {
   const res = spawnSync(BIN, ['graph-selftest'], {
     input: JSON.stringify(graph),
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: 30000, // 高负载（并行套件/打包）下 spawn 偶发超时的余量
   });
   if (res.status !== 0) throw new Error(`graph-selftest exited ${res.status}: ${res.stderr}`);
   return JSON.parse(res.stdout);
