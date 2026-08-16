@@ -1,5 +1,17 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v10.6 落地（第二轮体验迭代 · 2026-08-17）**：
+> - **画布缩放**：⌘/Ctrl+滚轮以指针为锚缩放（0.5–1.6，锚点内容不动），⌘+/⌘−/⌘0 快捷键 +
+>   左下角控件（−/百分比/＋）；拖拽/框选/端口连线/可视区落位全部 zoom 感知
+>   （内容位移 = 视口位移 / zoom，黑盒实测精确）；renderMain 重建 #field 后 transform 重应用。
+> - **doctor 录音检查升级为内容断言**：tone 播放期间录音，读回 WAV 算峰值（近静音即失败——
+>   原来只查帧数，帧数只能证明 driveMix 在跑、不能证明音频到达）。
+> - **GUI 模块化第一步**：抽出 `web/lib/`（dom / icons / net / zoom 四模块，约 110 行）；
+>   zoom 模块用 ES module live-binding（`export let canvasZoom`）+ 重绘回调注入
+>   （`setZoomRedraw`），app.js 全部调用点零改动 —— 为后续按此结构继续拆分（settings/flows/meters）铺路。
+> - 回归：后端 88/88、GUI 55 断言 ALL PASS（新增缩放 4 项）；长时间运行巡检
+>   （daemon 0.2% CPU / 64MB 稳定；核 4.7% / 39MB，增量来自录音缓冲驻留 = 已知 #5）。
+>
 > **v10.5 落地（体验迭代轮 · 2026-08-17，全程黑盒体验驱动）**：
 > - **修复：tone 测试音注入无声（严重）**。根因：`audiocore.tone()` 压入图的临时节点缺 `source` 键 ——
 >   核内 `driveMix` 靠 `node.source` 找源，拉不到即输出全零（实测录音机录出的 WAV rms=0 复现）。
