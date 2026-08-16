@@ -1124,8 +1124,9 @@ final class CoreSession: @unchecked Sendable {
     /// 差分上报：应用播放/录音状态（含录音来源设备）、设备列表、默认输入输出。
     func ambientSweep() {
         let procs = collectAudioProcesses()
-        // 签名含 inputDevices：录音应用换声卡也触发上报
-        let procSig = procs.map { "\($0["pid"] ?? 0):\(($0["playing"] as? Bool) ?? false ? 1 : 0)\(($0["recording"] as? Bool) ?? false ? 1 : 0):\(($0["inputDevices"] as? [Int]) ?? [])" }.joined(separator: "|")
+        // 签名含 input/output 设备：录音换声卡、播放切换输出（如插入耳机后默认输出切换）
+        // 都触发上报 —— GUI 的红色原声连线与 AutoLife 依赖 outputDeviceInfo 跟随
+        let procSig = procs.map { "\($0["pid"] ?? 0):\(($0["playing"] as? Bool) ?? false ? 1 : 0)\(($0["recording"] as? Bool) ?? false ? 1 : 0):\(($0["inputDevices"] as? [Int]) ?? []):\(($0["outputDevices"] as? [Int]) ?? [])" }.joined(separator: "|")
         if procSig != lastProcSig {
             lastProcSig = procSig
             emit(["event": "processes.changed", "data": ["processes": procs]])
