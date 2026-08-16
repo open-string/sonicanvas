@@ -1026,16 +1026,15 @@ function computeLive(p, byId) {
 function drawFlows() {
   const field = $('#field');
   const svg = $('#flow-svg');
-  flowEls = {};
   if (!field || !svg) return;
   const svgBox = svg.getBoundingClientRect();
   if (!svgBox.width && !svgBox.height) return;
   const base = field.getBoundingClientRect();
-  svg.innerHTML = '';
   svg.setAttribute('width', field.scrollWidth);
   svg.setAttribute('height', field.scrollHeight);
+  const alive = new Set();
   const p = selectedProfile();
-  if (!p) return;
+  if (!p) { pruneFlows(alive); return; }
   const byId = new Map(p.nodes.map((n) => [n.id, n]));
   // 未生效配置不编译进核 —— 其用户连线一律无流（虚线待命）；红线是系统默认流
   // （应用默认输出/系统录音），与配置是否生效无关，按实际播放/录音状态绘制。
@@ -1060,11 +1059,12 @@ function drawFlows() {
           b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
         })
       : t('flow.fallback');
-    makeFlow(edge.id, {
+    upsertFlow(edge.id, {
       type: 'user', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted: edgeMuted || nodeMuted,
       stream: !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
+    alive.add(edge.id);
   }
 
   // 红线（系统默认音频流，不可删除；默认输出端口自动连接，不支持手动）：
@@ -1095,11 +1095,12 @@ function drawFlows() {
         if (!fromEl || !toEl) continue;
         const a = centerOf(fromEl, base);
         const b = centerOf(toEl, base);
-        makeFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
+        upsertFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
           label: t(origOn ? 'flow.vsysOn' : 'flow.vsysOff', { app: n.ref.name, dev: tNode.ref.name }),
           from: n.id, to: tNode.id, muted: !origOn, stream: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
+        alive.add(`vsys-${n.id}-${tNode.id}-${ch}`);
       }
     }
   }
@@ -1129,7 +1130,7 @@ function drawFlows() {
         const anchor = recPortEl ? centerOf(recPortEl, base) : appAnchor(appNode.id);
         if (!fromEl || !anchor) continue;
         const c1 = centerOf(fromEl, base);
-        makeFlow(`live-${a.pid}-${info.id}-${ch}`, {
+        upsertFlow(`live-${a.pid}-${info.id}-${ch}`, {
           type: 'live', x1: c1.x, y1: c1.y, x2: anchor.x, y2: anchor.y, svg,
           label: t(muted ? 'flow.liveOff' : 'flow.liveOn', {
             app: a.name, dev: info.name,
@@ -1138,9 +1139,11 @@ function drawFlows() {
           from: devNode.id, to: appNode.id, muted, hwId: info.id, stream: true,
           syncKey: `live-${a.pid}-${info.id}`,
         });
+        alive.add(`live-${a.pid}-${info.id}-${ch}`);
       }
     }
   }
+  pruneFlows(alive);
 }
 
 const portEl = (nodeId, dir, ch) => $(`[data-port="${nodeId}:${dir}:${ch}"]`);
@@ -1169,48 +1172,84 @@ function centerOf(el, base) {
 
 /** 连线对象：type ∈ user|vsys|live 决定颜色与点击行为（绿=用户可删，红=系统默认流）。
  *  stream = 音频流是否存在：存在 → 实线 + 流动动画；不存在 → 虚线灰（路径待命，无动画）。
- *  muted = 静音状态（决定灰/着色，与电平无关；也用于点击切换语义）。 */
-function makeFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
+ *  muted = 静音状态（决定灰/着色，与电平无关；也用于点击切换语义）。
+ *
+ *  retained-mode：EdgePool 按 key 复用 <g>（只更新 d/class/label/dot），
+ *  不随 render 全量重建 —— 悬停态跨渲染保留；动画相位/平滑电平（acc/disp）连续，
+ *  SSE 高频刷新（音量拖动、meters）不再闪烁归零。 */
+const edgePool = new Map(); // key -> { g, glow, path, hit }
+let poolSvg = null; // edgePool 当前挂载的 svg（renderMain 重建 svg 后整体失效）
+
+function upsertFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-  const g = document.createElementNS(SVGNS, 'g');
-  g.classList.add('flow-g');
-  if (muted) g.classList.add('line-muted');
-  if (!stream) g.classList.add('no-stream');
-  g.dataset.key = key;
-  g.dataset.flowType = type;
-  g.dataset.from = from || '';
-  g.dataset.to = to || '';
-  g.dataset.edgeId = edgeId;
-  g.dataset.label = label || '';
-  g.dataset.hwId = hwId === '' ? '' : String(hwId);
-  g.dataset.muted = muted ? '1' : '';
-  const glow = document.createElementNS(SVGNS, 'path');
+  if (poolSvg !== svg) { // svg 被重建（renderMain）→ 池内元素全部失效
+    for (const { g } of edgePool.values()) g.remove();
+    edgePool.clear();
+    poolSvg = svg;
+  }
+  let entry = edgePool.get(key);
+  if (!entry) {
+    const g = document.createElementNS(SVGNS, 'g');
+    g.classList.add('flow-g');
+    const glow = document.createElementNS(SVGNS, 'path');
+    glow.setAttribute('class', `flow-glow flow-${type}`);
+    const path = document.createElementNS(SVGNS, 'path');
+    path.setAttribute('class', `flow-path flow-${type}`);
+    const hit = document.createElementNS(SVGNS, 'path');
+    hit.setAttribute('class', 'flow-hit');
+    hit.setAttribute('tabindex', '0');
+    hit.setAttribute('role', 'button');
+    g.append(glow, path, hit);
+    g.dataset.key = key;
+    g.dataset.flowType = type;
+    g.dataset.from = from || '';
+    g.dataset.to = to || '';
+    g.dataset.edgeId = edgeId;
+    g.dataset.hwId = hwId === '' ? '' : String(hwId);
+    svg.appendChild(g);
+    entry = { g, glow, path, hit };
+    edgePool.set(key, entry);
+  }
+  const { g, glow, path, hit } = entry;
   glow.setAttribute('d', dstr);
-  glow.setAttribute('class', `flow-glow flow-${type}`);
-  const path = document.createElementNS(SVGNS, 'path');
   path.setAttribute('d', dstr);
-  path.setAttribute('class', `flow-path flow-${type}`);
-  const hit = document.createElementNS(SVGNS, 'path');
   hit.setAttribute('d', dstr);
-  hit.setAttribute('class', 'flow-hit');
-  hit.setAttribute('tabindex', '0');
-  hit.setAttribute('role', 'button');
+  g.classList.toggle('line-muted', muted);
+  g.classList.toggle('no-stream', !stream);
+  g.dataset.label = label || '';
+  g.dataset.muted = muted ? '1' : '';
   hit.setAttribute('aria-label', label || t('flow.conn'));
-  g.append(glow, path, hit);
-  if (stream) {
-    const dot = document.createElementNS(SVGNS, 'circle');
+  // 圆点只在有流时存在（虚线待命无动画）
+  let dot = g.querySelector('.flow-dot');
+  if (stream && !dot) {
+    dot = document.createElementNS(SVGNS, 'circle');
     dot.setAttribute('r', '2.6');
     dot.setAttribute('class', 'flow-dot');
     g.insertBefore(dot, hit);
+  } else if (!stream && dot) {
+    dot.remove();
+    dot = null;
   }
-  svg.appendChild(g);
-  if (!stream) return;
+  if (!stream) { delete flowEls[key]; return; }
   // acc = 流动相位（按帧推进）；disp = 平滑电平（只影响速度与辉度，不隐藏动画）；
   // syncKey = 同组连线（同一连接的各声道）共享相位 → 左右声道动画完全同步
   let h = 0;
   for (const ch of (syncKey || key)) h = (h * 31 + ch.charCodeAt(0)) % 997;
-  flowEls[key] = { g, path, glow, dot: g.querySelector('.flow-dot'), len: path.getTotalLength(), acc: h / 997, disp: 0 };
+  const prev = flowEls[key];
+  flowEls[key] = {
+    g, path, glow, dot,
+    len: path.getTotalLength(),
+    acc: prev?.acc ?? h / 997, // 保留旧相位 —— 路径未变时动画不跳变
+    disp: prev?.disp ?? 0,
+  };
+}
+
+/** 移除本轮不存在的连线（Profile 切换/边删除/红线消失）。 */
+function pruneFlows(aliveKeys) {
+  for (const [key, { g }] of edgePool) {
+    if (!aliveKeys.has(key)) { g.remove(); edgePool.delete(key); delete flowEls[key]; }
+  }
 }
 
 /** 已连接的端口加实心标记。 */
