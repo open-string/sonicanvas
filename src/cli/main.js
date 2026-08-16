@@ -375,7 +375,8 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       if (Object.keys(body).length === 0) throw new Error('nothing to set — pass e.g. --volume 0.5');
       const n = await api(`/api/profiles/${encodeURIComponent(key)}/nodes/${encodeURIComponent(nodeKey)}`, { method: 'PATCH', body });
       if (flags.json) return console.log(JSON.stringify(n, null, 2));
-      console.log(`node set: ${nodeLabel(n)} vol=${pct(n.params.volume)} ${n.params.muted ? 'MUTED' : 'live'}`);
+      const at = n.x !== undefined ? ` @(${n.x},${n.y})` : ''; // 移动过/有坐标时回显位置
+      console.log(`node set: ${nodeLabel(n)} vol=${pct(n.params.volume)}${at} ${n.params.muted ? 'MUTED' : 'live'}`);
     },
     async rm({ words }) {
       const [key, nodeKey] = words;
