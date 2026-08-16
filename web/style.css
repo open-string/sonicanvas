@@ -349,6 +349,10 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 
 .flow-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
 .flow-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+/* 键盘焦点指示：不加色命中区（14px 会显示成大矩形），改为可见线条加粗（与 hover 同视觉） */
+.flow-g:focus-within .flow-path, .flow-g:focus-within.flowing .flow-path { stroke-width: 3; }
+input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+input[type="checkbox"]:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 点击/键盘聚焦命中区都不着色（14px 宽的命中区会显示成大矩形框）；选中反馈只加粗可见线条 */
 .flow-hit:focus, .flow-hit:focus-visible { outline: none; stroke: transparent; }
 .flow-temp { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 5; opacity: 0.85; }

@@ -2768,6 +2768,19 @@ function openSettings(focusSection) {
   if (!layer || layer.getAttribute('aria-hidden') === 'false') return;
   layer.setAttribute('aria-hidden', 'false');
   renderSettings();
+  // Tab 焦点陷阱（与 popover 同款）：弹层内循环，不落到背景画布
+  layer.onkeydown = (e) => {
+    if (e.key !== 'Tab') return;
+    const focusables = $$('button, input, select, [tabindex]:not([tabindex="-1"])', layer)
+      .filter((x) => !x.disabled && x.tabIndex >= 0);
+    if (!focusables.length) return;
+    const i = focusables.indexOf(document.activeElement);
+    e.preventDefault();
+    focusables[(i + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length].focus();
+  };
+  // 焦点移入弹层（否则停在画布，Tab 陷阱够不着，焦点会跑到背景连线）
+  const card = layer.querySelector('.settings-card');
+  if (card) { card.setAttribute('tabindex', '-1'); card.focus({ preventScroll: true }); }
   if (focusSection) $(`#set-${focusSection}`, layer)?.scrollIntoView({ block: 'start' });
   clearInterval(settingsTimer);
   settingsTimer = setInterval(async () => {
@@ -2791,6 +2804,8 @@ function closeSettings() {
   const layer = $('#settings-layer');
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
+  layer.onkeydown = null;
+  $('#settings-btn')?.focus(); // 焦点回开启按钮（键盘流不断）
 }
 
 function permBadgeHtml(s) {
