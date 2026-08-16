@@ -1,5 +1,19 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v10.9 落地（流式录音 + 可访问性轮 · 2026-08-17）**：
+> - **RecordState 流式写盘（#5 落地）**：占位 WAV 头 + 音频线程只入小缓冲（ioLock，阈值 8192 帧）
+>   + writer 串行队列异步转 Int16 落盘 + 停止回填 RIFF/data 长度。取代全量驻内存 + 600s 截断：
+>   实测 29s 录音核 RSS 增量 0MB（旧 ~11MB）、WAV 头/时长/rms 完整（0.288 = tone 0.4×0.707）、
+>   时长上限消除；创建失败改为启动即报错（旧实现停止时才写盘、失败全丢）。
+> - **可访问性（Tab 走查 14 停留点审计）**：滑杆/复选/下拉 focus-visible 焦点环；连线聚焦 =
+>   可见线条 3px 加粗（保持 v9.1「不给 14px 命中区着色」约定）；设置弹层 Tab 焦点陷阱
+>   （此前 24 次 Tab 全部逃出到背景画布）+ 打开即移入焦点 + Esc/关闭焦点回开启按钮。
+> - 多 Profile 边界：10 行下拉滚动/当前高亮/末行可达 ✓；**重名 Profile 允许**（下拉以
+>   「N 节点 - M 连线」消歧，保持不改语义）；删除生效中 Profile 引擎/GUI 优雅回退（此前已验）。
+> - SIGILL 复现尝试（时间盒）：core dump 开启 + 26 轮 doctor/Profile 切换 churn —— 当前二进制
+>   零崩溃（emit autoreleasepool 修复后稳定性显著改善；此前崩溃均发生在旧二进制）。残留竞态
+>   未再复现，观察继续。
+>
 > **v10.8（长跑巡检轮续）**：
 > - **尝试修复换图拆除期核崩溃（SIGILL/SIGBUS，v9.2 已知残留）→ 失败回退**。崩溃报告定位：
 >   IOThread → render callback 内 EXC_BAD_ACCESS（IOProc 对 CoreOutput/CoreSource 为 passUnretained
