@@ -513,6 +513,9 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .port.orig:hover .pd { transform: none; background: var(--surface); }
 /* 默认输出 OFF 但仍在播放：端口灰显（0 数据流的锚点） */
 .port.orig.off .pd { border-color: var(--flow-dim); }
+/* 录音应用的输入端口（系统录音链路红线的锚点，同 orig 不可手动连线） */
+.port.rec .pd { border-color: rgba(240, 78, 94, 0.8); }
+.port.rec:hover .pd { transform: none; background: var(--surface); }
 
 .pnode-sub { font-size: 10px; color: var(--text-3); font-family: var(--mono); padding: 0 11px 2px; }
 .pnode-body { padding: 4px 11px 11px; display: flex; flex-direction: column; gap: 7px; }
@@ -657,8 +660,9 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
   background: rgba(76, 141, 255, 0.07); border: 1px solid rgba(76, 141, 255, 0.18); color: var(--text-2);
 }
 .pop-note b { color: var(--text); }
-/* 应用 tab 顶部的一行入口（未运行应用添加 / 返回运行列表） */
+/* 应用 tab 顶部的一行入口（未运行应用：点击弹出文件选择对话框） */
 .pop-sys {
+  cursor: pointer;
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
   margin: 6px 10px 8px; font-size: 11px; color: var(--text-3);
 }

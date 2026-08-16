@@ -1,5 +1,13 @@
 # 代码反馈（v9 · feedback 落地轮）
 
+> **v9.6 落地（文件选择 + 录音端口轮）**：
+> - 「应用未运行？+ 添加」改为**原生文件选择对话框**（POST /api/apps/pick：osascript choose file，
+>   默认目录 /Applications，UTI com.apple.application-bundle，单飞守卫，取消返回 {canceled}；
+>   body.path 直解析供测试/CLI）—— 替代上一轮的已安装列表扫描（/api/apps/installed 已移除）。
+> - **修复：录音应用看不到输入端口**。录音中的应用节点现在渲染输入端口（数量 = 实际录音声道，
+>   data-recport），系统录音链路红线锚定到端口（缺失时回退卡片左缘）——此前只有 REC 徽标、
+>   红线悬空锚在卡片边缘。实机验证：Audacity 录音中 2 端口 + 2 红线。
+>
 > **v9.5 落地（应用 tab 改造轮）**：
 > - 移除添加弹层应用 tab 的「想要捕获全部系统声音？启用系统声音捕获」入口及 pop-sys 相关代码
 >   （sysroute 能力保留在 CLI 与「捕获系统声音」模板，不由此入口触达）。

@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/api/server.js';
@@ -297,19 +297,25 @@ test('GUI 日志上报：POST /api/log 恒 ok（fire-and-forget 端点）', asyn
   assert.equal(empty.status, 200);
 });
 
-test('GET /api/apps/installed：文件系统扫描已安装应用（name=可执行名，path 含 .app）', async () => {
-  const { status, json } = await api('GET', '/api/apps/installed');
-  assert.equal(status, 200);
-  assert.equal(json.ok, true);
-  assert.ok(Array.isArray(json.data), '返回数组');
-  // 开发机上 /Applications 一定有应用；条目形状与排序校验
-  if (json.data.length > 0) {
-    for (const a of json.data.slice(0, 5)) {
-      assert.equal(typeof a.name, 'string');
-      assert.match(a.path, /\.app$/);
-    }
-    const names = json.data.map((a) => a.name);
-    assert.deepEqual(names, [...names].sort((x, y) => x.localeCompare(y)), '按名排序');
-    assert.equal(new Set(names).size, names.length, '按名去重');
-  }
+test('POST /api/apps/pick {path}：解析 .app 路径（CFBundleExecutable，回退 bundle 名）', async () => {
+  const home2 = mkdtempSync(join(tmpdir(), 'wavway-pick-'));
+  // XML plist（plutil 可读）
+  const appDir = join(home2, 'FakePick.app');
+  mkdirSync(join(appDir, 'Contents'), { recursive: true });
+  writeFileSync(join(appDir, 'Contents', 'Info.plist'),
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>PickMe</string></dict></plist>');
+  const ok1 = await api('POST', '/api/apps/pick', { path: appDir });
+  assert.equal(ok1.status, 200);
+  assert.deepEqual(ok1.json.data, { name: 'PickMe', path: appDir });
+  // 无 Info.plist → 回退 bundle 文件名
+  const appDir2 = join(home2, 'NoPlist.app');
+  mkdirSync(appDir2, { recursive: true });
+  const ok2 = await api('POST', '/api/apps/pick', { path: appDir2 });
+  assert.equal(ok2.json.data.name, 'NoPlist');
+  // 非 .app / 不存在 → 400
+  const bad1 = await api('POST', '/api/apps/pick', { path: join(home2, 'foo.txt') });
+  assert.equal(bad1.status, 400);
+  const bad2 = await api('POST', '/api/apps/pick', { path: '/Applications/Nope.app' });
+  assert.equal(bad2.status, 400);
+  rmSync(home2, { recursive: true, force: true });
 });

@@ -5,7 +5,26 @@ import { join, extname, normalize, dirname } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
-import { listPhysical, listApps, listInstalledApps } from '../core/physical.js';
+import { listPhysical, listApps, resolveAppBundle } from '../core/physical.js';
+import { execFile as pexecFile } from 'node:child_process';
+import { promisify as ppromisify } from 'node:util';
+const prun = ppromisify(pexecFile);
+let appPickBusy = false; // 文件选择对话框单飞守卫
+
+/** 应用选择对话框（单飞：同一时刻最多一个，daemon 宿主进程弹出）。
+ *  AppleScript choose file 类型用 UTI；取消返回 null。超时 5 分钟。 */
+async function pickAppBundleDialog() {
+  const script = 'POSIX path of (choose file of type {"com.apple.application-bundle"} '
+    + 'with prompt "选择要添加的应用" default location (POSIX file "/Applications"))';
+  try {
+    const { stdout } = await prun('osascript', ['-e', script], { timeout: 300_000 });
+    const path = stdout.trim();
+    return path || null;
+  } catch (err) {
+    if (/(-128|cancel|取消)/i.test(String(err.stderr || err.message))) return null; // 用户取消
+    throw err;
+  }
+}
 import { createPerms } from '../core/perms.js';
 
 const MIME = {
@@ -72,8 +91,19 @@ const ROUTES = [
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
-  // 已安装应用（文件系统扫描 /Applications + ~/Applications）—— 供“未运行应用”上画布
-  ['GET', /^\/api\/apps\/installed$/, async (c) => ok(await listInstalledApps())],
+  // 应用选择：body.path 直接解析（测试/CLI）；否则弹原生文件选择对话框（默认 /Applications）
+  ['POST', /^\/api\/apps\/pick$/, async (c) => {
+    if (c.body?.path) return ok(await resolveAppBundle(c.body.path));
+    if (appPickBusy) throw new Error('文件选择窗口已打开，请先完成或取消');
+    appPickBusy = true;
+    try {
+      const path = await pickAppBundleDialog();
+      if (!path) return ok({ canceled: true });
+      return ok(await resolveAppBundle(path));
+    } finally {
+      appPickBusy = false;
+    }
+  }],
   // 权限（TCC）：状态查询 / 发起授权请求（触发系统弹窗）/ 打开系统设置对应隐私面板
   ['GET', /^\/api\/permissions$/, async (c) => ok(await c.perms.status())],
   ['POST', /^\/api\/permissions\/request$/, async (c) => ok(await c.perms.request(c.body?.kind))],

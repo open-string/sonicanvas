@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
-import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
@@ -11,14 +10,11 @@ const run = promisify(execFile);
 const CACHE_MS = 5000;
 let cache = { ts: 0, inputs: null, outputs: null };
 
-/* ---------------- 已安装应用（文件系统扫描，供“未运行应用”上画布） ---------------- */
-
-const INSTALLED_CACHE_MS = 60_000;
-let installedCache = { ts: 0, apps: null };
+/* ---------------- 应用包解析（“未运行应用”经文件选择上画布） ---------------- */
 
 /** 读 .app 的可执行名（= CoreAudio 进程表里的应用名，路由按它绑定）。
  *  Info.plist 常为二进制 plist —— 用系统 plutil 转 raw；失败回退 bundle 文件名。 */
-async function bundleExecutable(appPath, fallback) {
+async function bundleExecutable(appPath) {
   try {
     const { stdout } = await run('plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', join(appPath, 'Contents', 'Info.plist')], { timeout: 2000 });
     const name = stdout.trim();
@@ -27,24 +23,13 @@ async function bundleExecutable(appPath, fallback) {
   return basename(appPath).replace(/\.app$/i, '');
 }
 
-/** 扫描 /Applications 与 ~/Applications 下的 .app：[{name, path}]，按名排序去重。
- *  结果缓存 60s（每应用一次 plutil，首次扫描数秒）。 */
-export async function listInstalledApps() {
-  if (installedCache.apps && Date.now() - installedCache.ts < INSTALLED_CACHE_MS) return installedCache.apps;
-  const dirs = ['/Applications', join(homedir(), 'Applications')];
-  const paths = [];
-  for (const dir of dirs) {
-    let entries;
-    try { entries = await readdir(dir); } catch { continue; }
-    for (const e of entries) if (e.endsWith('.app')) paths.push(join(dir, e));
-  }
-  const names = await Promise.all(paths.map(async (p) => ({ name: await bundleExecutable(p), path: p })));
-  const seen = new Set();
-  const apps = names
-    .filter((a) => a.name && !seen.has(a.name) && seen.add(a.name))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  installedCache = { ts: Date.now(), apps };
-  return apps;
+/** 解析用户选择的 .app 路径 → {name, path}。校验绝对路径 + .app 后缀 + 存在。 */
+export async function resolveAppBundle(rawPath) {
+  const path = String(rawPath || '').trim().replace(/\/+$/, '');
+  if (!path.startsWith('/') || !/\.app$/i.test(path)) throw new Error('请选择一个应用（.app）');
+  const st = await stat(path).catch(() => null);
+  if (!st?.isDirectory()) throw new Error(`应用不存在：${path}`);
+  return { name: await bundleExecutable(path), path };
 }
 
 function slug(name, suffix) {

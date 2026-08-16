@@ -195,7 +195,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `POST /api/profiles/:id/activate` | 激活（等价 PATCH {active:true}） |
 | `GET /api/physical?refresh=1` | 设备表（refresh 走核内 `core.devices`；无核=空表） |
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
-| `GET /api/apps/installed` | 已安装应用（/Applications + ~/Applications 扫描，name=CFBundleExecutable，60s 缓存）—— 未运行应用上画布 |
+| `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile） |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |

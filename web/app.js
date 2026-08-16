@@ -30,8 +30,6 @@ const state = {
   recordings: [],
   levels: {},
   addTab: 'device',
-  addAppMode: 'running', // 应用 tab 视图：running = 运行中列表 / installed = 已安装（未运行也能加）
-  installedApps: null, // /api/apps/installed 缓存：[{name, path}]
   perms: null, // /api/permissions：{available, mic, audioCapture}
 };
 
@@ -575,6 +573,13 @@ function sourceCardHtml(n, p) {
   if (app) {
     const origOn = n.ref.muteOriginal !== true;
     const playing = !!appInfo?.playing;
+    // 录音中的应用：输入端口 = 实际录音声道（系统录音链路红线的锚点，不可手动连线）
+    const recInfo = appInfo?.recording ? ((appInfo.inputDeviceInfo || [])[0] ?? null) : null;
+    const recCh = Math.min(recInfo?.channels || 2, MAX_GUI_PORTS);
+    const recPorts = recInfo ? `<div class="ports pr-in">${Array.from({ length: Math.max(1, recCh) }, (_, ch) => `
+      <span class="port orig rec dir-in" data-recport="${n.id}:${ch}" title="${t('app.recPort', { n: ch + 1 })}">
+        <span class="pd"></span><span class="pl">${ch + 1}</span>
+      </span>`).join('')}</div>` : '';
     // 默认输出端口：播放中显示（开=红 / 关=灰）；无播放 = 无系统流 → 端口与连线隐藏。
     // 自动连线到输出设备，不支持手动连接。
     const origPorts = playing ? `<div class="ports pr-out">${[0, 1].map((ch) => `
@@ -593,6 +598,7 @@ function sourceCardHtml(n, p) {
     </div>
     <div class="layer-divider" title="${t('app.divider')}"></div>
     <div class="app-taps-layer">
+      ${recPorts}
       ${portsHtml(n, 'out')}
       ${volRowHtml({
         vol, muted, ariaName: n.ref?.name, muteTitle: t('app.muteTitle'),
@@ -977,7 +983,8 @@ function drawFlows() {
       const chans = Math.max(1, Math.min(info.channels || 2, outPorts(devNode)));
       for (let ch = 0; ch < chans; ch++) {
         const fromEl = portEl(devNode.id, 'out', ch);
-        const anchor = appAnchor(appNode.id);
+        const recPortEl = $(`[data-recport="${appNode.id}:${ch}"]`);
+        const anchor = recPortEl ? centerOf(recPortEl, base) : appAnchor(appNode.id);
         if (!fromEl || !anchor) continue;
         const c1 = centerOf(fromEl, base);
         makeFlow(`live-${a.pid}-${info.id}-${ch}`, {
@@ -1553,7 +1560,6 @@ async function openAddPopover(selector, tab) {
   const anchor = $(selector);
   if (!anchor) return;
   if (tab) state.addTab = tab;
-  state.addAppMode = 'running';
   popSearch = '';
   const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover });
   const search = $('.pop-search', el);
@@ -1633,32 +1639,14 @@ function addBodyHtml() {
       || `<div class="pop-empty">${t('add.noPlugin')}</div>`;
   }
   if (state.addTab === 'app') {
-    if (state.addAppMode === 'installed') {
-      const installed = (state.installedApps || []).filter((a) => a.name.toLowerCase().includes(q));
-      return `
-    <div class="pop-sys">
-      <b data-action="app-running-view" role="button" tabindex="0">${t('add.backToRunning')}</b>
-    </div>
-    ${state.installedApps === null ? `<div class="pop-empty">${t('add.loadingInstalled')}</div>` : installed.map((a) => {
-      const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
-      return popoverRow({
-        icon: ICON.app, name: a.name, meta: t('add.metaInstalled'),
-        state: !node ? 'add' : (node.params?.pinned ? 'unpin' : 'pin'),
-        data: node
-          ? { 'data-action': 'pin-row', 'data-ids': node.id }
-          : { 'data-action': 'add-app', 'data-ref-name': esc(a.name) },
-      });
-    }).join('')}
-    ${state.installedApps !== null && !installed.length ? `<div class="pop-empty">${t('add.noInstalled')}</div>` : ''}`;
-    }
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
       .filter((a) => settings.selfNode || !isSelfApp(a.name));
     return `
-    <div class="pop-sys">
+    <div class="pop-sys pop-sys-pick" data-action="app-pick" role="button" tabindex="0" title="${t('add.pickHint')}">
       <span>${t('add.notRunningHint')}</span>
-      <b data-action="app-installed-view" role="button" tabindex="0">+ ${t('common.add')}</b>
+      <b>+ ${t('common.add')}</b>
     </div>
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
@@ -1921,33 +1909,25 @@ document.addEventListener('click', async (e) => {
   if (action === 'add-tab') {
     if (!popover) return;
     state.addTab = el.dataset.tab;
-    state.addAppMode = 'running'; // 切 tab 回到运行中列表
     popSearch = '';
     const s = $('.pop-search', popover.el);
     if (s) s.value = '';
     renderPopover();
     return;
   }
-  if (action === 'app-installed-view') {
+  if (action === 'app-pick') {
     if (!popover) return;
-    state.addAppMode = 'installed';
-    popSearch = '';
-    const s = $('.pop-search', popover.el);
-    if (s) s.value = '';
-    refreshPopoverBody();
-    if (state.installedApps === null) {
-      state.installedApps = await api('GET', '/api/apps/installed').catch(() => []);
-      refreshPopoverBody();
-    }
-    return;
-  }
-  if (action === 'app-running-view') {
-    if (!popover) return;
-    state.addAppMode = 'running';
-    popSearch = '';
-    const s = $('.pop-search', popover.el);
-    if (s) s.value = '';
-    refreshPopoverBody();
+    closePopover();
+    toast(t('add.pickHint'));
+    const res = await doAction(() => api('POST', '/api/apps/pick', {}));
+    if (!res || res.canceled || !res.name || !p) return;
+    await doAction(async () => {
+      const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: 36, y: 36 + cnt * 168 });
+      toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+    });
     return;
   }
   if (action === 'pin-row') {

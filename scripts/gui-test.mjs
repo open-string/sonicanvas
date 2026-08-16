@@ -177,21 +177,18 @@ await page.waitForTimeout(400);
 const bodyText = await page.locator('.popover').innerText();
 ok('[弹层·应用] 无系统声音捕获入口', !/system audio|系统声音/i.test(bodyText), bodyText.slice(0, 60).replace(/\n/g, ' '));
 ok('[弹层·应用] 有未运行应用入口', /not running/i.test(bodyText));
-await page.click('[data-action="app-installed-view"]');
-await page.waitForTimeout(2500); // 首次文件系统扫描（plutil）
-const installedRows = await page.locator('.pop-item').count();
-ok('[弹层·应用] 已安装应用列表', installedRows >= 5, String(installedRows));
-ok('[弹层·应用] 返回运行中入口', (await page.locator('[data-action="app-running-view"]').count()) === 1);
-await page.screenshot({ path: join(SHOT_DIR, 'add-installed-apps-en-light.png') });
-// 添加一个已安装（未运行）应用 → 画布出现节点（按可执行名绑定）
-const firstInstalled = await page.locator('.pop-item[data-state="add"] .pi-name').first().textContent();
+await page.screenshot({ path: join(SHOT_DIR, 'add-app-tab-en-light.png') });
+// 文件选择：拦截 /api/apps/pick（headless 无法弹真对话框），返回固定应用
+await page.route('**/api/apps/pick', async (route) => {
+  await route.fulfill({ json: { ok: true, data: { name: 'PickedApp', path: '/Applications/PickedApp.app' } } });
+});
 const nodesBefore = await page.locator('.card, .pnode').count();
-await page.locator('.pop-item[data-state="add"]').first().click();
-await page.waitForTimeout(900);
+await page.click('[data-action="app-pick"]');
+await page.waitForTimeout(1200);
 const nodesAfter = await page.locator('.card, .pnode').count();
-const addedCard = await page.locator(`.card.kind-application:has-text("${firstInstalled?.trim()}")`).count();
-ok('[弹层·应用] 添加未运行应用上画布', nodesAfter === nodesBefore + 1 && addedCard >= 1, `${firstInstalled} ${nodesBefore}->${nodesAfter}`);
-await page.keyboard.press('Escape');
+const addedCard = await page.locator('.card.kind-application:has-text("PickedApp")').count();
+ok('[弹层·应用] 文件选择添加未运行应用上画布', nodesAfter === nodesBefore + 1 && addedCard >= 1, `${nodesBefore}->${nodesAfter}`);
+await page.unroute('**/api/apps/pick');
 
 /* ---- 静音行为统一：节点静音后卡片不变灰、有流连线保持实线、静音同色变浅 ---- */
 await openWith({ lang: 'zh', theme: 'dark' });
