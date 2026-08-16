@@ -155,7 +155,7 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | `tone.start` / `source.stop` | | 测试音 / 停端点 |
 | `output.start` / `output.stop` | key,hwId,channels | 播放端点 |
 | `mix.set` | nodes+edges | **原子替换**执行图（见 3.4） |
-| `record.start` / `record.stop` | key,file,channels | 核内录音→WAV |
+| `record.start` / `record.stop` | key,file,channels | 核内录音→WAV（**流式写盘**：启动即建文件+占位头，音频线程只入小缓冲、writer 队列异步转 Int16 落盘，停止回填 RIFF/data 长度；创建失败启动即报错；无时长上限） |
 | `device.control` | hwId,scope,volume?,mute? | 系统设备音量/静音统一入口（scope=input 的 mute = 声卡输入静音） |
 
 事件（`{event, data}` 主动推送）：
@@ -199,6 +199,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile） |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |
+| `GET /api/record/files`、`POST /api/record/reveal` `{file}` | 最近录音：recordings 目录新→旧 20 条（名称/大小/mtime）；reveal 在 Finder 定位（仅目录内 .wav，防路径穿越）—— GUI 录音机节点「最近录音」弹层入口 |
 | `GET /api/permissions` | TCC 状态（不弹窗）：`{available, mic, audioCapture}` |
 | `POST /api/permissions/request` `{kind}` | 发起授权请求（触发系统弹窗，阻塞至应答，~200s 超时） |
 | `POST /api/permissions/open-settings` `{kind}` | 打开系统设置对应隐私面板（白名单深链，供被拒后引导） |

@@ -40,7 +40,7 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 ## 快速开始
 
 ```bash
-npm test                          # 88 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点/tone 图构造）
+npm test                          # 96 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点/tone 图构造）
 npm run test:gui                  # GUI 回归（密闭 fake-helper daemon + Playwright 无头，需 playwright）
 node bin/wavway.js serve          # daemon + GUI: http://127.0.0.1:7788
 wavway dsp-test                   # Swift 核进程内 DSP 自检（混音/滤波/静音/输入增益，无需 CoreAudio）
