@@ -288,6 +288,35 @@ await page.waitForTimeout(1200);
 const cvTotalAfter = await page.locator('.card, .pnode').count();
 ok('[框选] Delete 批删', cvTotalAfter === cvTotalBefore - selCount, `${cvTotalBefore}->${cvTotalAfter}`);
 
+/* ---- 停用配置：节点不变灰；用户连线 = 正常颜色虚线（无流待命，未编译进核） ---- */
+await page.evaluate(async () => {
+  await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Idle2' }) });
+  const j = await (await fetch('/api/profiles')).json();
+  const idle = j.data.profiles.find((p) => p.name === 'Idle2');
+  await fetch(`/api/profiles/${idle.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active: true }) });
+});
+await page.waitForTimeout(900); // SSE：Demo 变为未生效
+await page.click('#profile-select');
+await page.waitForTimeout(300);
+await page.locator('.pr-row', { hasText: 'Demo' }).first().click();
+await page.waitForTimeout(800);
+const offOpacity = await page.$eval('.card', (el) => getComputedStyle(el).opacity);
+ok('[停用] 节点不变灰', offOpacity === '1', offOpacity);
+const offLines = await page.$$eval('.flow-g', (gs) => gs.map((g) => {
+  const path = g.querySelector('.flow-path');
+  return { type: g.dataset.flowType, dash: getComputedStyle(path).strokeDasharray, stroke: getComputedStyle(path).stroke, op: getComputedStyle(path).opacity };
+}));
+const userOff = offLines.filter((l) => l.type === 'user');
+ok('[停用] 用户连线虚线待命（正常颜色）', userOff.length > 0 && userOff.every((l) => l.dash !== 'none' && l.stroke === 'rgb(61, 220, 132)'), JSON.stringify(userOff.slice(0, 2)));
+await page.evaluate(async () => {
+  const j = await (await fetch('/api/profiles')).json();
+  const demo = j.data.profiles.find((p) => p.name === 'Demo');
+  const idle = j.data.profiles.find((p) => p.name === 'Idle2');
+  await fetch(`/api/profiles/${demo.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active: true }) });
+  await fetch(`/api/profiles/${idle.id}`, { method: 'DELETE' });
+});
+await page.waitForTimeout(900); // SSE：Demo 恢复生效
+
 /* ---- 多端同步：第二个页面（本地 meters=false 起步）实时应用第一页的偏好改动 ---- */
 await page.evaluate(() => fetch('/api/preferences', {
   method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meters: false }),

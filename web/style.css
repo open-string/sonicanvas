@@ -343,9 +343,9 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
   pointer-events: none;
 }
 #field .canvas-empty b { color: var(--text-2); font-weight: 600; }
+/* 停用配置：节点与连线的显示与生效配置同一套规则（v10.1）——
+   节点不变灰；用户连线因未编译进核而无流 = 正常颜色虚线待命；红线按实际播放/录音绘制 */
 #profile-off-veil { position: absolute; inset: 0; pointer-events: none; display: none; }
-#field.profile-off .card, #field.profile-off .pnode { opacity: 0.45; filter: saturate(0.5); }
-#field.profile-off .flow-path { stroke-dasharray: 4 6; }
 
 .flow-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
 .flow-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }

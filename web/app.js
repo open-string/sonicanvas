@@ -1013,7 +1013,9 @@ function drawFlows() {
   const p = selectedProfile();
   if (!p) return;
   const byId = new Map(p.nodes.map((n) => [n.id, n]));
-  const live = computeLive(p, byId);
+  // 未生效配置不编译进核 —— 其用户连线一律无流（虚线待命）；红线是系统默认流
+  // （应用默认输出/系统录音），与配置是否生效无关，按实际播放/录音状态绘制。
+  const live = isActive(p) ? computeLive(p, byId) : new Map();
 
   // 绿线：用户创建的音频流（profile.edges）。点击 = 静音/恢复；悬停 = 断开按钮。
   // 流存在（上游 live 且未静音）= 实线 + 动画（有信号着色，0 数据灰）；无流 = 虚线。

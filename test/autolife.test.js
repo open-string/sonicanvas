@@ -290,3 +290,26 @@ test('红线锚点设备不宽限回收：播放去向/默认输出设备在活�
   const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
   assert.ok(nodeOf(cur, (n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out'), '红线锚点设备未被宽限回收');
 });
+
+test('AutoLife 自动节点不覆盖既有节点（落位扫描空位）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Spot', active: true });
+  // 手动堵住左泳道顶部（BlackHole Fake 输入，pinned）—— 自动节点须另找空位
+  await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_blackhole_fake_in', name: 'BlackHole Fake (Input)' }, pinned: true, x: 36, y: 36 });
+  const got = await waitFor(async () => {
+    const cur = (await api('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+    const has = (pred) => cur.nodes.some(pred);
+    return has((n) => n.kind === 'application' && n.ref.name === 'FakeMusic')
+      && has((n) => n.kind === 'input' && n.ref.id === 'hw_fake_mic_in') ? cur : null;
+  }, 8000);
+  assert.ok(got, '自动节点出现');
+  // 两两不重叠（与服务端 estW/estH 同源的矩形估计）
+  const GAP = 14;
+  const rs = got.nodes.map((n) => ({ id: n.id, x: n.x ?? 0, y: n.y ?? 0, w: 230, h: n.kind === 'application' ? 230 : 160 }));
+  const bad = [];
+  for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+    const a = rs[i], b = rs[j];
+    if (a.x < b.x + b.w + GAP && b.x < a.x + a.w + GAP && a.y < b.y + b.h + GAP && b.y < a.y + a.h + GAP) bad.push([a.id, b.id]);
+  }
+  assert.deepEqual(bad, [], `自动落位无重叠：${JSON.stringify(bad)}`);
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
