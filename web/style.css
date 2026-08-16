@@ -402,8 +402,12 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 .layer-divider { border-top: 1px dashed var(--line-strong); margin: 2px 0 8px; }
 .card.kind-application .app-taps-layer { position: relative; } /* taps 端口/送音端口的定位锚 */
-/* 端口随所在层定位（.ports 基类为绝对定位，锚点变为各层容器） */
+/* 端口随所在层定位（.ports 基类为绝对定位，锚点变为各层容器）。
+   补回卡片内边距（右 18px / 左 20px），使端口与其他节点一样悬出边框 10px */
 .card.kind-application .app-orig-row .ports { top: 50%; }
+.card.kind-application .app-orig-row .ports.pr-out,
+.card.kind-application .app-taps-layer .ports.pr-out { right: -28px; }
+.card.kind-application .app-taps-layer .ports.pr-in { left: -30px; }
 .card.kind-application .app-taps-layer .ports { top: 42%; }
 /* 原输出端口：系统默认流（红色系），仅作红连线锚点，不可连线 */
 .port.orig { cursor: default; }
