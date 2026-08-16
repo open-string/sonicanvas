@@ -1,6 +1,6 @@
 import { createServer as httpCreateServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
-import { copyFileSync } from 'node:fs';
+import { readFileSync, copyFileSync } from 'node:fs';
 import { join, extname, normalize, dirname } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
@@ -39,9 +39,11 @@ const MIME = {
 
 const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
+const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
 const ROUTES = [
   ['GET', /^\/api\/health$/, (c) => ok({
-    ok: true, app: 'wavway', version: 3,
+    ok: true, app: 'wavway', version: 3, appVersion: APP_VERSION,
     profiles: c.engine.profiles.size,
     activeProfileId: c.engine.activeProfileId,
     hardware: !!c.hardware?.started,

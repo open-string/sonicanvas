@@ -45,7 +45,8 @@ export class AudioCore {
     this.appPids = new Map(); // 应用名 -> 当前 pid
     this._resolvedPids = new Map(); // 应用节点 id -> 已挂载 pid
     this._activeRecs = new Map(); // nodeId -> {key, startedAt}
-    this.defaults = null; // {input, output} 硬件 id（hello + defaults.changed 维护）
+    this.defaults = null; // {input, output} 硬件 id（hello + defaults.changed 事件维护）
+    this.coreVersion = null; // 核协议版本（core.hello 上报）
     this.appListAt = 0; // appList 最后更新时间（/api/apps 缓存判断）
   }
 
@@ -78,6 +79,7 @@ export class AudioCore {
     this.devices = hello.devices || [];
     this.defaults = hello.defaults || null;
     this.corePid = hello.pid || null; // 音频核自身 —— 进程表里过滤掉（它永远在录音/播放）
+    this.coreVersion = hello.version ?? null; // 核协议版本（设置「关于」展示）
     this.ready = true;
     if (!this._wired) {
       // 图变更 → 重新编译（进程生命周期内只挂一次，重启监督不会重复注册）
@@ -704,6 +706,7 @@ export class AudioCore {
       mode: 'core',
       available: this.available,
       started: !!this.started,
+      version: this.coreVersion,
       rate: 48000,
       coreaudioDevices: this.devices.map((d) => ({ id: d.id, name: d.name, inputs: d.inputs, outputs: d.outputs })),
       captures: [...this.coreSources.entries()].map(([key, spec]) => ({

@@ -268,7 +268,7 @@ function reportGuiError(err) {
 /* ---------------- data ---------------- */
 
 async function loadAll() {
-  const [snap, physical, apps, hardware, sysAudio, recs, perms] = await Promise.all([
+  const [snap, physical, apps, hardware, sysAudio, recs, perms, health] = await Promise.all([
     api('GET', '/api/profiles'),
     api('GET', '/api/physical'),
     api('GET', '/api/apps'),
@@ -276,6 +276,7 @@ async function loadAll() {
     api('GET', '/api/system-audio').catch(() => null),
     api('GET', '/api/record/status').catch(() => []),
     api('GET', '/api/permissions').catch(() => null),
+    api('GET', '/api/health').catch(() => null),
   ]);
   applySnapshot(snap);
   state.physical = physical;
@@ -284,6 +285,7 @@ async function loadAll() {
   state.sysAudio = sysAudio;
   state.recordings = recs || [];
   state.perms = perms;
+  state.appVersion = health?.appVersion || null;
   ensureSelection();
 }
 
@@ -2773,9 +2775,9 @@ function renderSettings() {
         </section>
         <section id="set-about">
           <h3>${t('settings.about')}</h3>
-          <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(String(hw.version ?? '—'))}</code></div>
+          <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(state.appVersion || '—')}</code></div>
+          <div class="st-kv"><span>${t('settings.core')}</span><code>${hw.available ? (hw.started ? t('settings.coreRunning', { rate: hw.rate ?? '' }) : t('settings.coreIdle')) : t('settings.coreUnavailable')}${hw.version != null ? ` · ${t('settings.coreProto')} v${esc(String(hw.version))}` : ''}</code></div>
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
-          <div class="st-kv"><span>${t('settings.core')}</span><code>${hw.available ? (hw.started ? t('settings.coreRunning', { rate: hw.rate ?? '' }) : t('settings.coreIdle')) : t('settings.coreUnavailable')}</code></div>
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
