@@ -2335,7 +2335,10 @@ document.addEventListener('click', async (e) => {
     const active = state.recordings.some((r) => r.nodeId === nodeId);
     if (active) {
       await doAction(async () => {
-        const res = await api('POST', '/api/record/stop', { nodeId, file: `wavway-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.wav` });
+        const pad = (x) => String(x).padStart(2, '0');
+        const d = new Date();
+        const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+        const res = await api('POST', '/api/record/stop', { nodeId, file: `wavway-${stamp}.wav` });
         state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
         if (res?.wav) toast(t('rec.saved', { file: `<code>${esc(res.wav.file)}</code>` }));
         else toast(t('rec.stopped'));

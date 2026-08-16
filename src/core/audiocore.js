@@ -541,7 +541,7 @@ export class AudioCore {
     const candidates = [...consumers].filter((id) => graph.nodes.some((n) => n.key === id));
     if (!candidates.length) throw new Error('profile has no wired inputs; connect a source first');
     const key = `tone:${Date.now()}`;
-    graph.nodes.push({ key, kind: 'source', channels: 2, inChannels: 0, gain: amp, muted: false, mono: false });
+    graph.nodes.push({ key, kind: 'source', source: key, channels: 2, inChannels: 0, gain: amp, muted: false, mono: false });
     for (const nodeId of candidates) {
       const target = graph.nodes.find((n) => n.key === nodeId);
       const inCh = target ? target.inChannels : 2;

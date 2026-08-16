@@ -412,3 +412,25 @@ test('engine: pinned 标记 — 手动添加的节点不会被自动隐藏逻辑
   e.updateNode(p.id, pinned.id, { pinned: false });
   assert.equal(e.resolveProfile(p.id).nodes.find((n) => n.id === pinned.id).params.pinned, false, '可取消 pinned');
 });
+
+test('audiocore: tone 注入的图节点带 source 键（核内 driveMix 靠它找源，缺失即无声）', async () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'ToneGraph', active: true });
+  const mic = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic_in', name: 'Mic (Input)' }, pinned: true });
+  const mix = e.addNode(p.id, { kind: 'mixer', pinned: true });
+  e.addEdge(p.id, { from: { node: mic.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  const { AudioCore } = await import('../src/core/audiocore.js');
+  const sets = [];
+  const core = new AudioCore(e, { helperCmd: ['x'], logger: () => {} });
+  core.call = async (method, params) => {
+    if (method === 'mix.set') sets.push(params);
+    return {};
+  };
+  await core.tone(p.id, { ms: 50 });
+  const toneSet = sets.find((s) => s.nodes.some((n) => n.key.startsWith('tone:')));
+  assert.ok(toneSet, 'mix.set 收到含 tone 节点的图');
+  const toneNode = toneSet.nodes.find((n) => n.key.startsWith('tone:'));
+  assert.equal(toneNode.source, toneNode.key, 'tone 节点必须带 source（否则核内拉不到 tone 源，静音）');
+  const toneEdges = toneSet.edges.filter((ed) => ed.from.node === toneNode.key);
+  assert.ok(toneEdges.length >= 1, 'tone 边存在');
+});
