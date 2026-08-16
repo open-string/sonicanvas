@@ -35,7 +35,24 @@ const ROUTES = [
   ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => ok(c.engine.addNode(c.params[0], c.body), 201)],
   ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.updateNode(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.removeNode(c.params[0], c.params[1]))],
-  ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => ok(c.engine.addEdge(c.params[0], c.body), 201)],
+  ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => {
+    // 技术可行性校验：设备源/目标必须能解析到真实硬件（核内设备表），否则拒绝 ——
+    // 不建立永远无声的连线；应用节点不在运行时允许连接（期望流，虚线待命，应用启动即接通）
+    if (c.hardware?.ready) {
+      const profile = c.engine.resolveProfile(c.params[0]);
+      const spec = c.body || {};
+      const node = (id) => profile?.nodes.find((n) => n.id === id);
+      const from = node(spec.from?.node);
+      const to = node(spec.to?.node);
+      if (from && (from.kind === 'input' || from.kind === 'system') && !c.hardware.findInput(from.ref?.id, from.ref?.name)) {
+        throw new Error(`无法建立音频流：输入设备「${from.ref?.name || from.ref?.id}」不存在（可能已移除）`);
+      }
+      if (to && to.kind === 'device' && !c.hardware.findOutput(to.ref?.id, to.ref?.name)) {
+        throw new Error(`无法建立音频流：输出设备「${to.ref?.name || to.ref?.id}」不存在（可能已移除）`);
+      }
+    }
+    return ok(c.engine.addEdge(c.params[0], c.body), 201);
+  }],
   ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.updateEdge(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],

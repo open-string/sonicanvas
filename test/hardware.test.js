@@ -133,6 +133,25 @@ test('连线静音（muted edge）：编译期跳过，恢复后重新发声', a
   assert.ok(tapData.nodes[p.nodes.find((n) => n.kind === 'device').id].in > 0, '恢复后正常');
 });
 
+test('连线技术可行性校验：不存在的设备拒绝建立（提示无法连接，不产生无声连线）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Reject' });
+  // 节点可以建（配置保留），但连线时校验设备在核内可解析
+  const ghostIn = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_ghost_in', name: 'Ghost (Input)' }, pinned: true });
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', pinned: true });
+  const fail1 = await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: ghostIn.id, ch: 0 }, to: { node: mix.id, ch: 0 } }).catch((e) => e);
+  assert.match(fail1.message, /无法建立音频流.*输入设备/);
+
+  const ghostOut = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_ghost_out', name: 'Ghost (Output)' }, pinned: true });
+  const fail2 = await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: mix.id, ch: 0 }, to: { node: ghostOut.id, ch: 0 } }).catch((e) => e);
+  assert.match(fail2.message, /无法建立音频流.*输出设备/);
+
+  // 真实设备不受影响
+  const mic = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, pinned: true });
+  const okEdge = await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: mic.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  assert.ok(okEdge.id.startsWith('ed_'));
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
 test('tone 经音频核注入（仅生效 Profile），整条链路电平上升', async () => {
   const profiles = (await api('GET', '/api/profiles')).profiles;
   const p = profiles.find((x) => x.name === 'HW Pass');

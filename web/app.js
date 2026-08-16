@@ -749,10 +749,10 @@ async function autoWire(profileId, node) {
 const SVGNS = 'http://www.w3.org/2000/svg';
 let flowEls = {}; // key -> { g, path, glow, dot, len, phase, fromNode }
 
-/** 节点是否真的有音频流（连线动画据此显示）：
- *  应用节点 = 正在播放（有 tap 流）；input/system = 采集端点常驻；
- *  处理节点 = 上游任一未静音连线来自 live 节点；节点静音 = 无流。
- *  已激活的流即使数据全 0（静音音频）也保持流动。 */
+/** 节点是否真的有音频流（图真实反映：实线 = 流已建立，虚线 = 期望流）：
+ *  应用节点 = 正在播放（有 tap 流）；input/system = 设备在核内可解析（采集端点随编译建立）；
+ *  输出设备 = 设备可解析；处理节点 = 上游任一未静音连线来自 live 节点；节点静音 = 无流。
+ *  已激活的流即使数据全 0（静音音频/数字静音）也保持流动。 */
 function computeLive(p, byId) {
   const live = new Map();
   const isLive = (n, seen) => {
@@ -764,8 +764,10 @@ function computeLive(p, byId) {
       if (n.kind === 'application') {
         const info = state.apps.find((a) => a.name === n.ref?.name);
         v = !!info?.playing;
-      } else if (n.type === 'source') {
-        v = true;
+      } else if (n.kind === 'input' || n.kind === 'system') {
+        v = !!(state.physical.inputs || []).some((x) => x.id === n.ref?.id);
+      } else if (n.type === 'output') {
+        v = !!(state.physical.outputs || []).some((x) => x.id === n.ref?.id);
       } else {
         v = p.edges.some((e) => !e.muted && e.to.node === n.id && isLive(byId.get(e.from.node), seen));
       }

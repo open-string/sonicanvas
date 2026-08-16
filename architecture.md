@@ -26,6 +26,7 @@
                 │  ww-audio core（Swift 常驻核）          │
                 │  native/ww-audio.swift                │
                 │  · 采集：Process Tap / 设备 capture    │
+                │    （设备按原生采样率开流，重采样到 48k 图）│
                 │  · 混音：节点图拓扑执行（10ms 或设备钟） │
                 │  · DSP：gain / RBJ biquad / mixer      │
                 │    输入增益与全输入求和 / 单声道         │

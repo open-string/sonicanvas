@@ -1266,6 +1266,10 @@ extension CoreSession {
     func startCapture(key: String, hwId: AudioDeviceID, channels: Int) throws {
         stopSource(key: key)
         let src = CoreSource(key: key, kind: "capture", channels: channels)
+        // 按设备原生采样率开流（如 MacBook 麦克风 44.1k）：客户端强制 48k 时
+        // IOProc 不投递（数据全无）；重采样到 48k 图在 coreSourceInput 统一做
+        let nativeRate = deviceNativeRate(hwId)
+        src.inRate = nativeRate
         var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
         guard let comp = AudioComponentFindNext(nil, &desc) else { throw NSError(domain: "core", code: 10, userInfo: [NSLocalizedDescriptionKey: "no HALOutput"]) }
         var unit: AudioUnit?
@@ -1276,7 +1280,7 @@ extension CoreSession {
         try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disable, 4), "disable output IO")
         var dev = hwId
         try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4), "set device")
-        var fmt = makeFormat(channels: UInt32(channels), rate: 48000)
+        var fmt = makeFormat(channels: UInt32(channels), rate: nativeRate)
         try checkCore(AudioUnitSetProperty(unit!, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &fmt, UInt32(MemoryLayout.size(ofValue: fmt))), "capture fmt")
         var abl = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: 1)
         abl.pointee.mNumberBuffers = 1
@@ -1294,7 +1298,7 @@ extension CoreSession {
         try checkCore(AudioOutputUnitStart(unit!), "start capture")
         src.unit = unit
         lock.lock(); sources[key] = src; lock.unlock()
-        emit(["event": "log", "data": ["msg": "capture \(key) hw \(hwId) \(channels)ch"]])
+        emit(["event": "log", "data": ["msg": "capture \(key) hw \(hwId) \(channels)ch @ \(Int(nativeRate))Hz"]])
     }
 
     /* ---------------- output endpoint ---------------- */
@@ -1424,8 +1428,22 @@ let coreCaptureCallback: @convention(c) (
 
 // convenience wrapper: build a pseudo interleaved payload and feed coreSourceInput
 func coreSourceInput(_ src: CoreSource, withList chunk: [Float32], channels: Int) {
-    // capture already delivers the requested interleaved format at 48k
-    src.ring.push(chunk, frames: chunk.count / channels)
+    // capture 以设备原生采样率开流（如 MacBook 麦克风 44.1k）→ 统一重采样到 48k 图
+    var out = chunk
+    let frames = chunk.count / channels
+    if abs(src.inRate - 48000) > 0.5 {
+        out = src.resampler.process(chunk, frames: frames, channels: channels, fromRate: src.inRate, toRate: 48000)
+    }
+    src.ring.push(out, frames: out.count / channels)
+}
+
+/// 设备原生采样率（采集按它开流，避免客户端速率不匹配导致 IOProc 不投递）。
+func deviceNativeRate(_ id: AudioDeviceID) -> Float64 {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var rate: Float64 = 48000
+    var sz = UInt32(MemoryLayout<Float64>.size)
+    if AudioObjectGetPropertyData(id, &addr, 0, nil, &sz, &rate) != noErr || rate <= 0 { return 48000 }
+    return rate
 }
 
 let coreRenderCallback: @convention(c) (
