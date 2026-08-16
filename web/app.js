@@ -333,6 +333,106 @@ function nodePos(p, n) {
   return { x: lane, y: 36 + Math.max(0, same) * 168 };
 }
 
+/* ---------------- 画布占位：新增不重叠 / 拖放挤开 ---------------- */
+
+const NODE_GAP = 14; // 节点间呼吸间距
+
+/** 节点尺寸：已渲染用实际值，未渲染按类型估高。 */
+function nodeSize(n) {
+  const el = $(`.card[data-node="${n.id}"], .pnode[data-node="${n.id}"]`);
+  if (el?.offsetWidth) return { w: el.offsetWidth, h: el.offsetHeight };
+  const h = n.kind === 'application' ? 230 : n.kind === 'mixer' ? 150 + (n.inChannels || 2) * 26
+    : n.kind === 'recorder' ? 140 : n.kind === 'filter' ? 170 : 160;
+  return { w: n.type === 'processor' ? 216 : 230, h };
+}
+
+/** p 内（不含 excludeIds）全部节点矩形（field 坐标）。 */
+function nodeRects(p, excludeIds = []) {
+  const ex = new Set(excludeIds);
+  return visibleNodes(p)
+    .filter((n) => !ex.has(n.id))
+    .map((n) => {
+      const pos = nodePos(p, n);
+      const s = nodeSize(n);
+      return { id: n.id, x: pos.x, y: pos.y, w: s.w, h: s.h };
+    });
+}
+
+const rectsOverlap = (a, b, gap = NODE_GAP) =>
+  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+
+/** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列。 */
+function findFreeSpot(x, y, others, size) {
+  const want = { x, y, ...size };
+  if (!others.some((o) => rectsOverlap(want, o))) return { x, y };
+  for (let d = 40; d <= 4000; d += 40) {
+    for (const cand of [
+      { x, y: y + d },
+      { x: x + size.w + NODE_GAP + 220, y: y + Math.max(0, d - 40) },
+      { x: Math.max(0, x - size.w - NODE_GAP - 220), y: y + Math.max(0, d - 40) },
+    ]) {
+      if (cand.x < 0 || cand.y < 0) continue;
+      if (!others.some((o) => rectsOverlap({ ...want, x: cand.x, y: cand.y }, o))) {
+        return { x: Math.round(cand.x), y: Math.round(cand.y) };
+      }
+    }
+  }
+  return { x, y: y + 4000 };
+}
+
+/** 新增节点的落点：期望位置被占则自动找空位（不覆盖既有节点）。 */
+function placeFree(p, x, y, selfId = null) {
+  return findFreeSpot(x, y, nodeRects(p, selfId ? [selfId] : []), { w: 230, h: 200 });
+}
+
+/** 拖放落点把被压住的节点沿推离方向挤到空位（带 .nudge 动画）并持久化。
+ *  返回挤开的节点数。 */
+async function nudgeOverlaps(p, draggedIds) {
+  const draggedRects = nodeRects(p).filter((r) => draggedIds.includes(r.id));
+  const others = nodeRects(p, draggedIds);
+  const placed = [...draggedRects]; // 已占位障碍（拖拽组 + 已挤开的节点，防连锁叠压）
+  const movedIds = new Set();
+  const moves = [];
+  for (const dr of draggedRects) {
+    for (const o of others) {
+      if (movedIds.has(o.id) || !rectsOverlap(dr, o)) continue;
+      // 推离方向：被压节点中心相对拖拽节点中心的主轴方向
+      const dx = o.x + o.w / 2 - (dr.x + dr.w / 2);
+      const dy = o.y + o.h / 2 - (dr.y + dr.h / 2);
+      let tx = o.x, ty = o.y;
+      if (Math.abs(dx) * (o.h + dr.h) > Math.abs(dy) * (o.w + dr.w)) {
+        tx = dx > 0 ? dr.x + dr.w + NODE_GAP : dr.x - o.w - NODE_GAP;
+      } else {
+        ty = dy > 0 ? dr.y + dr.h + NODE_GAP : dr.y - o.h - NODE_GAP;
+      }
+      // 障碍 = 全部静止节点（不含自己与已挤开的）+ 拖拽组 + 已挤开落位
+      const obstacles = [...others.filter((x) => x.id !== o.id && !movedIds.has(x.id)), ...placed];
+      const spot = findFreeSpot(Math.max(0, tx), Math.max(0, ty), obstacles, { w: o.w, h: o.h });
+      moves.push({ id: o.id, x: spot.x, y: spot.y });
+      movedIds.add(o.id);
+      placed.push({ id: o.id, ...spot, w: o.w, h: o.h });
+    }
+  }
+  for (const m of moves) {
+    const n = p.nodes.find((x) => x.id === m.id);
+    if (!n) continue;
+    n.x = m.x; n.y = m.y; // 本地即时更新，SSE 随后校准
+    const el = $(`.card[data-node="${m.id}"], .pnode[data-node="${m.id}"]`);
+    if (el) {
+      el.classList.add('nudge');
+      el.style.left = `${m.x}px`;
+      el.style.top = `${m.y}px`;
+      setTimeout(() => el.classList.remove('nudge'), 280);
+    }
+  }
+  if (moves.length) {
+    drawFlows();
+    await Promise.all(moves.map((m) =>
+      api('PATCH', `/api/profiles/${p.id}/nodes/${m.id}`, { x: m.x, y: m.y }).catch(() => {})));
+  }
+  return moves.length;
+}
+
 /* ---------------- render ---------------- */
 
 let pendingRender = false;
@@ -365,41 +465,50 @@ function afterRender() {
   if (popover) { const a = $(popover.selector); if (a) positionPopover(a, popover.el); }
 }
 
-/* ---------------- 选中 + Delete 删除 ---------------- */
+/* ---------------- 选中（多选：点击 / Shift 加选 / 空白框选）+ Delete 批删 ---------------- */
 
-let selection = null; // { kind: 'node'|'edge'|'sys', id|key } — 点击选中，Delete 删除
+let selection = { nodes: new Set(), edges: new Set() }; // 用户节点与用户连线（红线系统流不可选删）
+let marqueeConsumedClick = false; // 框选收尾产生的 click 不再触发“点空白清空选中”
 
 function setSelection(sel) {
-  selection = sel;
+  selection = sel || { nodes: new Set(), edges: new Set() };
   applySelection();
 }
 
-function applySelection() {
-  $$('.card, .pnode').forEach((el) =>
-    el.classList.toggle('selected', !!selection && selection.kind === 'node' && el.dataset.node === selection.id));
+/** extra：框选拖动中的实时预览（叠加显示，不改事实选中集）。 */
+function applySelection(extra) {
+  const nodes = extra ? new Set([...selection.nodes, ...extra.nodes]) : selection.nodes;
+  const edges = extra ? new Set([...selection.edges, ...extra.edges]) : selection.edges;
+  $$('.card, .pnode').forEach((el) => el.classList.toggle('selected', nodes.has(el.dataset.node)));
   $$('.flow-g').forEach((g) =>
-    g.classList.toggle('selected', !!selection && selection.kind !== 'node' &&
-      (selection.kind === 'sys' ? g.dataset.key === selection.key : g.dataset.edgeId === selection.id)));
+    g.classList.toggle('selected', g.dataset.flowType === 'user' && edges.has(g.dataset.edgeId)));
+}
+
+const hasSelection = () => selection.nodes.size > 0 || selection.edges.size > 0;
+
+/** Shift/Meta 点击：切换某成员（'nodes'|'edges'）的选中态。 */
+function toggleSelection(kind, id) {
+  const set = selection[kind];
+  if (set.has(id)) set.delete(id); else set.add(id);
+  applySelection();
 }
 
 async function deleteSelection() {
   const p = selectedProfile();
-  if (!p || !selection) return;
-  if (selection.kind === 'node') {
-    const node = p.nodes.find((n) => n.id === selection.id);
-    await doAction(async () => {
-      await api('DELETE', `/api/profiles/${p.id}/nodes/${selection.id}`);
-      toast(t('toast.nodeDeleted', { name: `<code>${esc(nodeLabel(node))}</code>` }));
-    });
-  } else if (selection.kind === 'edge') {
-    await doAction(async () => {
-      await api('DELETE', `/api/profiles/${p.id}/edges/${selection.id}`);
-      toast(t('toast.edgeDeleted'));
-    });
-  } else {
-    toast(t('toast.sysUndeletable'));
-    return;
-  }
+  if (!p) return;
+  const nodeIds = [...selection.nodes].filter((id) => p.nodes.some((n) => n.id === id));
+  const edgeIds = [...selection.edges].filter((id) => p.edges.some((e) => e.id === id));
+  if (!nodeIds.length && !edgeIds.length) return;
+  await doAction(async () => {
+    let nd = 0, ed = 0;
+    for (const id of nodeIds) {
+      try { await api('DELETE', `/api/profiles/${p.id}/nodes/${id}`); nd++; } catch { /* 竞态：已被连带删除 */ }
+    }
+    for (const id of edgeIds) {
+      try { await api('DELETE', `/api/profiles/${p.id}/edges/${id}`); ed++; } catch { /* 已随节点删除 */ }
+    }
+    toast(t('toast.deletedMulti', { n: nd, m: ed }));
+  });
   setSelection(null);
 }
 
@@ -777,12 +886,18 @@ async function applyTemplate(id) {
     if (id === 'podcast') {
       const p = await api('POST', '/api/profiles', { name: t('tpl.podcast.name') });
       state.selectedId = p.id;
-      const mic = state.physical.inputs.find((x) => !x.virtual) || state.physical.inputs[0];
+      const mic0 = state.physical.inputs.find((x) => !x.virtual) || state.physical.inputs[0];
       const spk = state.physical.outputs.find((x) => !x.virtual) || state.physical.outputs[0];
-      if (!mic || !spk) throw new Error(t('toast.noPhysical'));
-      const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic.id, name: mic.name }, pinned: true, volume: 0.85, x: 36, y: 36 });
-      const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: t('tpl.podcast.mixerName'), pinned: true, x: 390, y: 36 });
-      const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: spk.id, name: spk.name }, pinned: true, volume: 0.9, x: 780, y: 36 });
+      if (!mic0 || !spk) throw new Error(t('toast.noPhysical'));
+      // 新 Profile 内累积占位（POST 返回的 p 是快照，不随 addNode 更新）
+      const placed = [];
+      const spot = (x, y, w, h) => { const s = findFreeSpot(x, y, placed, { w, h }); placed.push({ x: s.x, y: s.y, w, h }); return s; };
+      const s1 = spot(36, 36, 230, 170);
+      const s2 = spot(390, 36, 216, 260);
+      const s3 = spot(780, 36, 230, 170);
+      const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic0.id, name: mic0.name }, pinned: true, volume: 0.85, x: s1.x, y: s1.y });
+      const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: t('tpl.podcast.mixerName'), pinned: true, x: s2.x, y: s2.y });
+      const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: spk.id, name: spk.name }, pinned: true, volume: 0.9, x: s3.x, y: s3.y });
       await connectAll(p.id, src, mix);
       await connectAll(p.id, mix, out);
       await api('PATCH', `/api/profiles/${p.id}`, { active: true });
@@ -792,7 +907,8 @@ async function applyTemplate(id) {
     if (id === 'app') {
       const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') });
       state.selectedId = p.id;
-      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: 390, y: 36 });
+      const rs = findFreeSpot(390, 36, [], { w: 216, h: 150 });
+      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
       state.addTab = 'app';
       toast(t('toast.appReady'));
       render();
@@ -1273,8 +1389,16 @@ document.addEventListener('pointerdown', (e) => {
   const field = $('#field');
   if (!el || !field) return;
   const er = el.getBoundingClientRect();
-  nodeDrag = { el, field, nodeId: el.dataset.node, offX: e.clientX - er.left, offY: e.clientY - er.top, moved: false };
+  // 抓住的节点在多选中 → 整组一起拖（保持相对位置）
+  const group = selection.nodes.has(el.dataset.node) && selection.nodes.size > 1
+    ? [...selection.nodes].map((id) => {
+        const ge = $(`.card[data-node="${id}"], .pnode[data-node="${id}"]`);
+        return ge && { id, el: ge, x0: parseFloat(ge.style.left) || 0, y0: parseFloat(ge.style.top) || 0 };
+      }).filter(Boolean)
+    : null;
+  nodeDrag = { el, field, nodeId: el.dataset.node, offX: e.clientX - er.left, offY: e.clientY - er.top, moved: false, shift: e.shiftKey || e.metaKey, group };
   el.classList.add('dragging');
+  if (group) group.forEach((g) => g.el.classList.add('dragging'));
   e.preventDefault();
 });
 
@@ -1282,32 +1406,134 @@ document.addEventListener('pointermove', (e) => {
   if (!nodeDrag) return;
   nodeDrag.moved = true;
   interactingUntil = Date.now() + 600;
-  const { el, field, offX, offY } = nodeDrag;
+  const { el, field, offX, offY, group } = nodeDrag;
   const fr = field.getBoundingClientRect();
   const x = Math.max(0, Math.min(Math.max(fr.width - el.offsetWidth, 0), e.clientX - fr.left - offX + field.scrollLeft));
   const y = Math.max(0, Math.min(Math.max(field.scrollHeight - el.offsetHeight, 0), e.clientY - fr.top - offY + field.scrollTop));
+  const prevL = parseFloat(el.style.left) || 0;
+  const prevT = parseFloat(el.style.top) || 0;
+  const dx = Math.round(x) - prevL;
+  const dy = Math.round(y) - prevT;
   el.style.left = `${Math.round(x)}px`;
   el.style.top = `${Math.round(y)}px`;
+  if (group) {
+    // 组内成员保持相对位置：跟随主节点同位移（不越出画布）
+    for (const g of group) {
+      if (g.el === el) continue;
+      const gx = Math.max(0, (parseFloat(g.el.style.left) || g.x0) + dx);
+      const gy = Math.max(0, (parseFloat(g.el.style.top) || g.y0) + dy);
+      g.el.style.left = `${Math.round(gx)}px`;
+      g.el.style.top = `${Math.round(gy)}px`;
+    }
+  }
   requestAnimationFrame(() => drawFlows());
 });
 
 document.addEventListener('pointerup', async () => {
   if (!nodeDrag) return;
-  const { el, nodeId, moved } = nodeDrag;
+  const { el, nodeId, moved, shift, group } = nodeDrag;
   el.classList.remove('dragging');
+  if (group) group.forEach((g) => g.el.classList.remove('dragging'));
   nodeDrag = null;
   if (!moved) {
-    // header 单击 = 选中节点（pointerdown 的 preventDefault 吞掉了 click 事件）
-    setSelection({ kind: 'node', id: nodeId });
+    // header 单击 = 选中节点（pointerdown 的 preventDefault 吞掉了 click 事件）；Shift = 加选
+    if (shift) toggleSelection('nodes', nodeId);
+    else setSelection({ nodes: new Set([nodeId]), edges: new Set() });
     return;
   }
   const p = selectedProfile();
-  const x = Math.round(parseFloat(el.style.left));
+  const draggedIds = group ? group.map((g) => g.id) : [nodeId];
   const y = Math.round(parseFloat(el.style.top));
   const field = $('#field');
   if (field) field.style.minHeight = `${Math.max(field.clientHeight, y + 340)}px`;
-  await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { x, y }));
+  // 本地先落位（挤开计算要用最终矩形），再持久化 + 把被压住的节点挤开
+  const patches = group
+    ? group.map((g) => {
+        const n = p.nodes.find((x) => x.id === g.id);
+        const gx = Math.round(parseFloat(g.el.style.left)), gy = Math.round(parseFloat(g.el.style.top));
+        if (n) { n.x = gx; n.y = gy; }
+        return { id: g.id, x: gx, y: gy };
+      })
+    : (() => {
+        const n = p.nodes.find((x) => x.id === nodeId);
+        const sx = Math.round(parseFloat(el.style.left));
+        if (n) { n.x = sx; n.y = y; } // 挤开计算要用拖拽节点的最终矩形
+        return [{ id: nodeId, x: sx, y }];
+      })();
+  await Promise.all(patches.map((pt) =>
+    api('PATCH', `/api/profiles/${p.id}/nodes/${pt.id}`, { x: pt.x, y: pt.y }).catch(() => {})));
+  await nudgeOverlaps(p, draggedIds);
   drawFlows();
+});
+
+/* ---------------- 画布框选（空白处左键拖动 = 多选节点与用户连线） ---------------- */
+
+let marquee = null; // { field, x0, y0, x1, y1, moved, additive, el }
+
+/** 与框选矩形相交的节点与用户连线（field 坐标系）。 */
+function marqueeHits(rect, fieldRect) {
+  const hits = { nodes: new Set(), edges: new Set() };
+  for (const el of $$('.card, .pnode')) {
+    const r = el.getBoundingClientRect();
+    const fx = r.left - fieldRect.left, fy = r.top - fieldRect.top;
+    if (fx < rect.x + rect.w && rect.x < fx + r.width && fy < rect.y + rect.h && rect.y < fy + r.height) hits.nodes.add(el.dataset.node);
+  }
+  for (const g of $$('.flow-g')) {
+    if (g.dataset.flowType !== 'user') continue; // 红线系统流不可选删
+    const bb = g.querySelector('.flow-path')?.getBBox();
+    if (bb && bb.x < rect.x + rect.w && rect.x < bb.x + bb.width && bb.y < rect.y + rect.h && rect.y < bb.y + bb.height) hits.edges.add(g.dataset.edgeId);
+  }
+  return hits;
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || nodeDrag || connectDrag || marquee) return;
+  if (e.target.closest('.card, .pnode, .port, .flow-hit, .fab, [data-action], #topbar, .popover, .modal, #flow-tip, input, select, textarea, button')) return;
+  const field = $('#field');
+  if (!field) return;
+  const fr = field.getBoundingClientRect();
+  marquee = { field, x0: e.clientX - fr.left, y0: e.clientY - fr.top, x1: e.clientX - fr.left, y1: e.clientY - fr.top, moved: false, additive: e.shiftKey || e.metaKey };
+  e.preventDefault();
+});
+
+document.addEventListener('pointermove', (e) => {
+  if (!marquee) return;
+  const fr = marquee.field.getBoundingClientRect();
+  marquee.x1 = e.clientX - fr.left;
+  marquee.y1 = e.clientY - fr.top;
+  if (!marquee.moved && Math.hypot(marquee.x1 - marquee.x0, marquee.y1 - marquee.y0) < 4) return;
+  marquee.moved = true;
+  interactingUntil = Date.now() + 600; // 拖动期间抑制重渲染
+  if (!marquee.el) {
+    marquee.el = document.createElement('div');
+    marquee.el.id = 'marquee';
+    marquee.field.appendChild(marquee.el);
+  }
+  const rect = {
+    x: Math.min(marquee.x0, marquee.x1), y: Math.min(marquee.y0, marquee.y1),
+    w: Math.abs(marquee.x1 - marquee.x0), h: Math.abs(marquee.y1 - marquee.y0),
+  };
+  Object.assign(marquee.el.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.w}px`, height: `${rect.h}px`, display: 'block' });
+  applySelection(marqueeHits(rect, fr)); // 实时预览高亮
+});
+
+document.addEventListener('pointerup', () => {
+  if (!marquee) return;
+  const m = marquee;
+  marquee = null;
+  m.el?.remove();
+  if (!m.moved) return; // 原地点击：交给 click 处理器（清空/保留选中）
+  marqueeConsumedClick = true; // 吞掉紧随的 click，避免“点空白清空”覆盖刚选的集合
+  setTimeout(() => { marqueeConsumedClick = false; }, 0);
+  const base = m.additive ? selection : { nodes: new Set(), edges: new Set() };
+  const fr = m.field.getBoundingClientRect();
+  const rect = {
+    x: Math.min(m.x0, m.x1), y: Math.min(m.y0, m.y1),
+    w: Math.abs(m.x1 - m.x0), h: Math.abs(m.y1 - m.y0),
+  };
+  const hits = marqueeHits(rect, fr);
+  selection = { nodes: new Set([...base.nodes, ...hits.nodes]), edges: new Set([...base.edges, ...hits.edges]) };
+  applySelection();
 });
 
 /* 双击节点标题重命名（应用节点除外 —— 其名称即路由键，改名会改绑应用） */
@@ -1783,7 +2009,12 @@ document.addEventListener('click', async (e) => {
     const type = g?.dataset.flowType;
     const muted = g?.dataset.muted === '1';
     if (type === 'user') {
-      setSelection({ kind: 'edge', id: g.dataset.edgeId });
+      if (e.shiftKey || e.metaKey) { // Shift 点线 = 只加选，不触发静音
+        toggleSelection('edges', g.dataset.edgeId);
+        deactivateFlows({ immediate: true });
+        return;
+      }
+      setSelection({ nodes: new Set(), edges: new Set([g.dataset.edgeId]) });
       const edge = p?.edges.find((x) => x.id === g.dataset.edgeId);
       if (edge && p) {
         edge.muted = !edge.muted; // 乐观更新（SSE 随后校准）
@@ -1792,11 +2023,9 @@ document.addEventListener('click', async (e) => {
         toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted'));
       }
     } else if (type === 'vsys' && p) {
-      setSelection({ kind: 'sys', key: g.dataset.key });
       const node = p.nodes.find((n) => n.id === g.dataset.from);
       if (node) await toggleOriginal(node);
     } else if (type === 'live') {
-      setSelection({ kind: 'sys', key: g.dataset.key });
       // 系统录音链路：静音/恢复该声卡输入（对该设备全部录音进程生效）
       const hwId = Number(g.dataset.hwId);
       await doAction(async () => {
@@ -1811,13 +2040,14 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  // 节点选中（点击卡片非交互区）；点击画布空白/其他区域取消选中
+  // 节点选中（点击卡片非交互区，Shift = 加选/减选）；点击画布空白取消选中
   const card = e.target.closest?.('.card, .pnode');
   if (card && !e.target.closest('button, input, select, [data-action], .port')) {
-    setSelection({ kind: 'node', id: card.dataset.node });
+    if (e.shiftKey || e.metaKey) toggleSelection('nodes', card.dataset.node);
+    else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip')) {
     setSelection(null);
   }
 
@@ -1923,7 +2153,8 @@ document.addEventListener('click', async (e) => {
     if (!res || res.canceled || !res.name || !p) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: 36, y: 36 + cnt * 168 });
+      const spot = placeFree(p, 36, 36 + cnt * 168);
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
       toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -1947,11 +2178,13 @@ document.addEventListener('click', async (e) => {
     await doAction(async () => {
       const laneY = (lane) => 36 + p.nodes.filter((n) => (n.x ?? -1) >= lane && (n.x ?? -1) < lane + 240).length * 172;
       if (cap === 'in') {
-        await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: 36, y: laneY(36) });
+        const spot = placeFree(p, 36, laneY(36));
+        await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       } else {
         // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
-        const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: 780, y: laneY(780) });
+        const spot = placeFree(p, 780, laneY(780));
+        const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
         await refreshProfiles();
         await autoWire(p.id, node);
@@ -1967,7 +2200,8 @@ document.addEventListener('click', async (e) => {
     if (el.dataset.state !== 'add') return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: 36, y: 36 + cnt * 168 });
+      const spot = placeFree(p, 36, 36 + cnt * 168);
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
       toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -1979,7 +2213,8 @@ document.addEventListener('click', async (e) => {
     closePopover();
     await doAction(async () => {
       const idx = p.nodes.filter((n) => n.type === 'processor').length;
-      const spec = { kind: el.dataset.kind, pinned: true, x: 390, y: 36 + (idx % 3) * 210 };
+      const spot = placeFree(p, 390, 36 + (idx % 3) * 210);
+      const spec = { kind: el.dataset.kind, pinned: true, x: spot.x, y: spot.y };
       if (spec.kind === 'filter') spec.filterType = 'lowpass';
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       toast(t('toast.addPlugin', { name: kindLabel(spec.kind) }));
@@ -2219,7 +2454,7 @@ document.addEventListener('keydown', (e) => {
     setSelection(null);
   }
   // Delete/Backspace 删除选中的节点或连线（输入框/弹层内不触发）
-  if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+  if ((e.key === 'Delete' || e.key === 'Backspace') && hasSelection()) {
     const t0 = e.target;
     if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
     if (popover) return;

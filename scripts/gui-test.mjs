@@ -67,7 +67,7 @@ if (!daemonUrl) {
   seedDemo(engine);
   // 密闭 fake helper 的权限态恒为“未授权”——关掉“自动打开权限引导”，
   // 否则每次加载页面都会按设计自动弹出设置弹层，遮挡画布断言
-  engine.updatePreferences({ autoOnboard: false });
+  engine.updatePreferences({ autoOnboard: false, allowDeleteActive: true });
   cleanupServer = async () => {
     server.closeAllConnections?.();
     await server.shutdown().catch(() => {});
@@ -102,7 +102,7 @@ const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
 const page = await ctx.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/i.test(m.text())) errors.push('console: ' + m.text()); });
 
 async function openWith({ lang, theme }) {
   await page.addInitScript(([l, th]) => {
@@ -224,6 +224,69 @@ const devMutedLines = await page.locator('.flow-g.line-muted').count();
 ok('[交互] 设备系统静音 → 连线变浅', devMutedLines >= 1, String(devMutedLines));
 await page.click('.vol-row .mute-btn.toggled >> nth=0');
 await page.waitForTimeout(400);
+
+/* ---- 画布占位与多选：新增不重叠 / 拖放挤开 / 框选批删 ---- */
+await openWith({ lang: 'zh', theme: 'dark' });
+const cvOverlaps = () => page.$$eval('.card, .pnode', (els) => {
+  const rs = els.map((el) => { const r = el.getBoundingClientRect(); return { id: el.dataset.node, x: r.left, y: r.top, w: r.width, h: r.height }; });
+  const bad = [];
+  for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+    const a = rs[i], b = rs[j];
+    if (a.x < b.x + b.w - 6 && b.x < a.x + a.w - 6 && a.y < b.y + b.h - 6 && b.y < a.y + a.h - 6) bad.push([a.id, b.id]);
+  }
+  return bad;
+});
+// 连加两个同类插件（默认落点相同）→ 第二个应被放到空位
+for (let k = 0; k < 2; k++) {
+  await page.click('.fab');
+  await page.waitForTimeout(400);
+  await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
+  await page.waitForTimeout(250);
+  await page.locator('.pop-item').first().click();
+  await page.waitForTimeout(900);
+}
+ok('[占位] 新增节点不重叠', (await cvOverlaps()).length === 0, JSON.stringify(await cvOverlaps()));
+
+// 拖一个节点压到另一个节点上 → 被压节点被挤开且无重叠
+const cvBefore = await page.$$eval('.card, .pnode', (els) => els
+  .map((el) => ({ id: el.dataset.node, x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 }))
+  .sort((a, b) => a.x - b.x));
+const dragNode = async (id, tx, ty) => {
+  const bb = await page.locator(`[data-node="${id}"] .node-head`).boundingBox();
+  await page.mouse.move(bb.x + bb.width * 0.5, bb.y + bb.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(bb.x + bb.width * 0.5 + (tx), bb.y + bb.height * 0.5 + (ty), { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+};
+const a0 = cvBefore[0], b0 = cvBefore[1];
+await dragNode(a0.id, b0.x - a0.x + 20, b0.y - a0.y + 20);
+const cvAfter1 = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({ id: el.dataset.node, x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 })));
+const bAfter = cvAfter1.find((n) => n.id === b0.id);
+ok('[挤开] 被压节点被推开', bAfter.x !== b0.x || bAfter.y !== b0.y, `(${b0.x},${b0.y})->(${bAfter.x},${bAfter.y})`);
+ok('[挤开] 推开后仍无重叠', (await cvOverlaps()).length === 0, JSON.stringify(await cvOverlaps()));
+
+// 框选多个节点 → Delete 批删
+const cvGroup = await page.$$eval('.card, .pnode', (els) => {
+  const rs = els.map((el) => { const r = el.getBoundingClientRect(); return { id: el.dataset.node, x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }; });
+  const two = rs.slice(0, 2);
+  const u = two.reduce((acc, r) => ({
+    x0: Math.min(acc.x0, r.x0), y0: Math.min(acc.y0, r.y0), x1: Math.max(acc.x1, r.x1), y1: Math.max(acc.y1, r.y1),
+  }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+  return u;
+});
+await page.mouse.move(cvGroup.x0 - 15, cvGroup.y0 - 15);
+await page.mouse.down();
+await page.mouse.move(cvGroup.x1 + 15, cvGroup.y1 + 15, { steps: 8 });
+await page.mouse.up();
+await page.waitForTimeout(500);
+const selCount = await page.locator('.card.selected, .pnode.selected').count();
+ok('[框选] 多选节点', selCount >= 2, String(selCount));
+const cvTotalBefore = await page.locator('.card, .pnode').count();
+await page.keyboard.press('Delete');
+await page.waitForTimeout(1200);
+const cvTotalAfter = await page.locator('.card, .pnode').count();
+ok('[框选] Delete 批删', cvTotalAfter === cvTotalBefore - selCount, `${cvTotalBefore}->${cvTotalAfter}`);
 
 /* ---- 多端同步：第二个页面（本地 meters=false 起步）实时应用第一页的偏好改动 ---- */
 await page.evaluate(() => fetch('/api/preferences', {

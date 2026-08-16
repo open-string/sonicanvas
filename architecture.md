@@ -259,6 +259,8 @@ SSE → GUI 节流 500ms 刷新。
 - 动画：**跟随真实音频流**（`computeLive`：应用在播放/采集端点常驻/上游 live 且未静音）——已激活的流即使数据全 0 也恒流动，应用未播放则其连线静止；电平只调制速度与辉度；同组声道 `syncKey` 共享相位。
 - 输入设备节点不提供单声道开关（单声道仅系统音频源保留）。
 
+- **画布占位与多选（v10）**：手动添加经 `placeFree/findFreeSpot` 找空位；拖放落点 `nudgeOverlaps` 沿推离主轴挤开被压节点（`.nudge` 动画 + 持久化）；选择模型 `{nodes,edges}` 集合 —— 点击 / Shift 加选 / 空白左键框选（`#marquee` + `marqueeHits`：节点矩形 + 用户连线 BBox 交叠），Delete 批删、多选整组拖拽。
+
 ### 5.2 UI Tree
 
 ```
