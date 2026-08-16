@@ -389,6 +389,27 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
   animation: pulse-o 1.6s infinite;
 }
 
+/* ================= 应用节点双层：上层原输出（系统默认流），下层 taps 路由 ================= */
+
+.card.kind-application .app-orig-row {
+  display: flex; align-items: center; gap: 8px;
+  position: relative; /* 原输出端口的定位锚 */
+  margin: 3px 0 7px; min-height: 26px;
+}
+.card.kind-application .ao-label { font-size: 11px; color: var(--text-3); flex: none; }
+.card.kind-application .btn.orig.toggled {
+  background: rgba(240, 78, 94, 0.12); border-color: rgba(240, 78, 94, 0.5); color: #ff8b96;
+}
+.layer-divider { border-top: 1px dashed var(--line-strong); margin: 2px 0 8px; }
+.card.kind-application .app-taps-layer { position: relative; } /* taps 端口/送音端口的定位锚 */
+/* 端口随所在层定位（.ports 基类为绝对定位，锚点变为各层容器） */
+.card.kind-application .app-orig-row .ports { top: 50%; }
+.card.kind-application .app-taps-layer .ports { top: 42%; }
+/* 原输出端口：系统默认流（红色系），仅作红连线锚点，不可连线 */
+.port.orig { cursor: default; }
+.port.orig .pd { border-color: rgba(240, 78, 94, 0.8); }
+.port.orig:hover .pd { transform: none; background: var(--surface); }
+
 .pnode-sub { font-size: 10px; color: var(--text-3); font-family: var(--mono); padding: 0 11px 2px; }
 .pnode-body { padding: 4px 11px 11px; display: flex; flex-direction: column; gap: 7px; }
 

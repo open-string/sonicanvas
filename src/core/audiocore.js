@@ -423,12 +423,12 @@ export class AudioCore {
         if (node.kind === 'application') {
           // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
           // 只录音不播放的应用没有输出流可 tap —— 跳过（否则 tap.start 必然超时并拖慢整个同步）。
-          // 应用节点静音联动原声：节点静音 = wavway 副本静音 + 原声（红线）一并静音
+          // 原输出（上层开关）= muteOriginal：关 = 静音应用自身播放；节点静音只管 wavway 副本（互不关联）
           const pid = this.appPids.get(node.ref.name) ?? null;
           const info = this.appInfo?.get(node.ref.name);
           const tapEligible = !info || info.playing || !info.recording;
           if (pid && tapEligible) {
-            needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true || !!node.params.muted } });
+            needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true } });
           }
           if (appInTargets.has(node.id)) {
             // 送音 sink：播放到环回设备（配合默认输入切换，录音应用由此收到）

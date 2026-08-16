@@ -456,11 +456,47 @@ function sourceCardHtml(n, p) {
   // 输入设备节点：音量/静音 = 系统设备输入控制（双向同步，⌘ 标记系统侧）
   const inputEntry = n.kind === 'input' ? (state.physical.inputs || []).find((x) => x.id === n.ref?.id) : null;
   const devCtl = inputEntry ? devCtlHtml(inputEntry.hwId, 'input', inputEntry) : '';
-  return `
-  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${app ? 'has-in-ports' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
-    ${app ? appInPortsHtml(n, p) : ''}
-    ${portsHtml(n, 'out')}
+
+  // 应用节点：上下两层 —— 上层 = 原输出（系统默认流，on/off + 专属端口），
+  // 下层 = taps（现有控件：音量/静音只管 wavway 路由副本，不关联原输出）
+  if (app) {
+    const origOn = n.ref.muteOriginal !== true;
+    const origPorts = [0, 1].map((ch) => `
+      <span class="port orig dir-out" data-origport="${n.id}:${ch}"
+        title="原输出 ${ch === 0 ? '左' : '右'}声道 — 系统默认音频流（红色连线到输出设备，点击连线或开关关闭）">
+        <span class="pd"></span><span class="pl">${ch === 0 ? 'L' : 'R'}</span>
+      </span>`).join('');
+    return `
+  <div class="card kind-application two-layer ${muted ? 'muted' : ''} has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${nodeHeadHtml(n, meta.icon, n.ref?.name || kindMeta.application.label, recBadge)}
+    <div class="app-orig-row">
+      <span class="ao-label">原输出</span>
+      <button class="btn sm orig ${origOn ? 'toggled' : ''}" data-action="orig" data-node="${n.id}"
+        title="${origOn ? '原输出开启中：应用自身播放走系统默认输出（红色连线）' : '原输出已关闭：应用自身播放被静音，仅 taps 路由副本可用'}">${origOn ? 'ON' : 'OFF'}</button>
+      ${origOn ? `<div class="ports pr-out">${origPorts}</div>` : ''}
+    </div>
+    <div class="layer-divider" title="上层 = 原输出（系统默认流）；下层 = taps 路由"></div>
+    <div class="app-taps-layer">
+      ${appInPortsHtml(n, p)}
+      ${portsHtml(n, 'out')}
+      <div class="card-controls">
+        <div class="vol">
+          <input type="range" min="0" max="100" value="${pct(vol)}" data-action="vol" data-node="${n.id}"
+            style="--fill:${pct(vol)}%" ${muted ? 'disabled' : ''} aria-label="${esc(n.ref?.name)} 音量" />
+          <span class="vol-val">${pct(vol)}%</span>
+        </div>
+        <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}"
+          title="静音 taps 路由副本（不影响原输出）">${muted ? '已静音' : '静音'}</button>
+      </div>
+      ${meterHtml(n, 2, 'taps 输出电平')}
+    </div>
+  </div>`;
+  }
+
+  return `
+  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    ${portsHtml(n, 'out')}
+    ${nodeHeadHtml(n, meta.icon, n.ref?.name || kindMeta[n.kind].label)}
     ${inputEntry ? devCtl : `
     <div class="card-controls">
       <div class="vol">
@@ -468,7 +504,7 @@ function sourceCardHtml(n, p) {
           style="--fill:${pct(vol)}%" ${muted ? 'disabled' : ''} aria-label="${esc(n.ref?.name)} 音量" />
         <span class="vol-val">${pct(vol)}%</span>
       </div>
-      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}" title="${app ? '静音该应用：wavway 路由副本与原声（红色系统连线）一并静音' : '静音该源'}">${muted ? '已静音' : '静音'}</button>
+      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}" title="静音该源">${muted ? '已静音' : '静音'}</button>
     </div>`}
     ${n.kind === 'system' ? `
     <div class="card-controls" style="flex-wrap:wrap">
@@ -776,15 +812,15 @@ function drawFlows() {
   }
 
   // 红线（系统默认音频流，不可删除）：
-  // 1) 正在播放的应用 → 其实际播放去向设备节点（outputDeviceInfo；无归因则系统默认输出）。
-  //    应用原声；点击 = 静音/恢复。节点静音与原声联动（任一静音即灰线）。
+  // 1) 正在播放且「原输出」开启的应用 → 从原输出端口（上层）到其实际播放去向设备节点
+  //    （outputDeviceInfo；无归因则系统默认输出）。点击 = 关闭原输出（再点开启）。
   const defOut = state.physical.outputs.find((o) => o.default);
   const defNode = defOut ? byId.get(p.nodes.find((n) => n.kind === 'device' && n.ref?.id === defOut.id)?.id) : null;
   for (const n of p.nodes) {
     if (n.kind !== 'application') continue;
+    if (n.ref.muteOriginal === true) continue; // 原输出关闭：端口隐藏，无红线
     const info = state.apps.find((a) => a.name === n.ref?.name);
     if (!info?.playing) continue; // 没在播放就没有原声可路由
-    const muted = n.ref.muteOriginal === true || n.params.muted === true;
     // 播放去向：进程归因的输出设备（缺画布节点时兜底默认输出）
     const targets = [];
     for (const d of (info.outputDeviceInfo || []).slice(0, 4)) {
@@ -795,19 +831,17 @@ function drawFlows() {
     }
     if (!targets.length && defNode) targets.push(defNode);
     for (const tNode of targets) {
-      const chans = Math.min(outPorts(n), inPorts(tNode));
+      const chans = Math.min(2, inPorts(tNode));
       for (let ch = 0; ch < chans; ch++) {
-        const fromEl = portEl(n.id, 'out', ch);
+        const fromEl = $(`[data-origport="${n.id}:${ch}"]`);
         const toEl = portEl(tNode.id, 'in', ch);
         if (!fromEl || !toEl) continue;
         const a = centerOf(fromEl, base);
         const b = centerOf(toEl, base);
         makeFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
-          label: muted
-            ? `${n.ref.name} 原声已静音（点击恢复外放）`
-            : `${n.ref.name} 原声 → ${tNode.ref.name}（点击静音该应用）`,
-          from: n.id, to: tNode.id, muted, animate: !muted, syncKey: `vsys-${n.id}-${tNode.id}`,
+          label: `${n.ref.name} 原声 → ${tNode.ref.name}（点击关闭原输出）`,
+          from: n.id, to: tNode.id, muted: false, animate: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
       }
     }
@@ -1558,7 +1592,7 @@ document.addEventListener('click', async (e) => {
     } else if (type === 'vsys' && p) {
       setSelection({ kind: 'sys', key: g.dataset.key });
       const node = p.nodes.find((n) => n.id === g.dataset.from);
-      if (node) await toggleOriginal(node, !muted ? true : false);
+      if (node) await toggleOriginal(node);
     } else if (type === 'live') {
       setSelection({ kind: 'sys', key: g.dataset.key });
       // 系统录音链路：静音/恢复该声卡输入（对该设备全部录音进程生效）
@@ -1713,6 +1747,16 @@ document.addEventListener('click', async (e) => {
     });
     return;
   }
+  if (action === 'orig') {
+    // 应用节点上层：原输出 on/off（muteOriginal 翻转；与 taps 静音互不关联）
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    if (node) {
+      node.ref.muteOriginal = !(node.ref.muteOriginal === true); // 乐观更新
+      render();
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: node.ref.muteOriginal }));
+    }
+    return;
+  }
   if (action === 'mute') {
     const node = p.nodes.find((n) => n.id === el.dataset.node);
     if (node) { node.params.muted = !node.params.muted; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muted: node.params.muted })); }
@@ -1758,15 +1802,16 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-/** 红色系统连线（应用原声）：静音/恢复该应用 —— 与节点静音联动（同一开关，一并切换）。 */
-async function toggleOriginal(node, mute) {
+/** 红色系统连线 / 上层开关：切换原输出（muteOriginal）。与 taps 静音互不关联。 */
+async function toggleOriginal(node) {
   const p = selectedProfile();
   if (!p || node.kind !== 'application') return;
+  const off = node.ref.muteOriginal === true;
   await doAction(async () => {
-    await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: mute, muted: mute });
-    toast(mute
-      ? `已静音 <code>${esc(node.ref.name)}</code>（原声红线变灰）`
-      : `已恢复 <code>${esc(node.ref.name)}</code> 原声输出`);
+    await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: off ? false : true });
+    toast(off
+      ? `已开启 <code>${esc(node.ref.name)}</code> 原输出（端口与红色连线恢复）`
+      : `已关闭 <code>${esc(node.ref.name)}</code> 原输出（应用自身播放静音）`);
   });
 }
 

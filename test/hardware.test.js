@@ -297,12 +297,12 @@ test('系统设备控制：node 音量/静音 ↔ 设备状态全链路（不支
   assert.equal(physMic.inputs.find((x) => x.hwId === 50).inVolume, null, '输入音量 null（不支持）');
 });
 
-test('应用节点静音联动原声：节点静音/红线开关（muteOriginal）任一 → tap 以 mute=1 重启', async () => {
+test('应用节点双层语义：静音只管 taps 副本，原输出开关（muteOriginal）独立控制 tap mute', async () => {
   const p = await api('POST', '/api/profiles', { name: 'AppMute', active: true });
   const app = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic', pinned: true });
   await new Promise((r) => setTimeout(r, 700));
   const before = (await api('GET', '/api/hardware')).captures.find((c) => c.mode === 'tap');
-  assert.ok(before && !before.mute, '初始 tap 未静音原声');
+  assert.ok(before && !before.mute, '初始 tap 未静音原声（原输出 ON）');
 
   const waitForTapMute = async (want) => {
     const t0 = Date.now();
@@ -314,18 +314,17 @@ test('应用节点静音联动原声：节点静音/红线开关（muteOriginal�
     }
   };
 
-  // 1) 节点静音 → 原声联动静音（wavway 副本 gain=0 + tap mute=1）
+  // 1) 节点静音（下层 taps）→ 只影响 wavway 副本，不改 tap mute（原输出不受关联）
   await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: true });
-  assert.ok(await waitForTapMute(true), '节点静音 → tap mute=1（原声同步静音）');
-
-  // 2) 恢复节点 → 原声恢复
+  await new Promise((r) => setTimeout(r, 800));
+  let cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
+  assert.ok(cur && !cur.mute, 'taps 静音不联动原输出（解耦）');
   await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: false });
-  assert.ok(await waitForTapMute(false), '节点取消静音 → 原声恢复');
 
-  // 3) 红线开关（muteOriginal）单独静音原声，节点路由副本不受影响
+  // 2) 原输出开关（上层）→ tap mute 切换
   await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muteOriginal: true });
-  assert.ok(await waitForTapMute(true), 'muteOriginal → tap mute=1');
-  const nodeAfter = (await api('GET', `/api/profiles/${p.id}`)).nodes.find((n) => n.id === app.id);
-  assert.equal(nodeAfter.params.muted, false, '红线开关不改节点静音位');
+  assert.ok(await waitForTapMute(true), '原输出 OFF → tap mute=1');
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muteOriginal: false });
+  assert.ok(await waitForTapMute(false), '原输出 ON → tap mute=0');
   await api('DELETE', `/api/profiles/${p.id}`);
 });
