@@ -1,5 +1,14 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v10.11（收尾轮 · 2026-08-17）**：
+> - 测试补齐：`/api/record/files`（排序/非 wav 排除/穿越拒绝）与 `userHidden TTL` 直测 —— 后端
+>   88→96 项；修正 autolife 头注释与实现/README 一致（60s TTL，非「本会话」）。
+>   （测试坑实录：`fs.utimesSync` 数字参数单位是**秒**，传毫秒值会溢出为 2^63 钳制 —— 须传 Date。）
+> - CLI：`node set` 回显节点位置 `@(x,y)`（脚本化摆位/批量恢复无需另查 API）。
+> - 长跑复测：emit 泄漏修复 + 流式录音双生效 —— 核 43 分钟 RSS 11.2MB 平稳
+>   （对照会话初期 33 分钟 39MB、静置 +11MB/5min）。
+> - architecture.md 同步 record 流式写盘与最近录音端点；README 计数 96。
+>
 > **v10.10（环境坑实录 · 2026-08-17）**：
 > - **重编译后二进制派生楔死（syspolicyd 校验陷阱，与已知「ad-hoc 签名 TCC 失效」同族）**：
 >   `swiftc` 原地覆盖 bin/ww-audio 后，新派生进程（graph-selftest/list）全部卡 U 态
