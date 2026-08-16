@@ -137,13 +137,33 @@ export class AutoLife {
     this._running = true;
     try {
       const activeId = this.engine.activeProfileId;
+      // 红线锚点：正在播放应用的归因输出设备 + 有播放时的系统默认输出 + 录音应用的归因
+      // 输入设备 —— 它们锚定画布上（常为 pinned 的）应用节点的红色系统连线；宽限回收
+      // 会让红线凭空消失（锚点节点不在，连线无落点），且 dismissed 会阻止其自动回归。
+      const apps = (this.core.appList || []).filter((a) => a.audioActive || a.recording);
+      const anchorKeys = new Set();
+      if (apps.some((a) => a.playing) && this.core.defaults?.output != null) {
+        const e = this._outputEntry(Number(this.core.defaults.output));
+        if (e) anchorKeys.add(`device|${e.id}`);
+      }
+      for (const a of apps) {
+        if (a.playing) for (const d of (a.outputDeviceInfo || []).slice(0, 4)) {
+          const e = this._outputEntry(Number(d.id));
+          if (e) anchorKeys.add(`device|${e.id}`);
+        }
+        if (a.recording) for (const d of (a.inputDeviceInfo || []).slice(0, 4)) {
+          const e = this._inputEntry(Number(d.id));
+          if (e) anchorKeys.add(`input|${e.id}`);
+        }
+      }
       for (const profile of this.engine.profiles.values()) {
         const isActive = profile.id === activeId;
         // 只在生效 Profile 上添加自动节点；未生效 Profile 上的遗留 auto 节点统一回收
         const desired = isActive ? this._desired(profile) : new Map();
         const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
 
-        // 1) 缺失的自动节点（用户删除过 / 宽限回收后同一活动期的 ref 跳过）
+        // 1) 缺失的自动节点（用户删除过 / 宽限回收后同一活动期的 ref 跳过；
+        //    红线锚点例外 —— dismissed 不适用，活动在锚点就该在）
         for (const [key, spec] of desired) {
           if (existing.has(key)) {
             // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
@@ -157,7 +177,7 @@ export class AutoLife {
             continue;
           }
           if (this.engine.isUserHidden(profile.id, key)) continue;
-          if (this._dismissed.has(`${profile.id}|${key}`)) continue;
+          if (this._dismissed.has(`${profile.id}|${key}`) && !anchorKeys.has(key)) continue;
           try {
             const { _lane, ...body } = spec;
             this.engine.addNode(profile.id, { ...body, origin: 'auto', y: this._laneY(profile, _lane ?? 36) });
@@ -189,7 +209,14 @@ export class AutoLife {
             this._dismissed.delete(`${profile.id}|${key}`);
             continue;
           }
-          // 活动中/手动来源但未被采纳（未 pin、无连线）→ 宽限期后回收
+          // 活动中/手动来源但未被采纳（未 pin、无连线）→ 宽限期后回收。
+          // 红线锚点设备例外：活动仍在（在 desired 中）时不回收 —— 否则画布上
+          // pinned 应用节点的红色默认输出连线会失去落点而凭空消失。
+          if (anchorKeys.has(key) && !notActive) {
+            this._idleSince.delete(`${profile.id}|${node.id}`);
+            this._dismissed.delete(`${profile.id}|${key}`);
+            continue;
+          }
           const idleKey = `${profile.id}|${node.id}`;
           if (!this._idleSince.has(idleKey)) this._idleSince.set(idleKey, now);
           if (now - this._idleSince.get(idleKey) >= this._idleMs) {

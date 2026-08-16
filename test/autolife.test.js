@@ -276,3 +276,17 @@ test('删除保护：正在播放/录音的应用与使用中的设备默认不�
   await api('PUT', '/api/preferences', { allowDeleteActive: false }); // 还原，避免影响其他用例
   await api('DELETE', `/api/profiles/${p.id}`);
 });
+
+test('红线锚点设备不宽限回收：播放去向/默认输出设备在活动期间常驻（否则红线凭空消失）', async () => {
+  const p = (await api2('GET', '/api/profiles')).profiles.find((x) => x.name === 'Pin');
+  // fake 核固定状态：FakeMusic 播放中 → 归因设备 Fake Speakers（也是默认输出）
+  const spk = await waitFor(async () => {
+    const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+    return nodeOf(cur, (n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out') ? cur : null;
+  }, 8000);
+  assert.ok(spk, '播放去向设备在画布');
+  // 等远超宽限（1.5s）+ 多轮 reconcile：未 pin 无连线的应用节点可回收，但锚点设备必须常驻
+  await new Promise((r) => setTimeout(r, 4500));
+  const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(nodeOf(cur, (n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out'), '红线锚点设备未被宽限回收');
+});

@@ -107,6 +107,19 @@ const ROUTES = [
       const okSet = await c.hardware.setSystemDefaultOutput(loopback.id);
       c.engine.meta.systemAudioActive = true;
       c.engine._changed();
+      // 环回设备音量归一：BlackHole 环路的输出侧+输入侧各有一次设备音量（感知曲线），
+      // 实测 0.62 时整环衰减 ~24 倍（-27dB）—— sysroute 期间强制 1.0（真实聆听设备不受影响），
+      // off 时恢复原值。best-effort：失败不阻断 sysroute。
+      let loopbackVolumeNormalized = false;
+      try {
+        const dev = (c.hardware.devices || []).find((d) => Number(d.id) === Number(loopback.id));
+        if (c.engine.meta.systemAudioLoopVol === undefined && dev && typeof dev.outVolume === 'number') {
+          c.engine.meta.systemAudioLoopVol = dev.outVolume;
+        }
+        await c.hardware.setDeviceControl(loopback.id, 'output', { volume: 1 });
+        await c.hardware.setDeviceControl(loopback.id, 'input', { volume: 1 });
+        loopbackVolumeNormalized = true;
+      } catch { /* 音量不可设的环回设备：跳过 */ }
       let wired = null;
       if (profileId) {
         const profile = c.engine.resolveProfile(profileId);
@@ -133,13 +146,22 @@ const ROUTES = [
         }
         wired = { profileId: profile.id, source: sysNode.id, output: outNode?.id || null };
       }
-      return ok({ active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: c.engine.meta.systemAudioPrev, wired });
+      return ok({ active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: c.engine.meta.systemAudioPrev, wired, loopbackVolumeNormalized });
     }
     if (action === 'off') {
       const prev = c.engine.meta.systemAudioPrev;
       let restored = null;
       if (prev) restored = await c.hardware.setSystemDefaultOutput(prev.id);
       c.engine.meta.systemAudioActive = false;
+      // 恢复 sysroute 前记录的环回设备音量（真实聆听设备的音量从未被动过）
+      if (c.engine.meta.systemAudioLoopVol !== undefined) {
+        const loop = c.hardware.findLoopbackDevice?.();
+        if (loop) {
+          await c.hardware.setDeviceControl(loop.id, 'output', { volume: c.engine.meta.systemAudioLoopVol }).catch(() => {});
+          await c.hardware.setDeviceControl(loop.id, 'input', { volume: c.engine.meta.systemAudioLoopVol }).catch(() => {});
+        }
+        delete c.engine.meta.systemAudioLoopVol;
+      }
       c.engine._changed();
       return ok({ active: false, restoredTo: restored ? prev : null });
     }

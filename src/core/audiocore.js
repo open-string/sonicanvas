@@ -35,6 +35,7 @@ export class AudioCore {
     this.pending = new Map(); // id -> {resolve, reject, timer}
     this.devices = [];
     this.coreSources = new Map(); // key -> {kind, pid?, hwId?, params}
+    this._syncFails = 0; // 连续全量同步失败计数（≥3 触发杀核重启的看门狗）
     this.coreOutputs = new Map(); // key -> {hwId, channels}
     this.ready = false;
     this._syncTimer = null;
@@ -350,6 +351,17 @@ export class AudioCore {
     this._syncing = true;
     try {
       await this._syncGraphInner();
+      this._syncFails = 0;
+    } catch (err) {
+      // 核命令持续超时 = 核线程死锁（实测切图偶发：capture/tap.start 卡住后所有命令无响应）。
+      // 连续 3 轮全量同步失败 → 杀核走既有退避重启（_onCoreExit），比永久瘫痪强。
+      this._syncFails = (this._syncFails || 0) + 1;
+      this.log(`sync error (${this._syncFails}): ${err.message}`);
+      if (this._syncFails >= 3 && this.proc && !this._stopped) {
+        this.log('core unresponsive — killing for restart');
+        this._syncFails = 0;
+        this.proc.kill('SIGKILL');
+      }
     } finally {
       this._syncing = false;
       if (this._syncQueued) {
