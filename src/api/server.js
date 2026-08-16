@@ -1,7 +1,7 @@
 import { createServer as httpCreateServer } from 'node:http';
-import { readFile, mkdir } from 'node:fs/promises';
+import { readFile, mkdir, readdir, stat } from 'node:fs/promises';
 import { readFileSync, copyFileSync } from 'node:fs';
-import { join, extname, normalize, dirname } from 'node:path';
+import { join, extname, normalize, dirname, resolve, sep } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
@@ -225,6 +225,33 @@ const ROUTES = [
       }
     }
     return ok(r);
+  }],
+  // 最近录音文件（新→旧；录音保不住路径时的找回入口）
+  ['GET', /^\/api\/record\/files$/, async (c) => {
+    const dir = join(c.homeDir, 'recordings');
+    const out = [];
+    try {
+      for (const name of await readdir(dir)) {
+        if (!name.endsWith('.wav')) continue;
+        const file = join(dir, name);
+        try {
+          const st = await stat(file);
+          if (st.isFile()) out.push({ file, name, size: st.size, mtime: st.mtimeMs });
+        } catch { /* 竞态删除 */ }
+      }
+    } catch { /* 目录不存在 = 尚无录音 */ }
+    out.sort((a, b) => b.mtime - a.mtime);
+    return ok(out.slice(0, 20));
+  }],
+  // 在 Finder 中定位录音文件（只允许 recordings 目录内，防路径穿越）
+  ['POST', /^\/api\/record\/reveal$/, async (c) => {
+    const file = String(c.body?.file || '');
+    const dir = resolve(join(c.homeDir, 'recordings'));
+    const abs = resolve(file);
+    if (!abs.startsWith(dir + sep) || !abs.endsWith('.wav')) throw new Error('仅支持定位录音目录内的 WAV 文件');
+    try { await stat(abs); } catch { throw new Error('录音文件不存在'); }
+    await prun('open', ['-R', abs]);
+    return ok({ revealed: abs });
   }],
 ];
 

@@ -157,6 +157,7 @@ const ICON = {
   cast: I('<path d="M4 8V6a1.5 1.5 0 0 1 1.5-1.5h13A1.5 1.5 0 0 1 20 6v8a1.5 1.5 0 0 1-1.5 1.5H13"/><path d="M4 12v4a1.5 1.5 0 0 0 1.5 1.5"/><circle cx="7" cy="17.5" r="1.3" fill="currentColor" stroke="none"/><path d="M9.5 17.5h4"/>'),
   flow: I('<circle cx="5.5" cy="12" r="2.3"/><circle cx="18.5" cy="5.5" r="2.3"/><circle cx="18.5" cy="18.5" r="2.3"/><path d="M7.8 12h4.4c1.5 0 1.7-6.5 4-6.5M7.8 12h4.4c1.5 0 1.7 6.5 4 6.5"/>'),
   filter: I('<path d="M4 5h16l-6.2 7.4v5.1L10.2 20v-7.6L4 5z"/>'),
+  folder: I('<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h3.6a1.5 1.5 0 0 1 1.1.5l1 1.2H19A1.5 1.5 0 0 1 20.5 8.7v8A1.5 1.5 0 0 1 19 18.2H5a1.5 1.5 0 0 1-1.5-1.5z"/>'),
 };
 
 const kindIcon = {
@@ -845,6 +846,7 @@ function procNodeHtml(n) {
           ${rec ? `${ICON.stop}<span class="rec-time" data-rec-time>${recTimeText(rec.ms)}</span>` : `${ICON.rec} ${t('rec.button')}`}
         </button>
         <span class="rec-state">${rec ? t('rec.recording') : t('rec.chIn', { n: n.inChannels })}</span>
+        <button class="btn sm ghost" data-action="rec-files" data-node="${n.id}" title="${t('rec.files')}" aria-label="${t('rec.files')}">${tiny(ICON.folder, 13)}</button>
       </div>`;
   }
   const meterBars = n.kind === 'mixer' ? 1 : 2;
@@ -2354,7 +2356,49 @@ document.addEventListener('click', async (e) => {
     }
     return;
   }
+  if (action === 'rec-files') {
+    await openRecFilesPopover(el);
+    return;
+  }
+  if (action === 'rec-reveal') {
+    const file = el.dataset.file;
+    closePopover();
+    await doAction(async () => {
+      await api('POST', '/api/record/reveal', { file });
+    });
+    return;
+  }
 });
+
+/** 最近录音弹层：列 recordings 目录新→旧前 20 条，点击行 = 在 Finder 中定位。 */
+async function openRecFilesPopover(anchor) {
+  let files = [];
+  await doAction(async () => { files = await api('GET', '/api/record/files').catch(() => []); });
+  openPopoverBase({
+    anchor,
+    selector: '[data-action=rec-files]',
+    kind: 'recfiles',
+    ariaLabel: t('rec.files'),
+    render: (el) => {
+      const sizeText = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
+      const timeText = (ms) => {
+        const d = new Date(ms);
+        const pad = (x) => String(x).padStart(2, '0');
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
+      el.innerHTML = `
+        <div class="pop-head"><div class="pop-title">${ICON.folder} ${t('rec.files')}</div></div>
+        <div class="pop-body">
+          ${files.length ? files.map((f) => `
+          <div class="pop-item" data-action="rec-reveal" data-file="${esc(f.file)}" role="button" tabindex="0" title="${esc(t('rec.reveal'))}">
+            <span class="pi-icon">${ICON.rec}</span>
+            <span class="pi-name"><b>${esc(f.name)}</b><div class="pi-meta">${timeText(f.mtime)} · ${sizeText(f.size)}</div></span>
+            <span class="pi-add">${ICON.chev}</span>
+          </div>`).join('') : `<div class="pop-empty">${t('rec.empty')}</div>`}
+        </div>`;
+    },
+  });
+}
 
 /** 红色系统连线 / 上层开关：切换默认输出（muteOriginal）。与连线静音互不关联。 */
 async function toggleOriginal(node) {

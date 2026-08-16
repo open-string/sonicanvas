@@ -107,6 +107,9 @@ const zh = {
   'rec.started': '正在录制 — 再次点击停止并保存',
   'rec.stopped': '录制已停止',
   'rec.saved': '已保存 {file}',
+  'rec.files': '最近录音',
+  'rec.reveal': '在 Finder 中显示',
+  'rec.empty': '还没有录音',
 
   'canvas.emptyTitle': '空画布',
   'canvas.emptyBody': '右下角「添加」可加入设备、应用或插件；把一个节点的输出端口拖到另一个节点的输入端口即完成连线。<br/>绿色 = 你创建的连线（点击静音，悬停断开）；红色 = 系统默认播放（点击静音）。<br/>正在播放的应用和使用中的设备会自动出现在画布上。',
@@ -361,6 +364,9 @@ const en = {
   'rec.started': 'Recording — click again to stop and save',
   'rec.stopped': 'Recording stopped',
   'rec.saved': 'Saved {file}',
+  'rec.files': 'Recent recordings',
+  'rec.reveal': 'Reveal in Finder',
+  'rec.empty': 'No recordings yet',
 
   'canvas.emptyTitle': 'Empty canvas',
   'canvas.emptyBody': 'Use "Add" at the bottom-right to add devices, apps, or plugins; drag from a node\u2019s output port to another node\u2019s input port to connect.<br/>Green = your links (click to mute, hover to disconnect); red = system default playback (click to mute).<br/>Apps that are playing and devices in use appear on the canvas automatically.',
