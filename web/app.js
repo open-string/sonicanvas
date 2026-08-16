@@ -461,12 +461,14 @@ function sourceCardHtml(n, p) {
   // 下层 = taps（现有控件：音量/静音只管 wavway 路由副本，不关联原输出）
   if (app) {
     const origOn = n.ref.muteOriginal !== true;
-    // 原输出端口常显（ON 红色 / OFF 灰色）；自动连线到输出设备，不支持手动连接
-    const origPorts = `<div class="ports pr-out">${[0, 1].map((ch) => `
+    const playing = !!appInfo?.playing;
+    // 原输出端口：播放中显示（ON 红 / OFF 灰）；无播放 = 无系统流 → 端口与连线隐藏。
+    // 自动连线到输出设备，不支持手动连接。
+    const origPorts = playing ? `<div class="ports pr-out">${[0, 1].map((ch) => `
       <span class="port orig dir-out ${origOn ? '' : 'off'}" data-origport="${n.id}:${ch}"
         title="原输出 ${ch === 0 ? '左' : '右'}声道 — 系统默认音频流，自动连接到输出设备（不支持手动连线）；点击连线或开关切换">
         <span class="pd"></span><span class="pl">${ch === 0 ? 'L' : 'R'}</span>
-      </span>`).join('')}</div>`;
+      </span>`).join('')}</div>` : '';
     return `
   <div class="card kind-application two-layer ${muted ? 'muted' : ''} has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${nodeHeadHtml(n, meta.icon, n.ref?.name || kindMeta.application.label, recBadge)}
@@ -808,24 +810,24 @@ function drawFlows() {
     makeFlow(edge.id, {
       type: 'user', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted,
-      stream: !muted && !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
+      stream: !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
   }
 
   // 红线（系统默认音频流，不可删除；原输出端口自动连接，不支持手动）：
-  // 1) 应用 → 从原输出端口（上层）到其实际播放去向设备节点（outputDeviceInfo；
-  //    无归因则系统默认输出）。播放中 = 实线（ON 有声着色 / OFF 0 数据灰）+ 动画；
-  //    未播放 = 无音频流 → 虚线连接（路径待命）。
+  // 1) 正在播放的应用 → 从原输出端口（上层）到其实际播放去向设备节点（outputDeviceInfo；
+  //    无归因则系统默认输出）。着色依据 mute 状态：ON = 红 / OFF = 灰（0 数据），动画照常。
+  //    未播放 = 无系统流 → 端口与连线隐藏。
   const defOut = state.physical.outputs.find((o) => o.default);
   const defNode = defOut ? byId.get(p.nodes.find((n) => n.kind === 'device' && n.ref?.id === defOut.id)?.id) : null;
   for (const n of p.nodes) {
     if (n.kind !== 'application') continue;
     const info = state.apps.find((a) => a.name === n.ref?.name);
-    const playing = !!info?.playing;
+    if (!info?.playing) continue; // 无播放 = 无系统流 → 端口与连线隐藏
     const origOn = n.ref.muteOriginal !== true;
-    // 播放去向：进程归因的输出设备（未播放无归因 → 兜底默认输出）
+    // 播放去向：进程归因的输出设备（缺画布节点时兜底默认输出）
     const targets = [];
-    for (const d of ((info?.outputDeviceInfo || []).slice(0, 4))) {
+    for (const d of ((info.outputDeviceInfo || []).slice(0, 4))) {
       const entry = (state.physical.outputs || []).find((x) => x.hwId === d.id);
       if (!entry) continue;
       const node = byId.get(p.nodes.find((m) => m.kind === 'device' && m.ref?.id === entry.id)?.id);
@@ -842,12 +844,10 @@ function drawFlows() {
         const b = centerOf(toEl, base);
         makeFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
-          label: !playing
-            ? `${n.ref.name} 未播放 — 原输出路径待命 → ${tNode.ref.name}`
-            : origOn
-              ? `${n.ref.name} 原声 → ${tNode.ref.name}（点击关闭原输出）`
-              : `${n.ref.name} 原输出已关闭 — 0 数据流 → ${tNode.ref.name}（点击开启）`,
-          from: n.id, to: tNode.id, muted: !origOn, stream: playing, syncKey: `vsys-${n.id}-${tNode.id}`,
+          label: origOn
+            ? `${n.ref.name} 原声 → ${tNode.ref.name}（点击关闭原输出）`
+            : `${n.ref.name} 原输出已关闭（0 数据流）→ ${tNode.ref.name}（点击开启）`,
+          from: n.id, to: tNode.id, muted: !origOn, stream: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
       }
     }
@@ -892,13 +892,14 @@ function centerOf(el, base) {
 }
 
 /** 连线对象：type ∈ user|vsys|live 决定颜色与点击行为（绿=用户可删，红=系统默认流）。
- *  stream = 音频流是否存在：存在 → 实线 + 流动动画（有信号着色 / 0 数据灰）；
- *  不存在 → 虚线灰（路径待命，无动画）。muted = 静音语义（点击切换用）。 */
+ *  stream = 音频流是否存在：存在 → 实线 + 流动动画；不存在 → 虚线灰（路径待命，无动画）。
+ *  muted = 静音状态（决定灰/着色，与电平无关；也用于点击切换语义）。 */
 function makeFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   const g = document.createElementNS(SVGNS, 'g');
   g.classList.add('flow-g');
+  if (muted) g.classList.add('line-muted');
   if (!stream) g.classList.add('no-stream');
   g.dataset.key = key;
   g.dataset.flowType = type;
@@ -1280,8 +1281,8 @@ function meterFrame(t) {
       dom.peak.style.left = `calc(${pw}% - 1.5px)`;
     }
   }
-  // 连线动画与着色（统一显示规则）：流存在即恒流动（0 数据也动，基础速度）；
-  // 有信号 → flowing 类着色（绿/红）+ 辉光；0 数据 → 灰实线；无流的虚线无圆点
+  // 连线动画与着色：流存在即恒流动（0 数据也动）；着色由 mute 状态决定
+  // （line-muted = 灰，见 CSS），电平只调制速度与辉光
   const dt = flowPrevT ? Math.min(0.1, Math.max(0, (t - flowPrevT) / 1000)) : 0.016;
   flowPrevT = t;
   const flows = Object.values(flowEls);
@@ -1289,9 +1290,8 @@ function meterFrame(t) {
   for (const f of flows) {
     const target = meterTargets[`flow-${f.g.dataset.key}`] || 0;
     f.disp += (target - f.disp) * Math.min(1, dt * 10);
-    const hasSignal = f.disp > 0.004;
-    f.g.classList.toggle('flowing', hasSignal);
-    f.glow.style.opacity = hasSignal ? (0.12 + 0.3 * Math.min(1, Math.sqrt(f.disp))).toFixed(3) : '0';
+    f.g.classList.add('flowing');
+    f.glow.style.opacity = (0.12 + 0.3 * Math.min(1, Math.sqrt(f.disp))).toFixed(3);
     f.dot.setAttribute('r', (2.1 + 1.1 * Math.min(1, Math.sqrt(f.disp))).toFixed(2));
     f.dot.style.opacity = '1';
     f.acc = (f.acc + dt * (0.24 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
