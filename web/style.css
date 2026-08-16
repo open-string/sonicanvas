@@ -607,6 +607,25 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 }
 .fab:hover { background: var(--accent-strong); transform: translateY(-1px); }
 
+/* ---------- 画布缩放控件（左下角；⌘+滚轮 / ⌘+− / ⌘0） ---------- */
+#zoom-widget {
+  position: fixed; left: 22px; bottom: 22px; z-index: 20;
+  display: flex; align-items: center; gap: 2px;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 999px; padding: 3px;
+  box-shadow: var(--shadow-1);
+}
+#zoom-widget button {
+  border: none; background: none; color: var(--text-2);
+  font-family: var(--mono); font-size: 12px; line-height: 1;
+  min-width: 30px; height: 26px; border-radius: 999px; cursor: pointer; padding: 0 8px;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+#zoom-widget button:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); color: var(--text); }
+#zoom-level { min-width: 48px; }
+#zoom-widget:has(#zoom-level:hover) #zoom-level { color: var(--accent); }
+
+
 /* ---------- 连线基础样式（绿=用户 / 红=系统，见上） ---------- */
 .flow-glow { fill: none; stroke-width: 7; opacity: 0; filter: blur(4px); transition: opacity 160ms linear; }
 .flow-dot { fill: var(--flow-dot); opacity: 0; }

@@ -395,10 +395,10 @@ function placeVisible(p, laneX, laneY, selfId = null) {
   const size = { w: 230, h: 200 };
   if (sc && field) {
     const others = nodeRects(p, selfId ? [selfId] : []);
-    const vx = Math.max(0, sc.scrollLeft);
-    const vy = Math.max(0, sc.scrollTop);
-    const vw = Math.min(sc.clientWidth, field.scrollWidth);
-    const vh = Math.min(sc.clientHeight, field.scrollHeight);
+    const vx = Math.max(0, sc.scrollLeft / canvasZoom);
+    const vy = Math.max(0, sc.scrollTop / canvasZoom);
+    const vw = Math.min(sc.clientWidth / canvasZoom, field.scrollWidth - vx);
+    const vh = Math.min(sc.clientHeight / canvasZoom, field.scrollHeight - vy);
     for (let gy = vy; gy <= Math.max(vy, vy + vh - size.h); gy += 40) {
       for (let gx = vx; gx <= Math.max(vx, vx + vw - size.w); gx += 60) {
         if (!others.some((o) => rectsOverlap({ x: gx, y: gy, ...size }, o))) return { x: gx, y: gy };
@@ -474,6 +474,7 @@ function render() {
   pendingRender = false;
   renderTopbar();
   renderMain();
+  applyZoomDom(); // renderMain 重建 #field 会清掉 transform
   afterRender();
   requestAnimationFrame(afterRender);
 }
@@ -543,6 +544,42 @@ function bindCanvasScroll() {
     if (sc._flowT) return;
     sc._flowT = requestAnimationFrame(() => { sc._flowT = 0; drawFlows(); });
   }, { passive: true });
+  // ⌘/Ctrl + 滚轮 = 以指针为锚缩放画布（普通滚轮仍是滚动）
+  sc.addEventListener('wheel', (e) => {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    e.preventDefault();
+    setZoom(canvasZoom + (e.deltaY < 0 ? 1 : -1) * ZOOM_STEP, { clientX: e.clientX, clientY: e.clientY });
+  }, { passive: false });
+}
+
+/* ---------------- 画布缩放（#field transform scale；所有指针→画布换算除以 zoom） ---------------- */
+
+let canvasZoom = 1;
+const ZOOM_MIN = 0.5, ZOOM_MAX = 1.6, ZOOM_STEP = 0.1;
+
+function applyZoomDom() {
+  const field = $('#field');
+  if (field) field.style.transform = canvasZoom === 1 ? '' : `scale(${canvasZoom})`;
+  const label = $('#zoom-level');
+  if (label) label.textContent = `${Math.round(canvasZoom * 100)}%`;
+}
+
+/** 缩放到 z（钳制 0.5–1.6），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。 */
+function setZoom(z, anchor) {
+  const sc = $('#canvas-scroll');
+  const z0 = canvasZoom;
+  z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(z * 100) / 100));
+  canvasZoom = z;
+  applyZoomDom();
+  if (z === z0 || !sc) { drawFlows(); return; }
+  const sr = sc.getBoundingClientRect();
+  const cx = anchor ? anchor.clientX - sr.left : sc.clientWidth / 2;
+  const cy = anchor ? anchor.clientY - sr.top : sc.clientHeight / 2;
+  const contentX = (cx + sc.scrollLeft) / z0;
+  const contentY = (cy + sc.scrollTop) / z0;
+  sc.scrollLeft = Math.max(0, contentX * z - cx);
+  sc.scrollTop = Math.max(0, contentY * z - cy);
+  drawFlows();
 }
 
 function renderTopbar() {
@@ -1167,7 +1204,7 @@ function isNodeMuted(n) {
 
 function centerOf(el, base) {
   const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2 - base.left, y: r.top + r.height / 2 - base.top };
+  return { x: (r.left + r.width / 2 - base.left) / canvasZoom, y: (r.top + r.height / 2 - base.top) / canvasZoom };
 }
 
 /** 连线对象：type ∈ user|vsys|live 决定颜色与点击行为（绿=用户可删，红=系统默认流）。
@@ -1364,8 +1401,8 @@ function beginConnect(el) {
 function moveConnect(clientX, clientY) {
   if (!connectDrag) return;
   const base = $('#field').getBoundingClientRect();
-  const x = clientX - base.left;
-  const y = clientY - base.top;
+  const x = (clientX - base.left) / canvasZoom;
+  const y = (clientY - base.top) / canvasZoom;
   const o = connectDrag.origin;
   connectDrag.tempPath.setAttribute('d', `M ${o.x} ${o.y} L ${x} ${y}`);
 }
@@ -1467,25 +1504,24 @@ function edgeScrollTick() {
   edgeScrollRaf = requestAnimationFrame(edgeScrollTick);
 }
 
-/** 按当前指针位置 + 画布滚动量放置被拖节点（组拖拽保持相对位置）。 */
+/** 按当前指针位置 + 画布滚动量放置被拖节点（组拖拽保持相对位置）。
+ *  位移 = (指针位移 + 视口滚动位移) / zoom —— 缩放下拖动跟手、自动滚动仍有效。 */
 function applyDragPosition() {
-  const { el, field, offX, offY, group } = nodeDrag;
-  const fr = field.getBoundingClientRect();
+  const { el, field, sx0, sy0, cx0, cy0, sl0, st0, group } = nodeDrag;
+  const sc = $('#canvas-scroll');
+  const dxC = (dragPointer.x - cx0 + (sc ? sc.scrollLeft - sl0 : 0)) / canvasZoom;
+  const dyC = (dragPointer.y - cy0 + (sc ? sc.scrollTop - st0 : 0)) / canvasZoom;
   // 上限放宽到虚拟画布尺寸：节点可拖出当前可视区（画布随之扩展，配合边缘自动滚动）
-  const x = Math.max(0, Math.min(CANVAS_MAX_W, dragPointer.x - fr.left - offX + field.scrollLeft));
-  const y = Math.max(0, Math.min(CANVAS_MAX_H, dragPointer.y - fr.top - offY + field.scrollTop));
-  const prevL = parseFloat(el.style.left) || 0;
-  const prevT = parseFloat(el.style.top) || 0;
-  const dx = Math.round(x) - prevL;
-  const dy = Math.round(y) - prevT;
+  const x = Math.max(0, Math.min(CANVAS_MAX_W, sx0 + dxC));
+  const y = Math.max(0, Math.min(CANVAS_MAX_H, sy0 + dyC));
   el.style.left = `${Math.round(x)}px`;
   el.style.top = `${Math.round(y)}px`;
   if (group) {
-    // 组内成员保持相对位置：跟随主节点同位移（不越出画布）
+    // 组内成员保持相对位置：按各自起始位 + 同一位移（不越出画布）
     for (const g of group) {
       if (g.el === el) continue;
-      const gx = Math.max(0, (parseFloat(g.el.style.left) || g.x0) + dx);
-      const gy = Math.max(0, (parseFloat(g.el.style.top) || g.y0) + dy);
+      const gx = Math.max(0, g.x0 + dxC);
+      const gy = Math.max(0, g.y0 + dyC);
       g.el.style.left = `${Math.round(gx)}px`;
       g.el.style.top = `${Math.round(gy)}px`;
     }
@@ -1503,7 +1539,7 @@ document.addEventListener('pointerdown', (e) => {
   const el = grip.closest('.card, .pnode');
   const field = $('#field');
   if (!el || !field) return;
-  const er = el.getBoundingClientRect();
+  const sc = $('#canvas-scroll');
   // 抓住的节点在多选中 → 整组一起拖（保持相对位置）
   const group = selection.nodes.has(el.dataset.node) && selection.nodes.size > 1
     ? [...selection.nodes].map((id) => {
@@ -1511,7 +1547,13 @@ document.addEventListener('pointerdown', (e) => {
         return ge && { id, el: ge, x0: parseFloat(ge.style.left) || 0, y0: parseFloat(ge.style.top) || 0 };
       }).filter(Boolean)
     : null;
-  nodeDrag = { el, field, nodeId: el.dataset.node, offX: e.clientX - er.left, offY: e.clientY - er.top, moved: false, shift: e.shiftKey || e.metaKey, group };
+  nodeDrag = {
+    el, field, nodeId: el.dataset.node,
+    sx0: parseFloat(el.style.left) || 0, sy0: parseFloat(el.style.top) || 0,
+    cx0: e.clientX, cy0: e.clientY,
+    sl0: sc ? sc.scrollLeft : 0, st0: sc ? sc.scrollTop : 0,
+    moved: false, shift: e.shiftKey || e.metaKey, group,
+  };
   el.classList.add('dragging');
   if (group) group.forEach((g) => g.el.classList.add('dragging'));
   e.preventDefault();
@@ -1574,8 +1616,8 @@ function marqueeHits(rect, fieldRect) {
   const hits = { nodes: new Set(), edges: new Set() };
   for (const el of $$('.card, .pnode')) {
     const r = el.getBoundingClientRect();
-    const fx = r.left - fieldRect.left, fy = r.top - fieldRect.top;
-    if (fx < rect.x + rect.w && rect.x < fx + r.width && fy < rect.y + rect.h && rect.y < fy + r.height) hits.nodes.add(el.dataset.node);
+    const fx = (r.left - fieldRect.left) / canvasZoom, fy = (r.top - fieldRect.top) / canvasZoom;
+    if (fx < rect.x + rect.w && rect.x < fx + r.width / canvasZoom && fy < rect.y + rect.h && rect.y < fy + r.height / canvasZoom) hits.nodes.add(el.dataset.node);
   }
   for (const g of $$('.flow-g')) {
     if (g.dataset.flowType !== 'user') continue; // 红线系统流不可选删
@@ -1591,15 +1633,15 @@ document.addEventListener('pointerdown', (e) => {
   const field = $('#field');
   if (!field) return;
   const fr = field.getBoundingClientRect();
-  marquee = { field, x0: e.clientX - fr.left, y0: e.clientY - fr.top, x1: e.clientX - fr.left, y1: e.clientY - fr.top, moved: false, additive: e.shiftKey || e.metaKey };
+  marquee = { field, x0: (e.clientX - fr.left) / canvasZoom, y0: (e.clientY - fr.top) / canvasZoom, x1: (e.clientX - fr.left) / canvasZoom, y1: (e.clientY - fr.top) / canvasZoom, moved: false, additive: e.shiftKey || e.metaKey };
   e.preventDefault();
 });
 
 document.addEventListener('pointermove', (e) => {
   if (!marquee) return;
   const fr = marquee.field.getBoundingClientRect();
-  marquee.x1 = e.clientX - fr.left;
-  marquee.y1 = e.clientY - fr.top;
+  marquee.x1 = (e.clientX - fr.left) / canvasZoom;
+  marquee.y1 = (e.clientY - fr.top) / canvasZoom;
   if (!marquee.moved && Math.hypot(marquee.x1 - marquee.x0, marquee.y1 - marquee.y0) < 4) return;
   marquee.moved = true;
   interactingUntil = Date.now() + 600; // 拖动期间抑制重渲染
@@ -2598,6 +2640,19 @@ document.addEventListener('keydown', (e) => {
     if (layer.getAttribute('aria-hidden') === 'false') layer.click();
     setSelection(null);
   }
+  // 画布缩放：⌘+ / ⌘− 调整，⌘0 重置（输入框内不劫持）
+  if ((e.metaKey || e.ctrlKey) && ['=', '+', '-', '_'].includes(e.key)) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    e.preventDefault();
+    setZoom(canvasZoom + (e.key === '-' || e.key === '_' ? -1 : 1) * ZOOM_STEP);
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === '0') {
+    e.preventDefault();
+    setZoom(1);
+    return;
+  }
   // Delete/Backspace 删除选中的节点或连线（输入框/弹层内不触发）
   if ((e.key === 'Delete' || e.key === 'Backspace') && hasSelection()) {
     const t0 = e.target;
@@ -2975,6 +3030,11 @@ async function boot() {
   render();
   connectSSE();
   startMeters();
+  // 画布缩放控件（左下角）
+  $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
+  $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
+  $('#zoom-level')?.addEventListener('click', () => setZoom(1));
+  applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
   if (permsMissing() && settings.autoOnboard) openSettings('perms');
 }
