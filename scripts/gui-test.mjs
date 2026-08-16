@@ -312,6 +312,35 @@ await page.waitForTimeout(300);
 const selW = await page.$eval('.flow-g.selected .flow-path', (el) => getComputedStyle(el).strokeWidth);
 ok('[选中] 连线选中加粗明显', parseFloat(selW) >= 4, selW);
 await page.keyboard.press('Escape');
+
+/* ---- v10.5：录音机「最近录音」弹层（recordings 目录列表 + Finder 定位入口） ---- */
+{
+  // 密闭环境无历史录音：验证 API 与弹层（空态）；越界 reveal 必须被拒
+  const files = await page.evaluate(async () => {
+    const r = await fetch('/api/record/files');
+    const j = await r.json();
+    return j.data;
+  });
+  ok('[录音] 最近录音 API 可用（数组）', Array.isArray(files), `${files.length} 条`);
+  await page.click('.pnode.kind-recorder [data-action=rec-files]');
+  await page.waitForTimeout(600);
+  const recItems = await page.$$eval('.popover .pop-item, .popover .pop-empty', els => els.length);
+  ok('[录音] 弹层渲染（空态或列表）', recItems >= 1, `${recItems} 行`);
+  await page.keyboard.press('Escape');
+  // 越界 reveal 被拒
+  const bad = await page.evaluate(async () => {
+    const r = await fetch('/api/record/reveal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: '/etc/passwd' }) });
+    return r.status;
+  });
+  ok('[录音] 路径穿越被拒（400）', bad === 400, String(bad));
+}
+
+/* ---- v10.5：节点标题两行显示（长设备名不再截断） ---- */
+{
+  const trunc = await page.$$eval('.card .node-title, .pnode .node-title', els =>
+    els.filter(e => e.scrollHeight > e.clientHeight + 2).length);
+  ok('[标题] 长名称不截断', trunc === 0, `overflow ${trunc}`);
+}
 await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 0; });
 
 /* ---- 停用配置：节点不变灰；用户连线 = 正常颜色虚线（无流待命，未编译进核） ---- */
