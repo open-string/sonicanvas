@@ -1,5 +1,19 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v10.7 落地（长跑巡检轮 · 2026-08-17）**：
+> - **修复：音频核稳态内存泄漏（~130MB/h，长时间运行必 OOM）**。静置 5 分钟 RSS +11MB 复现；
+>   \`leaks\` 0 泄漏但 \`heap\` 实证 16196×4KB 存活 NSConcreteData + 同数 _NSJSONWriter —— 与
+>   emit() 事件数精确吻合。根因：emit() 从音频 IOProc / mixLoop 线程调 JSONSerialization，
+>   这些线程无 autorelease pool，Foundation 临时对象永久滞留。修复：emit 内包 autoreleasepool；
+>   重编译后 4 分钟 +52KB（原 +11MB/5min，~200 倍改善）。
+> - **修复：\`wavway dsp-test\` 双重失效**。命令表键 dspTest(驼峰) 与调度查找 'dsp-test'(kebab)
+>   不匹配 —— 命令从未可达（README/帮助均写它）；修好后暴露断言读错计量总线（device=处理前，
+>   应读 output=处理后），滤波抑制/静音归零两条检查自始未真正生效。现 5/5 过（3kHz 经 300Hz
+>   低通 -40dB、静音输出=0 首次被验证）。
+> - 巡检基线：daemon 0.3% CPU / 66MB 稳定；核修复后 12MB 平稳。WebKit(WKWebView 壳内核)
+>   全功能走查通过（缩放/拖拽/连线）；25 节点压力画布真实拖拽 60fps 零掉帧（EdgePool 收益）。
+> - a11y：Profile 行操作（重命名/删除）按钮 focus-within 也显示，键盘可达。
+>
 > **v10.6 落地（第二轮体验迭代 · 2026-08-17）**：
 > - **画布缩放**：⌘/Ctrl+滚轮以指针为锚缩放（0.5–1.6，锚点内容不动），⌘+/⌘−/⌘0 快捷键 +
 >   左下角控件（−/百分比/＋）；拖拽/框选/端口连线/可视区落位全部 zoom 感知
