@@ -335,6 +335,35 @@ await page.keyboard.press('Escape');
   ok('[录音] 路径穿越被拒（400）', bad === 400, String(bad));
 }
 
+/* ---- v10.6：画布缩放（控件 + 拖拽跟手 + 重置） ---- */
+{
+  ok('[缩放] 控件存在', !!(await page.$('#zoom-widget')));
+  await page.click('#zoom-in');
+  await page.waitForTimeout(300);
+  let zl = (await page.textContent('#zoom-level')).trim();
+  let tf = await page.$eval('#field', el => el.style.transform);
+  ok('[缩放] 放大到 110%', zl === '110%' && tf === 'scale(1.1)', `${zl} ${tf}`);
+  // 70% 下拖拽：内容位移 = 视口位移 / 0.7
+  await page.click('#zoom-out'); await page.click('#zoom-out'); await page.click('#zoom-out');
+  await page.waitForTimeout(300);
+  const card = page.locator('.card, .pnode').first();
+  const box0 = await card.boundingBox();
+  const before = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
+  await page.mouse.move(box0.x + 40, box0.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box0.x + 110, box0.y + 45, { steps: 6 }); // 视口位移 (70,35)
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const after = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
+  const dX = after.l - before.l, dY = after.t - before.t;
+  ok('[缩放] 拖拽跟手（内容位移=视口/zoom）', Math.abs(dX - 100) < 14 && Math.abs(dY - 50) < 14, `dx=${dX.toFixed(0)}(≈100) dy=${dY.toFixed(0)}(≈50)`);
+  await page.click('#zoom-level'); // 重置
+  await page.waitForTimeout(300);
+  tf = await page.$eval('#field', el => el.style.transform);
+  zl = (await page.textContent('#zoom-level')).trim();
+  ok('[缩放] 重置 100%', zl === '100%' && tf === '', `${zl} '${tf}'`);
+}
+
 /* ---- v10.5：节点标题两行显示（长设备名不再截断） ---- */
 {
   const trunc = await page.$$eval('.card .node-title, .pnode .node-title', els =>
