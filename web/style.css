@@ -274,19 +274,19 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 .flow-tip .tip-del:hover { background: rgba(240, 78, 94, 0.18); }
 
-/* ===== 连线两类（颜色即语义）=====
- * 绿 = 用户创建的音频流（可删：悬停「断开」；点击 = 静音/恢复）
- * 红 = 系统默认音频流（不可删；点击 = 静音/恢复）
- * 灰虚线 = 该音频流已静音 */
-.flow-path.flow-user { stroke: rgba(61, 220, 132, 0.5); stroke-width: 2; }
+/* ===== 连线统一显示规则 =====
+ * 流存在 = 实线：有信号 → 着色（绿=用户流 / 红=系统默认流）+ 辉光；
+ *            0 数据 → 灰实线（动画照常流动）
+ * 无流（未播放 / 已静音 / 上游不在） = 灰虚线（路径待命，无动画圆点） */
+.flow-path { fill: none; stroke: rgba(255, 255, 255, 0.22); stroke-width: 2; }
+.flow-path.flow-user, .flow-path.flow-vsys, .flow-path.flow-live { stroke: rgba(139, 149, 165, 0.55); }
 .flow-g.flowing .flow-path.flow-user { stroke: var(--ok); }
-.flow-glow.flow-user { stroke: var(--ok); }
-.flow-path.flow-vsys, .flow-path.flow-live { stroke: rgba(240, 78, 94, 0.65); stroke-width: 2; }
 .flow-g.flowing .flow-path.flow-vsys, .flow-g.flowing .flow-path.flow-live { stroke: var(--rec); }
+.flow-g.flowing .flow-path { stroke-width: 2.5; }
+.flow-glow.flow-user { stroke: var(--ok); }
 .flow-glow.flow-vsys, .flow-glow.flow-live { stroke: var(--rec); }
-.flow-g.flow-muted .flow-path { stroke: rgba(139, 149, 165, 0.3) !important; stroke-dasharray: 4 5; }
-.flow-g.flow-muted .flow-glow { opacity: 0 !important; }
-.flow-g.flow-muted:hover .flow-path { stroke: rgba(139, 149, 165, 0.6) !important; }
+.flow-g.no-stream .flow-path { stroke: rgba(139, 149, 165, 0.3) !important; stroke-dasharray: 4 5; }
+.flow-g.no-stream:hover .flow-path { stroke: rgba(139, 149, 165, 0.55) !important; }
 
 /* 流动圆点：淡入淡出平滑（停止时原地隐去，不回跳） */
 .flow-dot { transition: opacity 0.35s ease; }
