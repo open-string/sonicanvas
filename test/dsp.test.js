@@ -163,3 +163,13 @@ test('DSP: 混音器→滤波器 级联（处理节点互相连接）', { skip: 
   assert.ok(dev(m, 'f', 'output') < dev(m, 'mix', 'output') * 0.4, '低通后显著衰减');
   assert.ok(dev(m, 'o', 'output') < dev(m, 'mix', 'output') * 0.4, '衰减传播到输出');
 });
+
+test('DSP: 源节点静音 — 下游无声但源 meters 仍为增益前电平', { skip: !HAS_BIN }, () => {
+  const m = runGraph({
+    nodes: [{ ...src('s', 3000), muted: true }, sink('o', 2)],
+    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
+    ticks: 50,
+  });
+  assert.equal(dev(m, 'o', 'device'), 0, '静音源 → 下游输入总线为 0');
+  assert.ok((m.sources.s?.rms ?? 0) > 0.1, `源 meters 为增益前电平（rms=${(m.sources.s?.rms ?? 0).toFixed(3)}）`);
+});

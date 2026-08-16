@@ -911,14 +911,17 @@ final class CoreSession: @unchecked Sendable {
                         let n = min(inSC, D)
                         for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = pull[f * inSC + c] * gain } }
                     }
-                    var acc = 0.0; var cnt = 0.0
-                    for i in 0..<frames * D { let v = Double(outBuf[i]); acc += v * v; cnt += 1 }
-                    // 每通道 RMS（GUI 电平条与通道挂钩：只连左通道时右通道条不动）
+                    // 每通道 RMS —— 计量点在 gain/mono 之前（pull 缓冲）：
+                    // 节点静音只哑化输出，电平条仍反映源信号（应用静音时看得到播放电平）
                     var prevS = meterSources[srcKey] ?? ([], 0)
                     while prevS.sums.count < D { prevS.sums.append(0) }
+                    let mch = min(inSC, D)
+                    var cnt = 0.0
                     for c in 0..<D {
                         var s = 0.0
-                        for f in 0..<frames { let v = Double(outBuf[f * D + c]); s += v * v }
+                        if c < mch {
+                            for f in 0..<frames { let v = Double(pull[f * inSC + c]); s += v * v; cnt += 1 }
+                        }
                         prevS.sums[c] += s
                     }
                     meterSources[srcKey] = (prevS.sums, prevS.n + cnt)

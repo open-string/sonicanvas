@@ -585,9 +585,8 @@ function sourceCardHtml(n, p) {
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('application'), recBadge)}
     <div class="app-orig-row">
       <span class="ao-label">${t('app.origLabel')}</span>
-      <label class="switch" title="${origOn ? t('app.origOn') : t('app.origOff')}">
-        <input type="checkbox" data-action="orig" data-node="${n.id}" ${origOn ? 'checked' : ''} aria-label="${t('app.origSwitchAria')}" /><i></i>
-      </label>
+      <button class="btn icon sm mute-btn ${origOn ? '' : 'toggled'}" data-action="orig" data-node="${n.id}"
+        title="${origOn ? t('app.origOn') : t('app.origOff')}" aria-label="${t('app.origLabel')}：${origOn ? t('common.on') : t('common.off')}">${origOn ? ICON.speaker : ICON.speakerOff}</button>
       ${origPorts}
     </div>
     <div class="layer-divider" title="${t('app.divider')}"></div>
@@ -846,8 +845,9 @@ const SVGNS = 'http://www.w3.org/2000/svg';
 let flowEls = {}; // key -> { g, path, glow, dot, len, phase, fromNode }
 
 /** 节点是否真的有音频流（图真实反映：实线 = 流已建立，虚线 = 期望流）：
+ *  流的存在只看端点与上游连通 —— 节点/连线静音 = 0 数据流（灰实线），不算断流。
  *  应用节点 = 正在播放（有 tap 流）；input/system = 设备在核内可解析（采集端点随编译建立）；
- *  输出设备 = 设备可解析；处理节点 = 上游任一未静音连线来自 live 节点；节点静音 = 无流。
+ *  输出设备 = 设备可解析；处理节点 = 上游任一连线来自 live 节点。
  *  已激活的流即使数据全 0（静音音频/数字静音）也保持流动。 */
 function computeLive(p, byId) {
   const live = new Map();
@@ -856,7 +856,7 @@ function computeLive(p, byId) {
     if (seen.has(n.id)) return false;
     seen.add(n.id);
     let v = false;
-    if (n && !n.params?.muted) {
+    if (n) {
       if (n.kind === 'application') {
         const info = state.apps.find((a) => a.name === n.ref?.name);
         v = !!info?.playing;
@@ -865,7 +865,7 @@ function computeLive(p, byId) {
       } else if (n.type === 'output') {
         v = !!(state.physical.outputs || []).some((x) => x.id === n.ref?.id);
       } else {
-        v = p.edges.some((e) => !e.muted && e.to.node === n.id && isLive(byId.get(e.from.node), seen));
+        v = p.edges.some((e) => e.to.node === n.id && isLive(byId.get(e.from.node), seen));
       }
     }
     live.set(n.id, v);
@@ -901,16 +901,18 @@ function drawFlows() {
     const b = centerOf(toEl, base);
     const fromNode = byId.get(edge.from.node);
     const toNode = byId.get(edge.to.node);
-    const muted = edge.muted === true;
+    const edgeMuted = edge.muted === true;
+    // 源节点静音 = 0 数据流：连线置灰但保持实线/动画（流仍在，与连线自身静音同一视觉）
+    const nodeMuted = fromNode?.params?.muted === true;
     const label = fromNode && toNode
-      ? t(muted ? 'flow.userUnmute' : 'flow.userMute', {
+      ? t(edgeMuted ? 'flow.userUnmute' : 'flow.userMute', {
           a: nodeLabel(fromNode), ch: portLabel(outPorts(fromNode), edge.from.ch),
           b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
         })
       : t('flow.fallback');
     makeFlow(edge.id, {
       type: 'user', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
-      from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted,
+      from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted: edgeMuted || nodeMuted,
       stream: !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
   }
@@ -1360,7 +1362,8 @@ function computeTargets() {
         }
       }
     }
-    meterTargets[`nd-${node.id}`] = node.params?.muted ? 0 : Math.max(main || 0, boost);
+    // 节点电平不再按静音置零：核按增益前计量，静音时电平条仍反映源信号
+    meterTargets[`nd-${node.id}`] = Math.max(main || 0, boost);
     meterTargets[`nd-${node.id}-L`] = chs?.[0] ?? main ?? 0;
     meterTargets[`nd-${node.id}-R`] = chs?.[1] ?? chs?.[0] ?? main ?? 0;
   }

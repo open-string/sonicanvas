@@ -276,8 +276,8 @@ body
                 ├── svg#flow-svg           // 两类连线（贝塞尔 + glow + 流动圆点 + hit 命中区）
                 ├── .card.kind-input       // 输入设备源卡：出端口 / 头 / 音量行（「系统」徽标，
                 │                          //   与系统设置同步）/（无电平条）
-                ├── .card.kind-application  // 应用源卡：出端口 / 头(REC徽标) / 上层「默认输出」
-                │                          //   开关+专属端口 / 下层音量行（只管 wavway 副本）/ L/R 电平
+                ├── .card.kind-application  // 应用源卡：出端口 / 头(REC徽标) / 上层「默认输出」（喇叭按钮）
+                │                          //   喇叭按钮（同音量行样式）+专属端口 / 下层音量行 / L/R 电平（增益前计量）
                 ├── .card.kind-system      // 系统音频源卡
                 ├── .pnode.kind-mixer|filter|recorder   // 处理节点：
                 │                          //   mixer: 每输入端口音量行 + 唯一出端口 + 输出能量条

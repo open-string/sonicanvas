@@ -73,9 +73,9 @@ if (!daemonUrl) {
   };
 }
 
-/** 种子数据：麦克风 → 混音器 → 输出 + 滤波器 → 录音机（fake 设备）。 */
+/** 种子数据：麦克风 → 混音器 → 输出 + 滤波器 → 录音机（fake 设备；激活以反映真实画布）。 */
 function seedDemo(engine) {
-  const p = engine.addProfile({ name: 'Demo' });
+  const p = engine.addProfile({ name: 'Demo', active: true });
   const mic = engine.addNode(p.id, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, pinned: true, volume: 0.85, x: 60, y: 80 });
   const mix = engine.addNode(p.id, { kind: 'mixer', name: 'Main Mix', pinned: true, x: 420, y: 60 });
   const flt = engine.addNode(p.id, { kind: 'filter', name: 'Low-pass', filterType: 'lowpass', pinned: true, x: 420, y: 300 });
@@ -123,7 +123,8 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
     mutes: r.querySelectorAll('.mute-btn').length,
   })));
   const heights = new Set(volRows.map((r) => r.h));
-  ok(`[${tag}] 音量行单行统一`, volRows.length > 0 && volRows.every((r) => r.h <= 30 && r.sliders === 1 && r.mutes === 1) && heights.size === 1,
+  // 设备不支持音量时滑杆可缺省（如 Fake Mic inVolume=null），布局统一性看：单行、恰好 1 个静音钮
+  ok(`[${tag}] 音量行单行统一`, volRows.length > 0 && volRows.every((r) => r.h <= 30 && r.sliders <= 1 && r.mutes === 1) && heights.size === 1,
     JSON.stringify(volRows));
   const flowCount = await page.locator('.flow-g').count();
   ok(`[${tag}] 连线渲染`, flowCount >= 4, String(flowCount));
@@ -165,8 +166,20 @@ ok('[弹层] 插件列表', pluginNames.join(',').includes('Mixer'), pluginNames
 await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png') });
 await page.keyboard.press('Escape');
 
-/* ---- 静音按钮交互 ---- */
+/* ---- 静音行为统一：节点静音后卡片不变灰、连线保持实线（灰 = 静音色） ---- */
 await openWith({ lang: 'zh', theme: 'dark' });
+await page.click('.pnode .mute-btn >> nth=0'); // 滤波器节点静音
+await page.waitForTimeout(700);
+const mutedOp = await page.$eval('.pnode.muted', (el) => getComputedStyle(el).opacity);
+ok('[交互] 静音后节点不变灰', mutedOp === '1', mutedOp);
+const anyDashed = await page.$$eval('.flow-path', (els) => els.some((el) => getComputedStyle(el).strokeDasharray !== 'none'));
+ok('[交互] 静音后连线仍实线（流保持）', anyDashed === false);
+const grayLines = await page.locator('.flow-g.line-muted').count();
+ok('[交互] 源静音的连线变灰（line-muted）', grayLines >= 1, String(grayLines));
+await page.click('.pnode .mute-btn >> nth=0'); // 还原
+await page.waitForTimeout(400);
+
+/* ---- 原有：静音按钮切换 ---- */
 await page.click('.card .mute-btn >> nth=0');
 await page.waitForTimeout(600);
 ok('[交互] 静音切换', (await page.locator('.vol-row .mute-btn.toggled').count()) >= 1);

@@ -62,7 +62,6 @@ const zh = {
   'node.levelOut': '输出电平',
 
   'app.origLabel': '默认输出',
-  'app.origSwitchAria': '默认输出开关',
   'app.origOn': '开启：应用的声音正常播放到默认输出设备',
   'app.origOff': '关闭：应用自身不再发声，仅保留连线中的副本',
   'app.divider': '上层：默认输出 · 下层：wavway 连线',
@@ -315,7 +314,6 @@ const en = {
   'node.levelOut': 'Output level',
 
   'app.origLabel': 'Default output',
-  'app.origSwitchAria': 'Default output switch',
   'app.origOn': 'On: the app keeps playing to its default output device',
   'app.origOff': 'Off: the app itself is silenced; only the routed copy keeps flowing',
   'app.divider': 'Top: default output · Bottom: wavway links',

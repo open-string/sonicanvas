@@ -59,7 +59,10 @@ export async function listPhysical({ refresh = false, hardware = null } = {}) {
     return { inputs: cache.inputs, outputs: cache.outputs };
   }
   let result = null;
-  if (refresh && hardware?.devicesList) {
+  // 常驻核在线：核内设备表优先（零子进程，且与核实际状态一致 —— 一次性 list 可能
+  // 失败/过期，且与核看到的设备不一致会导致 GUI 节点解析失败、连线误判为无流）
+  if (hardware?.devices?.length) result = mapNativeDevices(hardware.devices);
+  if (!result && refresh && hardware?.devicesList) {
     result = await hardware.devicesList().then(mapNativeDevices).catch(() => null);
   }
   if (!result) result = await detectNative();

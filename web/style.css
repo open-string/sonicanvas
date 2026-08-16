@@ -405,7 +405,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 }
 .card:hover, .pnode:hover { border-color: var(--line-strong); }
 .card.dragging, .pnode.dragging { box-shadow: var(--shadow-2); cursor: grabbing; z-index: 30; border-color: var(--accent); }
-.card.muted, .pnode.muted { opacity: 0.55; }
+/* 节点静音不降低卡片透明度（v9.3 统一语义：静音 = 喇叭图标 + 连线变灰实线，卡片保持常显，
+   电平条按增益前计量继续反映源信号） */
 /* 自动显示的节点（活动停止后自动移除）：虚线边框区分手动添加 */
 .card.auto-node, .pnode.auto-node { border-style: dashed; border-color: var(--auto-border); }
 .card.auto-node:hover, .pnode.auto-node:hover { border-color: var(--line-strong); }
@@ -500,7 +501,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
   margin: 3px 0 7px; min-height: 26px;
 }
 .card.kind-application .ao-label { font-size: 11px; color: var(--text-3); flex: none; }
-.card.kind-application .app-orig-row .switch { transform: scale(0.92); }
+/* 默认输出：喇叭图标按钮（与下层音量行的 mute 样式一致；关 = speakerOff + 高亮） */
+.card.kind-application .app-orig-row .mute-btn { transform: scale(0.94); }
 .layer-divider { border-top: 1px dashed var(--line-strong); margin: 2px 0 8px; }
 .card.kind-application .app-taps-layer { position: relative; } /* 连线端口的定位锚 */
 /* 端口随所在层定位（.ports 基类为绝对定位，锚点变为各层容器）。
