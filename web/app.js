@@ -1406,6 +1406,56 @@ document.addEventListener('pointerup', (e) => {
 /* ---------------- 节点拖拽（所有类型统一） ---------------- */
 
 let nodeDrag = null;
+let dragPointer = null; // 最近指针位置（边缘自动滚动循环用）
+let edgeScrollRaf = 0;
+
+/** 拖拽靠近画布边缘时按帧自动滚动（指针停住也持续），滚动中节点跟随指针重新定位。 */
+function edgeScrollTick() {
+  const sc = $('#canvas-scroll');
+  if (!nodeDrag || !dragPointer) { edgeScrollRaf = 0; return; }
+  const r = sc.getBoundingClientRect();
+  const EDGE = 56;
+  let dx = 0, dy = 0;
+  if (dragPointer.x > r.right - EDGE) dx = Math.min(26, (dragPointer.x - (r.right - EDGE)) / 2 + 5);
+  else if (dragPointer.x < r.left + EDGE) dx = -Math.min(26, ((r.left + EDGE) - dragPointer.x) / 2 + 5);
+  if (dragPointer.y > r.bottom - EDGE) dy = Math.min(26, (dragPointer.y - (r.bottom - EDGE)) / 2 + 5);
+  else if (dragPointer.y < r.top + EDGE) dy = -Math.min(26, ((r.top + EDGE) - dragPointer.y) / 2 + 5);
+  if (dx || dy) {
+    sc.scrollLeft += dx;
+    sc.scrollTop += dy;
+    applyDragPosition(); // scrollLeft/Top 变化 = 节点在画布坐标系里前移（指针保持原位持续触发）
+  }
+  edgeScrollRaf = requestAnimationFrame(edgeScrollTick);
+}
+
+/** 按当前指针位置 + 画布滚动量放置被拖节点（组拖拽保持相对位置）。 */
+function applyDragPosition() {
+  const { el, field, offX, offY, group } = nodeDrag;
+  const fr = field.getBoundingClientRect();
+  // 上限放宽到虚拟画布尺寸：节点可拖出当前可视区（画布随之扩展，配合边缘自动滚动）
+  const x = Math.max(0, Math.min(CANVAS_MAX_W, dragPointer.x - fr.left - offX + field.scrollLeft));
+  const y = Math.max(0, Math.min(CANVAS_MAX_H, dragPointer.y - fr.top - offY + field.scrollTop));
+  const prevL = parseFloat(el.style.left) || 0;
+  const prevT = parseFloat(el.style.top) || 0;
+  const dx = Math.round(x) - prevL;
+  const dy = Math.round(y) - prevT;
+  el.style.left = `${Math.round(x)}px`;
+  el.style.top = `${Math.round(y)}px`;
+  if (group) {
+    // 组内成员保持相对位置：跟随主节点同位移（不越出画布）
+    for (const g of group) {
+      if (g.el === el) continue;
+      const gx = Math.max(0, (parseFloat(g.el.style.left) || g.x0) + dx);
+      const gy = Math.max(0, (parseFloat(g.el.style.top) || g.y0) + dy);
+      g.el.style.left = `${Math.round(gx)}px`;
+      g.el.style.top = `${Math.round(gy)}px`;
+    }
+  }
+  requestAnimationFrame(() => drawFlows());
+}
+
+const CANVAS_MAX_W = 12000;
+const CANVAS_MAX_H = 9000;
 
 document.addEventListener('pointerdown', (e) => {
   const grip = e.target.closest?.('[data-drag]');
@@ -1432,27 +1482,9 @@ document.addEventListener('pointermove', (e) => {
   if (!nodeDrag) return;
   nodeDrag.moved = true;
   interactingUntil = Date.now() + 600;
-  const { el, field, offX, offY, group } = nodeDrag;
-  const fr = field.getBoundingClientRect();
-  const x = Math.max(0, Math.min(Math.max(fr.width - el.offsetWidth, 0), e.clientX - fr.left - offX + field.scrollLeft));
-  const y = Math.max(0, Math.min(Math.max(field.scrollHeight - el.offsetHeight, 0), e.clientY - fr.top - offY + field.scrollTop));
-  const prevL = parseFloat(el.style.left) || 0;
-  const prevT = parseFloat(el.style.top) || 0;
-  const dx = Math.round(x) - prevL;
-  const dy = Math.round(y) - prevT;
-  el.style.left = `${Math.round(x)}px`;
-  el.style.top = `${Math.round(y)}px`;
-  if (group) {
-    // 组内成员保持相对位置：跟随主节点同位移（不越出画布）
-    for (const g of group) {
-      if (g.el === el) continue;
-      const gx = Math.max(0, (parseFloat(g.el.style.left) || g.x0) + dx);
-      const gy = Math.max(0, (parseFloat(g.el.style.top) || g.y0) + dy);
-      g.el.style.left = `${Math.round(gx)}px`;
-      g.el.style.top = `${Math.round(gy)}px`;
-    }
-  }
-  requestAnimationFrame(() => drawFlows());
+  dragPointer = { x: e.clientX, y: e.clientY };
+  if (!edgeScrollRaf) edgeScrollRaf = requestAnimationFrame(edgeScrollTick);
+  applyDragPosition();
 });
 
 document.addEventListener('pointerup', async () => {
@@ -1461,6 +1493,8 @@ document.addEventListener('pointerup', async () => {
   el.classList.remove('dragging');
   if (group) group.forEach((g) => g.el.classList.remove('dragging'));
   nodeDrag = null;
+  dragPointer = null;
+  if (edgeScrollRaf) { cancelAnimationFrame(edgeScrollRaf); edgeScrollRaf = 0; }
   if (!moved) {
     // header 单击 = 选中节点（pointerdown 的 preventDefault 吞掉了 click 事件）；Shift = 加选
     if (shift) toggleSelection('nodes', nodeId);
@@ -2467,7 +2501,8 @@ document.addEventListener('input', (e) => {
     return;
   }
   if (el.dataset.action === 'filter-freq') {
-    el.style.setProperty('--fill', el.value + '%');
+    // 对数刻度（与模板渲染同一公式）：fill 百分比 = log(value/20)/log(1000)
+    el.style.setProperty('--fill', `${(Math.log10(Number(el.value) / 20) / 3 * 100).toFixed(1)}%`);
     const fr = el.closest('.filter-row');
     const val = fr && fr.querySelector('.fr-val');
     if (val) val.textContent = freqText(Number(el.value));
