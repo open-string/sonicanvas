@@ -26,6 +26,8 @@ mkdirSync(SHOT_DIR, { recursive: true });
 
 const results = [];
 let failed = 0;
+let seedIdleAppId = null; // 种子：未播放应用节点（虚线用例）
+let seedDemoProfileId = null;
 const ok = (name, cond, extra = '') => {
   results.push(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
   if (!cond) failed++;
@@ -73,7 +75,7 @@ if (!daemonUrl) {
   };
 }
 
-/** 种子数据：麦克风 → 混音器 → 输出 + 滤波器 → 录音机（fake 设备；激活以反映真实画布）。 */
+/** 种子数据：麦克风 → 混音器 → 输出 + 滤波器 → 录音机 + 未播放应用 → 混音器（fake 设备；激活以反映真实画布）。 */
 function seedDemo(engine) {
   const p = engine.addProfile({ name: 'Demo', active: true });
   const mic = engine.addNode(p.id, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, pinned: true, volume: 0.85, x: 60, y: 80 });
@@ -81,11 +83,15 @@ function seedDemo(engine) {
   const flt = engine.addNode(p.id, { kind: 'filter', name: 'Low-pass', filterType: 'lowpass', pinned: true, x: 420, y: 300 });
   const rec = engine.addNode(p.id, { kind: 'recorder', name: 'Recorder', inChannels: 2, pinned: true, x: 420, y: 540 });
   const out = engine.addNode(p.id, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' }, pinned: true, volume: 0.9, x: 800, y: 80 });
+  const idleApp = engine.addNode(p.id, { kind: 'application', app: 'IdleApp', pinned: true, x: 60, y: 540 });
+  seedIdleAppId = idleApp.id;
+  seedDemoProfileId = p.id;
   void rec;
   engine.addEdge(p.id, { from: { node: mic.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: out.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: flt.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: flt.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
+  engine.addEdge(p.id, { from: { node: idleApp.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 未播放 → 虚线
 }
 
 /* ---------------- 3. 断言与截图 ---------------- */
@@ -166,23 +172,38 @@ ok('[弹层] 插件列表', pluginNames.join(',').includes('Mixer'), pluginNames
 await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png') });
 await page.keyboard.press('Escape');
 
-/* ---- 静音行为统一：节点静音后卡片不变灰、连线保持实线（灰 = 静音色） ---- */
+/* ---- 静音行为统一：节点静音后卡片不变灰、有流连线保持实线、静音同色变浅 ---- */
 await openWith({ lang: 'zh', theme: 'dark' });
 await page.click('.pnode .mute-btn >> nth=0'); // 滤波器节点静音
 await page.waitForTimeout(700);
 const mutedOp = await page.$eval('.pnode.muted', (el) => getComputedStyle(el).opacity);
 ok('[交互] 静音后节点不变灰', mutedOp === '1', mutedOp);
-const anyDashed = await page.$$eval('.flow-path', (els) => els.some((el) => getComputedStyle(el).strokeDasharray !== 'none'));
-ok('[交互] 静音后连线仍实线（流保持）', anyDashed === false);
+const dashedInfo = await page.$$eval('.flow-g', (gs) => gs.map((g) => ({ from: g.dataset.from, dash: getComputedStyle(g.querySelector('.flow-path')).strokeDasharray })));
+const badDashed = dashedInfo.filter((d) => d.dash !== 'none' && d.from !== seedIdleAppId);
+ok('[交互] 静音后有流连线仍实线（虚线仅限无数据配置）', badDashed.length === 0, JSON.stringify(badDashed));
 const grayLines = await page.locator('.flow-g.line-muted').count();
-ok('[交互] 源静音的连线变灰（line-muted）', grayLines >= 1, String(grayLines));
+ok('[交互] 源静音的连线变浅（line-muted）', grayLines >= 1, String(grayLines));
+const fadedOp = await page.$eval('.flow-g.line-muted .flow-path', (el) => getComputedStyle(el).opacity);
+ok('[交互] 静音连线同色变浅（opacity<1）', parseFloat(fadedOp) < 0.7, fadedOp);
 await page.click('.pnode .mute-btn >> nth=0'); // 还原
 await page.waitForTimeout(400);
+
+/* 未播放应用的连线：正常颜色虚线（连接配置）；mute 后同色变浅 */
+const idlePath = page.locator(`.flow-g[data-from="${seedIdleAppId}"] .flow-path`);
+const idleInfo = await idlePath.evaluate((el) => ({ dash: getComputedStyle(el).strokeDasharray, stroke: getComputedStyle(el).stroke, op: getComputedStyle(el).opacity }));
+ok('[交互] 未播放应用连线 = 正常颜色虚线', idleInfo.dash !== 'none' && idleInfo.stroke === 'rgb(61, 220, 132)' && idleInfo.op === '1', JSON.stringify(idleInfo));
+await page.evaluate(([pid, nid]) => fetch(`/api/profiles/${pid}/nodes/${nid}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ muted: true }) }), [seedDemoProfileId, seedIdleAppId]);
+await page.waitForTimeout(900); // SSE 重渲染
+const idleMuted = await page.locator(`.flow-g[data-from="${seedIdleAppId}"]`).evaluate((el) => el.classList.contains('line-muted'));
+const idleOp2 = await idlePath.evaluate((el) => getComputedStyle(el).opacity);
+ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idleOp2) < 0.7, `${idleMuted} ${idleOp2}`);
 
 /* ---- 原有：静音按钮切换 ---- */
 await page.click('.card .mute-btn >> nth=0');
 await page.waitForTimeout(600);
 ok('[交互] 静音切换', (await page.locator('.vol-row .mute-btn.toggled').count()) >= 1);
+const devMutedLines = await page.locator('.flow-g.line-muted').count();
+ok('[交互] 设备系统静音 → 连线变浅', devMutedLines >= 1, String(devMutedLines));
 await page.click('.vol-row .mute-btn.toggled >> nth=0');
 await page.waitForTimeout(400);
 

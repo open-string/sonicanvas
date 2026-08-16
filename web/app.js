@@ -902,8 +902,8 @@ function drawFlows() {
     const fromNode = byId.get(edge.from.node);
     const toNode = byId.get(edge.to.node);
     const edgeMuted = edge.muted === true;
-    // 源节点静音 = 0 数据流：连线置灰但保持实线/动画（流仍在，与连线自身静音同一视觉）
-    const nodeMuted = fromNode?.params?.muted === true;
+    // 源节点静音（含设备系统静音）= 0 数据流：连线同色变浅（实线/虚线、动画保持）
+    const nodeMuted = isNodeMuted(fromNode);
     const label = fromNode && toNode
       ? t(edgeMuted ? 'flow.userUnmute' : 'flow.userMute', {
           a: nodeLabel(fromNode), ch: portLabel(outPorts(fromNode), edge.from.ch),
@@ -993,6 +993,23 @@ function drawFlows() {
 }
 
 const portEl = (nodeId, dir, ch) => $(`[data-port="${nodeId}:${dir}:${ch}"]`);
+
+/** 节点是否处于静音（含设备节点的系统静音）—— 静音 = 0 数据流：其连线同色变浅。
+ *  应用/系统/处理节点看 params.muted；输入设备看声卡输入静音（inputMuted），
+ *  输出设备看系统输出静音（outMuted）。 */
+function isNodeMuted(n) {
+  if (!n) return false;
+  if (n.params?.muted) return true;
+  if (n.kind === 'input') {
+    const e = (state.physical.inputs || []).find((x) => x.id === n.ref?.id);
+    return !!e?.inputMuted;
+  }
+  if (n.type === 'output') {
+    const e = (state.physical.outputs || []).find((x) => x.id === n.ref?.id);
+    return !!e?.outMuted;
+  }
+  return false;
+}
 
 function centerOf(el, base) {
   const r = el.getBoundingClientRect();
@@ -1436,16 +1453,18 @@ function meterFrame(t) {
     const target = settings.meters ? (meterTargets[`flow-${f.g.dataset.key}`] || 0) : 0;
     f.disp += (target - f.disp) * Math.min(1, dt * 10);
     f.g.classList.add('flowing');
-    f.glow.style.opacity = (0.12 + 0.3 * Math.min(1, Math.sqrt(f.disp))).toFixed(3);
+    // 静音（line-muted）：同色变浅 —— 辉光与圆点透明度一并压低（线本体由 CSS opacity 处理）
+    const faded = f.g.classList.contains('line-muted');
+    f.glow.style.opacity = ((0.12 + 0.3 * Math.min(1, Math.sqrt(f.disp))) * (faded ? 0.25 : 1)).toFixed(3);
     f.dot.setAttribute('r', (2.1 + 1.1 * Math.min(1, Math.sqrt(f.disp))).toFixed(2));
     if (animate) {
-      f.dot.style.opacity = '1';
+      f.dot.style.opacity = faded ? '0.4' : '1';
       f.acc = (f.acc + dt * (0.24 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
       const pt = f.path.getPointAtLength(f.acc * f.len);
       f.dot.setAttribute('cx', pt.x);
       f.dot.setAttribute('cy', pt.y);
     } else {
-      f.dot.style.opacity = '0.35';
+      f.dot.style.opacity = faded ? '0.2' : '0.35';
     }
   }
   if (!anySignal && !flows.length) {
