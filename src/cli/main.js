@@ -594,7 +594,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   },
 
   /** Swift 核进程内图执行自检：验证真实 DSP（不经过 JS）。 */
-  async dspTest() {
+  async 'dsp-test'() {
     const helper = nativePath();
     if (!helper) throw new Error('bin/ww-audio missing — run scripts/build-native / npm run build:native');
     const run = (graph) =>
@@ -649,8 +649,10 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     const checks = [
       ['直连源->输出有声', s1 > 0.1, `rms=${s1.toFixed(3)}`],
       ['双源进同端口求和(≈2x)', Math.abs(ratio - 2) < 0.25, `ratio=${ratio.toFixed(2)}`],
-      ['低通 300Hz 抑制 3kHz', dev(low, 'f', 'device') < s1 * 0.3, `${dev(low, 'f', 'device').toFixed(3)} < ${(s1 * 0.3).toFixed(3)}`],
-      ['静音节点输出为 0', dev(muted, 'm', 'device') === 0, `rms=${dev(muted, 'm', 'device')}`],
+      // 处理节点断言读 output 总线（处理后）；device 总线是输入侧（处理前）——
+      // 旧断言读错总线，滤波/静音的 DSP 行为从未被这两条检查到。
+      ['低通 300Hz 抑制 3kHz', dev(low, 'f', 'output') < s1 * 0.3, `${dev(low, 'f', 'output').toFixed(4)} < ${(s1 * 0.3).toFixed(3)}`],
+      ['静音节点输出为 0', dev(muted, 'm', 'output') === 0, `rms=${dev(muted, 'm', 'output')}`],
       ['源 meters 上报', src(single, 's') > 0.1, `rms=${src(single, 's').toFixed(3)}`],
     ];
     let allOk = true;
