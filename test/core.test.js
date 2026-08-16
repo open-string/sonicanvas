@@ -68,14 +68,18 @@ test('model: node 校验（kind/channels/ref/origin）', () => {
   assert.equal(createNode({ kind: 'mixer', origin: 'auto' }).params.origin, 'auto');
 });
 
-test('engine: 连线可进入应用节点（送音），声道路由校验正常', () => {
+test('engine: 连线进入应用节点（送音）被拒绝 —— macOS 无进程音频注入，直连不可实现', () => {
   const e = new RoutingEngine({});
   const p = e.addProfile({ name: 'App In' });
   const src = e.addNode(p.id, { kind: 'input', device: { id: 'hw_mic', name: 'Mic' } });
   const app = e.addNode(p.id, { kind: 'application', app: 'Audacity' });
-  const edge = e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: app.id, ch: 0 } });
-  assert.ok(edge.id);
-  assert.throws(() => e.addEdge(p.id, { from: { node: src.id, ch: 1 }, to: { node: app.id, ch: 2 } }), /端口越界/);
+  const app2 = e.addNode(p.id, { kind: 'application', app: 'VoiceMemos' });
+  assert.throws(() => e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: app.id, ch: 0 } }), /无法直接向应用.*采集端送数据/);
+  assert.throws(() => e.addEdge(p.id, { from: { node: app.id, ch: 0 }, to: { node: app2.id, ch: 0 } }), /无法直接向应用/);
+  assert.equal(e.getProfile(p.id).edges.length, 0, '不建立任何送音连线');
+  // 常规声道路由校验不受影响
+  const mix = e.addNode(p.id, { kind: 'mixer' });
+  assert.ok(e.addEdge(p.id, { from: { node: src.id, ch: 0 }, to: { node: mix.id, ch: 0 } }).id);
 });
 
 /* ---------------- 引擎：生效 Profile（全局唯一） ---------------- */

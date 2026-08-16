@@ -203,7 +203,7 @@ test('输出设备节点（BlackHole 播放侧）作为转发目标 → 环回�
   await api('DELETE', `/api/profiles/${p.id}/nodes/${dev.id}`);
 });
 
-test('应用录音检测 + 送音：连线进入应用节点 → 环回输出端点 + 默认输入切换，断开恢复', async () => {
+test('应用录音检测；送音连线（进入应用节点）被拒绝 —— 直连不可实现', async () => {
   const apps = await api('GET', '/api/apps');
   const call = apps.find((a) => a.name === 'FakeCall');
   assert.ok(call, 'processes 提供 FakeCall');
@@ -213,42 +213,47 @@ test('应用录音检测 + 送音：连线进入应用节点 → 环回输出端
 
   const DEF_INPUT_FILE = join(tmpdir(), 'ww-fake-default-input');
   writeFileSync(DEF_INPUT_FILE, '50'); // 默认输入 = Fake Mic
-  const p = await api('POST', '/api/profiles', { name: 'App Feed', active: true });
-  const prevActive = (await api('GET', '/api/profiles')).profiles.find((x) => x.name === 'HW Pass');
-  await api('PATCH', `/api/profiles/${prevActive.id}`, { active: false }); // 单一生效：让位给送音测试
+  const p = await api('POST', '/api/profiles', { name: 'App Feed' });
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
   const appNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeCall' });
-  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: appNode.id, ch: 0 } });
-  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 1 }, to: { node: appNode.id, ch: 1 } });
-
-  // 轮询等待送音端点/默认输入就绪（核偶发重启时由监督自动恢复）
-  const waitFor = async (fn, ms = 8000) => {
-    const t0 = Date.now();
-    for (;;) {
-      if (await fn()) return true;
-      if (Date.now() - t0 > ms) return false;
-      await new Promise((r) => setTimeout(r, 300));
-    }
-  };
-  const okEndpoint = await waitFor(async () => (await api('GET', '/api/hardware')).players.some((x) => x.hwId === 52));
-  assert.ok(okEndpoint, '送音 sink 启动了环回输出端点 (BlackHole Fake=52)');
-  const okInput = await waitFor(async () => readFileSync(DEF_INPUT_FILE, 'utf8').trim() === '52');
-  assert.ok(okInput, '系统默认输入已切到环回');
-  const okLevel = await waitFor(async () => {
-    const t = await api('GET', `/api/audio/tap/${p.id}`);
-    return (t.nodes[appNode.id]?.in || 0) > 0.05;
-  });
-  assert.ok(okLevel, '送音链路电平可见（应用节点 in）');
-
-  // 断开全部送音连线 → 恢复原默认输入
-  const edges = (await api('GET', `/api/profiles/${p.id}`)).edges.filter((e) => e.to.node === appNode.id);
-  for (const e of edges) await api('DELETE', `/api/profiles/${p.id}/edges/${e.id}`);
-  const okRestore = await waitFor(async () => readFileSync(DEF_INPUT_FILE, 'utf8').trim() === '50');
-  assert.ok(okRestore, '断开后默认输入恢复 Fake Mic');
-  const okStopped = await waitFor(async () => !(await api('GET', '/api/hardware')).players.some((x) => x.hwId === 52));
-  assert.ok(okStopped, '环回输出端点已停止');
+  // 设备 → 应用：拒绝（无法直接注入进程采集端）
+  const fail = await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: src.id, ch: 0 }, to: { node: appNode.id, ch: 0 } }).catch((e) => e);
+  assert.match(fail.message, /无法直接向应用.*采集端送数据/);
+  // 应用 → 应用：同样拒绝
+  const music = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic' });
+  const fail2 = await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: music.id, ch: 0 }, to: { node: appNode.id, ch: 0 } }).catch((e) => e);
+  assert.match(fail2.message, /无法直接向应用/);
+  assert.equal((await api('GET', `/api/profiles/${p.id}`)).edges.length, 0, '不建立送音连线');
+  assert.equal(readFileSync(DEF_INPUT_FILE, 'utf8').trim(), '50', '默认输入不被触碰');
   await api('DELETE', `/api/profiles/${p.id}`);
-  await api('PATCH', `/api/profiles/${prevActive.id}`, { active: true });
+});
+
+test('引擎加载时清理遗留的送音连线（指向应用输入端的边）', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'wavway-prune-'));
+  const legacy = {
+    version: 3,
+    profiles: [{
+      id: 'prf_x', name: 'Legacy', nodes: [
+        { id: 'nd_mic', type: 'source', kind: 'input', ref: { id: 'hw_mic_in', name: 'M' }, channels: 2, inChannels: 0, params: { volume: 1, muted: false, origin: 'manual' } },
+        { id: 'nd_app', type: 'source', kind: 'application', ref: { id: 'app:X', name: 'X' }, channels: 2, inChannels: 2, params: { volume: 1, muted: false, origin: 'manual' } },
+        { id: 'nd_mix', type: 'processor', kind: 'mixer', ref: null, channels: 1, inChannels: 4, params: { volume: 1, muted: false, origin: 'manual', name: 'Mix', inputGains: [1, 1, 1, 1] } },
+      ],
+      edges: [
+        { id: 'ed_1', from: { node: 'nd_mic', ch: 0 }, to: { node: 'nd_app', ch: 0 } }, // 送音 → 清理
+        { id: 'ed_2', from: { node: 'nd_mic', ch: 0 }, to: { node: 'nd_mix', ch: 0 } }, // 保留
+      ],
+      createdAt: 1, updatedAt: 1,
+    }],
+    meta: {},
+  };
+  writeFileSync(join(home, 'config.json'), JSON.stringify(legacy));
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const e = new RoutingEngine({ home });
+  const p = e.getProfile('prf_x');
+  assert.equal(p.edges.length, 1, '遗留送音边被清理');
+  assert.equal(p.edges[0].to.node, 'nd_mix');
+  e.flushSync();
+  rmSync(home, { recursive: true, force: true });
 });
 
 test('双向设备拆分：input（采集）+ device（播放）两个节点各司其职', async () => {

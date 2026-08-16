@@ -204,13 +204,6 @@ function physCh(dir, refId) {
   return e?.channels;
 }
 
-/** 应用节点实时输入通道数：录音来源声卡的真实通道数（无则回退节点配置）。 */
-function appInCh(n) {
-  const info = state.apps.find((a) => a.name === n.ref?.name);
-  return info?.recording && info.inputDeviceInfo?.[0]?.channels
-    ? Math.max(1, info.inputDeviceInfo[0].channels)
-    : (n.inChannels || 2);
-}
 
 /** 应用节点实时输出通道数：播放去向设备的最大通道数（无则回退节点配置）。 */
 function appOutCh(n) {
@@ -222,7 +215,7 @@ function appOutCh(n) {
   return n.channels || 2;
 }
 
-const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.channels) : n.type === 'processor' ? n.inChannels : n.kind === 'application' ? appInCh(n) : 0);
+const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.channels) : n.type === 'processor' ? n.inChannels : 0);
 const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOutCh(n) : (physCh('in', n.ref?.id) || n.channels)) : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : 0);
 const nodeLabel = (n) => (n.type === 'processor' ? n.params?.name || kindMeta[n.kind].label : n.ref?.name || kindMeta[n.kind].label);
 const portLabel = (total, c) => (total === 2 && c < 2 ? (c === 0 ? 'L' : 'R') : String(c + 1));
@@ -393,15 +386,6 @@ function canvasEmptyHtml() {
 
 const MAX_GUI_PORTS = 16;
 
-/** 应用节点输入端口：录音中或已有入边时显示（否则隐藏 —— 没在录音送不进去）。
- *  端口数 = 录音来源声卡通道数，与录音连线一一对应。 */
-function appInPortsHtml(n, p) {
-  const info = state.apps.find((a) => a.name === n.ref.name);
-  const wired = (p?.edges || []).some((e) => e.to.node === n.id);
-  if (!(info?.recording || wired)) return '';
-  return portsHtml({ ...n, inChannels: appInCh(n) }, 'in');
-}
-
 function portsHtml(node, dir) {
   const total = dir === 'in' ? inPorts(node) : outPorts(node);
   if (total <= 0) return '';
@@ -470,7 +454,7 @@ function sourceCardHtml(n, p) {
         <span class="pd"></span><span class="pl">${ch === 0 ? 'L' : 'R'}</span>
       </span>`).join('')}</div>` : '';
     return `
-  <div class="card kind-application two-layer ${muted ? 'muted' : ''} has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-application two-layer ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${nodeHeadHtml(n, meta.icon, n.ref?.name || kindMeta.application.label, recBadge)}
     <div class="app-orig-row">
       <span class="ao-label">原输出</span>
@@ -480,7 +464,6 @@ function sourceCardHtml(n, p) {
     </div>
     <div class="layer-divider" title="上层 = 原输出（系统默认流）；下层 = taps 路由"></div>
     <div class="app-taps-layer">
-      ${appInPortsHtml(n, p)}
       ${portsHtml(n, 'out')}
       <div class="card-controls">
         <div class="vol">
@@ -855,7 +838,14 @@ function drawFlows() {
     }
   }
 
-  // 2) 输入设备 ⇢ 正在录音的应用（系统录音链路）。点击 = 静音/恢复该声卡输入。
+  // 2) 输入设备 ⇢ 正在录音的应用（系统录音链路，系统真实路径）。点击 = 静音/恢复该声卡输入。
+  //    应用节点无输入端口（直连送音不可实现已禁用）—— 红线锚定到卡片左缘（下层区域）。
+  const appAnchor = (nodeId) => {
+    const card = $(`.card[data-node="${nodeId}"]`);
+    if (!card) return null;
+    const r = card.getBoundingClientRect();
+    return { x: r.left - base.left, y: r.top - base.top + r.height * 0.72 };
+  };
   for (const a of state.apps) {
     if (!a.recording) continue;
     const appNode = p.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
@@ -866,15 +856,14 @@ function drawFlows() {
       const devNode = p.nodes.find((n) => n.kind === 'input' && n.ref?.id === entry.id);
       if (!devNode || devNode.id === appNode.id) continue;
       const muted = !!entry.inputMuted;
-      const chans = Math.max(1, Math.min(info.channels || 2, outPorts(devNode), appInCh(appNode)));
+      const chans = Math.max(1, Math.min(info.channels || 2, outPorts(devNode)));
       for (let ch = 0; ch < chans; ch++) {
         const fromEl = portEl(devNode.id, 'out', ch);
-        const toEl = portEl(appNode.id, 'in', ch);
-        if (!fromEl || !toEl) continue;
+        const anchor = appAnchor(appNode.id);
+        if (!fromEl || !anchor) continue;
         const c1 = centerOf(fromEl, base);
-        const c2 = centerOf(toEl, base);
         makeFlow(`live-${a.pid}-${info.id}-${ch}`, {
-          type: 'live', x1: c1.x, y1: c1.y, x2: c2.x, y2: c2.y, svg,
+          type: 'live', x1: c1.x, y1: c1.y, x2: anchor.x, y2: anchor.y, svg,
           label: muted
             ? `系统录音链路（0 数据 — 声卡输入已静音）：${a.name} ←「${info.name}」— 点击恢复`
             : `系统录音链路：${a.name} 正在从「${info.name}」采集${info.channels ? `（${info.channels}ch @ ${freqText(info.rate)}Hz）` : ''} — 点击静音该声卡输入`,

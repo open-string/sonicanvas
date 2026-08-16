@@ -54,6 +54,16 @@ export class RoutingEngine extends EventEmitter {
         for (const p of migrated.profiles) this.profiles.set(p.id, p);
         this.meta = migrated.meta;
       }
+      // 清理遗留的送音连线（指向应用输入端口的边 —— 直连不可实现，已整体禁用）
+      let pruned = false;
+      for (const p of this.profiles.values()) {
+        const kept = p.edges.filter((e) => this.profiles.has(p.id) && !this._isAppNode(p, e.to.node));
+        if (kept.length !== p.edges.length) {
+          p.edges = kept;
+          pruned = true;
+        }
+      }
+      if (pruned) this._changed();
     }
 
     this._saveTimer = null;
@@ -281,6 +291,11 @@ export class RoutingEngine extends EventEmitter {
     const to = byId.get(edge.to.node);
     if (!from) throw new Error(`node not found: ${edge.from.node}`);
     if (!to) throw new Error(`node not found: ${edge.to.node}`);
+    if (to.kind === 'application') {
+      // 直连送音不可实现：macOS 无进程音频注入 API，喂给录音应用只能经环回虚拟设备
+      // 中转（实际信号路径与直连线不符）—— 拒绝建立该连线
+      throw new Error(`无法直接向应用「${to.ref?.name || to.id}」的采集端送数据：系统不支持进程音频注入（经环回虚拟设备中转与直连语义不符）`);
+    }
     if (outPortCount(from) === 0) throw new Error(`${from.kind} 节点没有输出端口`);
     if (inPortCount(to) === 0) throw new Error(`${to.kind} 节点没有输入端口`);
     if (edge.from.ch >= outPortCount(from)) throw new Error(`源端口越界: ${edge.from.ch}（共 ${outPortCount(from)} 个输出端口）`);
@@ -357,6 +372,11 @@ export class RoutingEngine extends EventEmitter {
   }
 
   /* ---------------- internals ---------------- */
+
+  /** 目标节点是否为应用节点（送音连线清理用）。 */
+  _isAppNode(profile, nodeId) {
+    return profile.nodes.some((n) => n.id === nodeId && n.kind === 'application');
+  }
 
   /** True if `from` 经由现有连线可达 `to`（用于加边防环）。 */
   _reaches(profile, fromId, toId) {

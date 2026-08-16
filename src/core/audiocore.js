@@ -387,25 +387,19 @@ export class AudioCore {
    *   nodes: [{key, kind, channels, inChannels, gain, muted, inputGains?, source?, target?, filter?, mono?}]
    *   edges: [{from:{node,ch}, to:{node,ch}}]   （muted 边编译期跳过 —— 等效静音该连线）
    * kind ∈ source | mixer | filter | sink | recorder
-   * 应用节点的输入边（送音给录音中的应用）重定向到 `<appId>/in` 隐藏 sink，
-   * 该 sink 播放到环回设备，配合系统默认输入切换完成注入。
+   * （v6.5 起不再支持向应用节点送音：macOS 无进程音频注入，直连不可实现，
+   *  指向应用输入端的连线在引擎层被拒绝。）
    */
   compileGraph() {
     const needSources = new Map(); // nodeId -> {method, params}
     const needOutputs = new Map(); // hw:<id> -> {hwId, channels}
     const graph = { nodes: [], edges: [] };
     this._nodeProfiles.clear();
-    const appInTargets = new Set(); // 有输入边的应用节点 id（编译为 /in 播放 sink）
 
     const profile = this.engine.activeProfile();
-    if (!profile) return { profile: null, needSources, needOutputs, graph, appInTargets };
+    if (!profile) return { profile: null, needSources, needOutputs, graph };
 
     const byId = new Map(profile.nodes.map((n) => [n.id, n]));
-    for (const e of profile.edges) {
-      if (e.muted) continue;
-      const to = byId.get(e.to.node);
-      if (to && to.kind === 'application') appInTargets.add(to.id);
-    }
     for (const node of profile.nodes) {
       this._nodeProfiles.set(node.id, profile.id);
       const core = {
@@ -429,16 +423,6 @@ export class AudioCore {
           const tapEligible = !info || info.playing || !info.recording;
           if (pid && tapEligible) {
             needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true } });
-          }
-          if (appInTargets.has(node.id)) {
-            // 送音 sink：播放到环回设备（配合默认输入切换，录音应用由此收到）
-            const loop = this.findLoopbackDevice();
-            if (loop) {
-              const ok = `hw:${loop.id}`;
-              if (!needOutputs.has(ok)) needOutputs.set(ok, { hwId: loop.id, channels: 2 });
-              graph.nodes.push({ key: `${node.id}/in`, kind: 'sink', channels: 2, inChannels: 2, gain: 1, muted: false, target: ok });
-              this._nodeProfiles.set(`${node.id}/in`, profile.id); // meters 归并到应用节点的 in 电平
-            }
           }
         } else {
           // input / system（system 的 ref 指向环回输入设备）
@@ -466,26 +450,18 @@ export class AudioCore {
     }
     for (const e of profile.edges) {
       if (e.muted) continue;
-      const to = byId.get(e.to.node);
-      const toKey = to && appInTargets.has(to.id) ? `${to.id}/in` : e.to.node;
-      graph.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: toKey, ch: e.to.ch } });
+      graph.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: e.to.node, ch: e.to.ch } });
     }
-    return { profile, needSources, needOutputs, graph, appInTargets };
+    return { profile, needSources, needOutputs, graph };
   }
 
   async _syncGraphInner() {
     if (!this.ready) return;
-    const { profile, needSources, needOutputs, graph, appInTargets } = this.compileGraph();
+    const { needSources, needOutputs, graph } = this.compileGraph();
 
-    // 送音开/关：存在指向「正在录音的应用」输入端口的连线时切换系统默认输入。
-    // 应用停止录音 → processes.changed 事件触发重编译 → 自动恢复默认输入，
-    // 避免录音结束后系统输入被长期占在环回上。
-    const appFeedActive = profile && [...appInTargets].some((id) => {
-      const found = this.engine.findNode(id);
-      if (found?.node?.kind !== 'application') return false;
-      return !!this.appInfo?.get(found.node.ref?.name)?.recording;
-    });
-    await this._manageDefaultInput(appFeedActive).catch((err) => this.log(`default-input manage: ${err.message}`));
+    // 送音已禁用（直连不可实现）；_manageDefaultInput(false) 仅负责恢复历史遗留的
+    // 默认输入占用（上次进程送音未正常关闭时从持久化 meta 恢复原设备）
+    await this._manageDefaultInput(false).catch((err) => this.log(`default-input manage: ${err.message}`));
 
     // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点
     for (const key of [...this.coreSources.keys()]) {
@@ -538,7 +514,7 @@ export class AudioCore {
     const { graph } = this.compileGraph();
     const consumers = new Set();
     for (const e of graph.edges) consumers.add(e.to.node);
-    const candidates = [...consumers].filter((id) => !id.endsWith('/in') && graph.nodes.some((n) => n.key === id));
+    const candidates = [...consumers].filter((id) => graph.nodes.some((n) => n.key === id));
     if (!candidates.length) throw new Error('profile has no wired inputs; connect a source first');
     const key = `tone:${Date.now()}`;
     graph.nodes.push({ key, kind: 'source', channels: 2, inChannels: 0, gain: amp, muted: false, mono: false });

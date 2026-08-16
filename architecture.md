@@ -54,7 +54,7 @@ wavway/
 │   │   ├── autolife.js   # 自动节点生命周期：服务端按系统活动增删 auto 节点
 │   │   ├── store.js      # config.json 原子读写（rename 临时文件）
 │   │   ├── audiocore.js  # AudioCore：核进程管理、compileGraph 单一编译器、
-│   │   │                 #   端点并发同步、事件翻译、送音默认输入切换、设备控制转发
+│   │   │                 #   端点并发同步、事件翻译、遗留默认输入恢复、设备控制转发
 │   │   ├── physical.js   # 设备/应用表：核内存(core.devices/processes)优先，
 │   │   │                 #   否则一次性 helper；无核=空表（仅配置模式，无假设备）
 │   │   ├── util.js / wav.js
@@ -96,7 +96,6 @@ wavway/
     "activeProfileId": "prf_xxx",       // 全局唯一生效的 Profile（null=全部停止生效）
     "systemAudioActive": true,          // sysroute 是否已切系统输出到环回
     "systemAudioPrev": { "id": 137, "name": "..." },   // 切换前的原输出
-    "inputFeedPrev":   { "id": 144, "name": "..." }    // 送音前的原默认输入
   }
 }
 ```
@@ -173,7 +172,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 执行：主输出端点的 **IOProc 设备钟驱动** `driveMix(frames)`（无输出时 10ms 兜底线程）：
 连线求和（多线进同口=混音；mixer 额外**全部输入声道求和**到输出总线，按 inputGains 加权）→
 节点处理 → 终端扇出（硬件 ring / 录音累加）→ meters 累计。
-**应用入边重定向**：编译时指向应用节点的边改写进 `<appId>/in` 隐藏 sink（播放到环回，配合系统默认输入切换完成送音）。
+**应用输入连线（送音）已禁用**：macOS 无进程音频注入 API，喂录音应用只能经环回虚拟设备中转（与直连语义不符）——引擎拒绝指向应用节点的边并提示；遗留送音边在加载时清理。
 
 ### 3.5 REST 与 SSE（`server.js`，统一 `{ok,data}` 信封）
 
@@ -204,7 +203,7 @@ state = { profiles, activeId, physical:{inputs,outputs}, apps, selectedId,
 
 **图编译**：GUI/CLI 改图 → engine 校验+持久化 → `profiles` 事件 → AudioCore.scheduleSync(150ms 去抖)
 → `_syncGraphInner`：`compileGraph()`（**仅生效 Profile**；muted 边跳过；mixer 附 inputGains）→
-解析应用 PID → 对比 need/have **并发**增停端点 → 送音开关（`_manageDefaultInput`：存在"正在录音的应用"入边 → 默认输入切环回；否则恢复/冷启动从 meta 补恢复）→ `mix.set` 原子换图。
+解析应用 PID → 对比 need/have **并发**增停端点 → `mix.set` 原子换图（`_manageDefaultInput(false)` 仅恢复历史遗留的默认输入占用）。
 
 **自动节点生命周期**：核事件（processes/devices/defaults.changed）+ 5s 例行 → AutoLife.reconcile()（400ms 合并）：
 对生效 Profile 计算期望集合（有音频流的节点全部上画布：播放/录音应用、录音来源声卡（含环回）、
@@ -298,5 +297,5 @@ body
 
 ## 7. 测试结构
 
-`npm test`（73 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音/默认输入切换/设备控制/静音语义拆分）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）。
+`npm test`（76 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）。
 `test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。
