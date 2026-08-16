@@ -1,0 +1,47 @@
+/* 画布缩放 —— #field transform:scale，所有指针→画布换算处除以 canvasZoom。
+ * canvasZoom 为 ES module live binding：import 方读到的永远是当前值。
+ * 重绘回调（drawFlows）经 setZoomRedraw 注入，避免与画布模块互相依赖。 */
+import { $ } from './dom.js';
+
+export const ZOOM_MIN = 0.5;
+export const ZOOM_MAX = 1.6;
+export const ZOOM_STEP = 0.1;
+
+export let canvasZoom = 1;
+let redraw = () => {};
+
+export function setZoomRedraw(fn) { redraw = fn || (() => {}); }
+
+export function applyZoomDom() {
+  const field = $('#field');
+  if (field) field.style.transform = canvasZoom === 1 ? '' : `scale(${canvasZoom})`;
+  const label = $('#zoom-level');
+  if (label) label.textContent = `${Math.round(canvasZoom * 100)}%`;
+}
+
+/** 缩放到 z（钳制 0.5–1.6），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。 */
+export function setZoom(z, anchor) {
+  const sc = $('#canvas-scroll');
+  const z0 = canvasZoom;
+  z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(z * 100) / 100));
+  canvasZoom = z;
+  applyZoomDom();
+  if (z === z0 || !sc) { redraw(); return; }
+  const sr = sc.getBoundingClientRect();
+  const cx = anchor ? anchor.clientX - sr.left : sc.clientWidth / 2;
+  const cy = anchor ? anchor.clientY - sr.top : sc.clientHeight / 2;
+  const contentX = (cx + sc.scrollLeft) / z0;
+  const contentY = (cy + sc.scrollTop) / z0;
+  sc.scrollLeft = Math.max(0, contentX * z - cx);
+  sc.scrollTop = Math.max(0, contentY * z - cy);
+  redraw();
+}
+
+/** ⌘/Ctrl + 滚轮缩放（普通滚轮不拦截）。挂在滚动容器上，须 non-passive。 */
+export function bindZoomWheel(scroller) {
+  scroller?.addEventListener('wheel', (e) => {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    e.preventDefault();
+    setZoom(canvasZoom + (e.deltaY < 0 ? 1 : -1) * ZOOM_STEP, { clientX: e.clientX, clientY: e.clientY });
+  }, { passive: false });
+}

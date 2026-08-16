@@ -17,6 +17,10 @@
  */
 
 import { t, setLang } from './i18n.js';
+import { $, $$, esc } from './lib/dom.js';
+import { api } from './lib/net.js';
+import { ICON, kindIcon, tiny } from './lib/icons.js';
+import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_STEP } from './lib/zoom.js';
 
 const state = {
   profiles: [],
@@ -112,63 +116,18 @@ function visibleNodes(p) {
   return p.nodes.filter((n) => !(n.kind === 'application' && isSelfApp(n.ref?.name)));
 }
 
-const $ = (sel, root = document) => root.querySelector(sel);
-const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-
 window.addEventListener('error', (e) => console.error('wavway UI error:', e.message, e.filename, e.lineno));
 window.addEventListener('unhandledrejection', (e) => console.error('wavway UI rejection:', e.reason));
 
-const esc = (s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pct = (v) => Math.round(v * 100);
 /** Linear-in-dB meter position: -60 dBFS → 0%, 0 dBFS → 100%. */
 const pctDb = (v) => {
   if (!(v > 0.0001)) return 0;
   return Math.max(0, Math.min(100, ((20 * Math.log10(v) + 60) / 60) * 100));
 };
-const tiny = (icon, n = 12) => icon.replace('width="15"', `width="${n}"`).replace('height="15"', `height="${n}"`);
 
-/* ---------------- icons ---------------- */
+/* icons / kindIcon → web/lib/icons.js；tiny 同 */
 
-const I = (d) =>
-  `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-const ICON = {
-  mic: I('<path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M6 11a6 6 0 0 0 12 0"/><path d="M12 17v4"/>'),
-  app: I('<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><path d="M8.5 15.5l2.8-3.2 2 2.2 2.2-2.6"/><path d="M8.2 8.4h.01M12 8.4h.01M15.8 8.4h.01" stroke-width="2.6"/>'),
-  wave: I('<path d="M3 12h2.2l2-5.5 3 11 3-8.5 1.6 3h5"/>'),
-  speaker: I('<path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4z" fill="currentColor" stroke="none"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.2 8.2 0 0 1 0 12"/>'),
-  speakerOff: I('<path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4z" fill="currentColor" stroke="none"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/>'),
-  plus: I('<path d="M12 5v14M5 12h14"/>'),
-  trash: I('<path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/>'),
-  rec: I('<circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/>'),
-  stop: I('<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>'),
-  check: I('<path d="M4.5 12.5l5 5L19.5 7"/>'),
-  warn: I('<path d="M12 4L2.8 19.5h18.4L12 4z"/><path d="M12 10.2v4.3"/><path d="M12 17.4h.01" stroke-width="2.6"/>'),
-  x: I('<path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/>'),
-  chev: I('<path d="M9 5.5l6.5 6.5L9 18.5"/>'),
-  chevDown: I('<path d="M5.5 9l6.5 6.5L18.5 9"/>'),
-  pencil: I('<path d="M4.5 19.5l.9-3.6L15.9 5.4a1.8 1.8 0 0 1 2.6 0l.1.1a1.8 1.8 0 0 1 0 2.6L8.1 18.6l-3.6.9z"/>'),
-  shield: I('<path d="M12 3.5l7 2.6v5.2c0 4.6-3 7.6-7 9.2-4-1.6-7-4.6-7-9.2V6.1l7-2.6z"/><path d="M8.8 12l2.2 2.2 4.2-4.4"/>'),
-  pin: I('<path d="M12 16.5V21"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6.5h1.5a1.75 1.75 0 0 0 0-3.5h-9a1.75 1.75 0 0 0 0 3.5H9z"/>'),
-  pinOff: I('<path d="M12 16.5V21"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6.5h1.5a1.75 1.75 0 0 0 0-3.5h-9a1.75 1.75 0 0 0 0 3.5H9z"/><path d="M4 4l16 16" stroke-width="2.2"/>'),
-  lock: I('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
-  gear: I('<circle cx="12" cy="12" r="3"/><path d="M12 4.8v2M12 17.2v2M4.8 12h2M17.2 12h2M6.9 6.9l1.4 1.4M15.7 15.7l1.4 1.4M17.1 6.9l-1.4 1.4M8.3 15.7l-1.4 1.4"/>'),
-  globe: I('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5S14.5 18.2 12 20.5c-2.5-2.3-3.8-5.2-3.8-8.5S9.5 5.8 12 3.5z"/>'),
-  cast: I('<path d="M4 8V6a1.5 1.5 0 0 1 1.5-1.5h13A1.5 1.5 0 0 1 20 6v8a1.5 1.5 0 0 1-1.5 1.5H13"/><path d="M4 12v4a1.5 1.5 0 0 0 1.5 1.5"/><circle cx="7" cy="17.5" r="1.3" fill="currentColor" stroke="none"/><path d="M9.5 17.5h4"/>'),
-  flow: I('<circle cx="5.5" cy="12" r="2.3"/><circle cx="18.5" cy="5.5" r="2.3"/><circle cx="18.5" cy="18.5" r="2.3"/><path d="M7.8 12h4.4c1.5 0 1.7-6.5 4-6.5M7.8 12h4.4c1.5 0 1.7 6.5 4 6.5"/>'),
-  filter: I('<path d="M4 5h16l-6.2 7.4v5.1L10.2 20v-7.6L4 5z"/>'),
-  folder: I('<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h3.6a1.5 1.5 0 0 1 1.1.5l1 1.2H19A1.5 1.5 0 0 1 20.5 8.7v8A1.5 1.5 0 0 1 19 18.2H5a1.5 1.5 0 0 1-1.5-1.5z"/>'),
-};
-
-const kindIcon = {
-  input: ICON.mic,
-  application: ICON.app,
-  system: ICON.globe,
-  mixer: ICON.flow,
-  filter: ICON.filter,
-  recorder: ICON.rec,
-  device: ICON.speaker,
-};
 const kindLabel = (kind) => t(`kind.${kind}`);
 
 /** 电平条策略：节点类型 → 取哪条总线（in=输入侧 / out=输出侧）。
@@ -184,17 +143,6 @@ const METER_BUS = {
 };
 
 /* ---------------- api / toast / modal ---------------- */
-
-async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const json = await res.json().catch(() => null);
-  if (!res.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${res.status}`);
-  return json?.data ?? json;
-}
 
 function toast(msg, { err = false } = {}) {
   const layer = $('#toast-layer');
@@ -544,43 +492,10 @@ function bindCanvasScroll() {
     if (sc._flowT) return;
     sc._flowT = requestAnimationFrame(() => { sc._flowT = 0; drawFlows(); });
   }, { passive: true });
-  // ⌘/Ctrl + 滚轮 = 以指针为锚缩放画布（普通滚轮仍是滚动）
-  sc.addEventListener('wheel', (e) => {
-    if (!(e.metaKey || e.ctrlKey)) return;
-    e.preventDefault();
-    setZoom(canvasZoom + (e.deltaY < 0 ? 1 : -1) * ZOOM_STEP, { clientX: e.clientX, clientY: e.clientY });
-  }, { passive: false });
+  bindZoomWheel(sc); // ⌘/Ctrl + 滚轮 = 以指针为锚缩放画布（普通滚轮仍是滚动）
 }
 
-/* ---------------- 画布缩放（#field transform scale；所有指针→画布换算除以 zoom） ---------------- */
-
-let canvasZoom = 1;
-const ZOOM_MIN = 0.5, ZOOM_MAX = 1.6, ZOOM_STEP = 0.1;
-
-function applyZoomDom() {
-  const field = $('#field');
-  if (field) field.style.transform = canvasZoom === 1 ? '' : `scale(${canvasZoom})`;
-  const label = $('#zoom-level');
-  if (label) label.textContent = `${Math.round(canvasZoom * 100)}%`;
-}
-
-/** 缩放到 z（钳制 0.5–1.6），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。 */
-function setZoom(z, anchor) {
-  const sc = $('#canvas-scroll');
-  const z0 = canvasZoom;
-  z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(z * 100) / 100));
-  canvasZoom = z;
-  applyZoomDom();
-  if (z === z0 || !sc) { drawFlows(); return; }
-  const sr = sc.getBoundingClientRect();
-  const cx = anchor ? anchor.clientX - sr.left : sc.clientWidth / 2;
-  const cy = anchor ? anchor.clientY - sr.top : sc.clientHeight / 2;
-  const contentX = (cx + sc.scrollLeft) / z0;
-  const contentY = (cy + sc.scrollTop) / z0;
-  sc.scrollLeft = Math.max(0, contentX * z - cx);
-  sc.scrollTop = Math.max(0, contentY * z - cy);
-  drawFlows();
-}
+/* 画布缩放 → web/lib/zoom.js（live binding：canvasZoom/setZoom/applyZoomDom/bindZoomWheel） */
 
 function renderTopbar() {
   renderProfileActions();
@@ -3030,7 +2945,8 @@ async function boot() {
   render();
   connectSSE();
   startMeters();
-  // 画布缩放控件（左下角）
+  // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
+  setZoomRedraw(() => drawFlows());
   $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
   $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
