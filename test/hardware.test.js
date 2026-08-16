@@ -296,28 +296,35 @@ test('系统设备控制：node 音量/静音 ↔ 设备状态全链路（不支
   assert.equal(physMic.inputs.find((x) => x.hwId === 50).inVolume, null, '输入音量 null（不支持）');
 });
 
-test('红色系统连线（原声）静音 = muteOriginal：tap 以 mute=1 重启；节点静音不再联动原声', async () => {
+test('应用节点静音联动原声：节点静音/红线开关（muteOriginal）任一 → tap 以 mute=1 重启', async () => {
   const p = await api('POST', '/api/profiles', { name: 'AppMute', active: true });
   const app = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic', pinned: true });
   await new Promise((r) => setTimeout(r, 700));
   const before = (await api('GET', '/api/hardware')).captures.find((c) => c.mode === 'tap');
   assert.ok(before && !before.mute, '初始 tap 未静音原声');
 
-  // 节点静音：只影响 wavway 路由副本 —— tap 的 mute 参数不变
-  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: true });
-  await new Promise((r) => setTimeout(r, 700));
-  let cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
-  assert.ok(cur && !cur.mute, '节点静音不联动原声（语义拆分）');
-  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: false });
+  const waitForTapMute = async (want) => {
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 300));
+      const cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
+      if (!!cur?.mute === want) return true;
+      if (Date.now() - t0 > 6000) return false;
+    }
+  };
 
-  // muteOriginal（红线点击）：tap 以 mute=1 重启
+  // 1) 节点静音 → 原声联动静音（wavway 副本 gain=0 + tap mute=1）
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: true });
+  assert.ok(await waitForTapMute(true), '节点静音 → tap mute=1（原声同步静音）');
+
+  // 2) 恢复节点 → 原声恢复
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: false });
+  assert.ok(await waitForTapMute(false), '节点取消静音 → 原声恢复');
+
+  // 3) 红线开关（muteOriginal）单独静音原声，节点路由副本不受影响
   await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muteOriginal: true });
-  const t0 = Date.now();
-  for (;;) {
-    await new Promise((r) => setTimeout(r, 300));
-    cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
-    if (cur?.mute || Date.now() - t0 > 6000) break;
-  }
-  assert.ok(cur?.mute, 'muteOriginal → tap mute=1（原声静音）');
+  assert.ok(await waitForTapMute(true), 'muteOriginal → tap mute=1');
+  const nodeAfter = (await api('GET', `/api/profiles/${p.id}`)).nodes.find((n) => n.id === app.id);
+  assert.equal(nodeAfter.params.muted, false, '红线开关不改节点静音位');
   await api('DELETE', `/api/profiles/${p.id}`);
 });

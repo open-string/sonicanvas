@@ -429,13 +429,13 @@ function sourceCardHtml(n, p) {
           style="--fill:${pct(vol)}%" ${muted ? 'disabled' : ''} aria-label="${esc(n.ref?.name)} 音量" />
         <span class="vol-val">${pct(vol)}%</span>
       </div>
-      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}" title="静音该源的 wavway 路由副本（原声走红色系统连线，互不影响）">${muted ? '已静音' : '静音'}</button>
+      <button class="btn sm ${muted ? 'toggled' : ''}" data-action="mute" data-node="${n.id}" title="${app ? '静音该应用：wavway 路由副本与原声（红色系统连线）一并静音' : '静音该源'}">${muted ? '已静音' : '静音'}</button>
     </div>`}
-    ${app ? '' : `
+    ${n.kind === 'system' ? `
     <div class="card-controls" style="flex-wrap:wrap">
       <button class="btn sm ghost ${n.params.mono ? 'toggled' : ''}" data-action="mono" data-node="${n.id}"
         title="所有声道混合为单声道后复制到每个输出端口">${n.params.mono ? tiny(ICON.check, 11) + ' ' : ''}单声道</button>
-    </div>`}
+    </div>` : ''}
     ${meterHtml(n, 2, '节点输出电平')}
   </div>`;
 }
@@ -707,28 +707,38 @@ function drawFlows() {
   }
 
   // 红线（系统默认音频流，不可删除）：
-  // 1) 正在播放的应用 → 系统默认输出（应用原声）。点击 = 静音/恢复该应用原声。
+  // 1) 正在播放的应用 → 其实际播放去向设备节点（outputDeviceInfo；无归因则系统默认输出）。
+  //    应用原声；点击 = 静音/恢复。节点静音与原声联动（任一静音即灰线）。
   const defOut = state.physical.outputs.find((o) => o.default);
   const defNode = defOut ? byId.get(p.nodes.find((n) => n.kind === 'device' && n.ref?.id === defOut.id)?.id) : null;
-  if (defOut && defNode) {
-    for (const n of p.nodes) {
-      if (n.kind !== 'application') continue;
-      const info = state.apps.find((a) => a.name === n.ref?.name);
-      if (!info?.playing) continue; // 没在播放就没有原声可路由
-      const muted = n.ref.muteOriginal === true;
-      const chans = Math.min(outPorts(n), inPorts(defNode));
+  for (const n of p.nodes) {
+    if (n.kind !== 'application') continue;
+    const info = state.apps.find((a) => a.name === n.ref?.name);
+    if (!info?.playing) continue; // 没在播放就没有原声可路由
+    const muted = n.ref.muteOriginal === true || n.params.muted === true;
+    // 播放去向：进程归因的输出设备（缺画布节点时兜底默认输出）
+    const targets = [];
+    for (const d of (info.outputDeviceInfo || []).slice(0, 4)) {
+      const entry = (state.physical.outputs || []).find((x) => x.hwId === d.id);
+      if (!entry) continue;
+      const node = byId.get(p.nodes.find((m) => m.kind === 'device' && m.ref?.id === entry.id)?.id);
+      if (node && !targets.includes(node)) targets.push(node);
+    }
+    if (!targets.length && defNode) targets.push(defNode);
+    for (const tNode of targets) {
+      const chans = Math.min(outPorts(n), inPorts(tNode));
       for (let ch = 0; ch < chans; ch++) {
         const fromEl = portEl(n.id, 'out', ch);
-        const toEl = portEl(defNode.id, 'in', ch);
+        const toEl = portEl(tNode.id, 'in', ch);
         if (!fromEl || !toEl) continue;
         const a = centerOf(fromEl, base);
         const b = centerOf(toEl, base);
-        makeFlow(`vsys-${n.id}-${ch}`, {
+        makeFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
           label: muted
             ? `${n.ref.name} 原声已静音（点击恢复外放）`
-            : `${n.ref.name} 原声 → ${defNode.ref.name}（点击静音该应用原声）`,
-          from: n.id, to: defNode.id, muted, animate: !muted, syncKey: `vsys-${n.id}`,
+            : `${n.ref.name} 原声 → ${tNode.ref.name}（点击静音该应用）`,
+          from: n.id, to: tNode.id, muted, animate: !muted, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
       }
     }
@@ -773,7 +783,7 @@ function centerOf(el, base) {
 }
 
 /** 连线对象：type ∈ user|vsys|live 决定颜色与点击行为（绿=用户可删，红=系统默认流）。 */
-function makeFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, animate = true, force = false, syncKey = '' }) {
+function makeFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, animate = true, syncKey = '' }) {
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   const g = document.createElementNS(SVGNS, 'g');
@@ -808,11 +818,11 @@ function makeFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = ''
   }
   svg.appendChild(g);
   if (!animate) return;
-  // acc = 流动相位（按帧推进）；disp = 平滑电平；force = 录音链路恒有流动感；
+  // acc = 流动相位（按帧推进）；disp = 平滑电平（只影响速度与辉度，不隐藏动画）；
   // syncKey = 同组连线（同一连接的各声道）共享相位 → 左右声道动画完全同步
   let h = 0;
   for (const ch of (syncKey || key)) h = (h * 31 + ch.charCodeAt(0)) % 997;
-  flowEls[key] = { g, path, glow, dot: g.querySelector('.flow-dot'), len: path.getTotalLength(), acc: h / 997, disp: 0, force };
+  flowEls[key] = { g, path, glow, dot: g.querySelector('.flow-dot'), len: path.getTotalLength(), acc: h / 997, disp: 0 };
 }
 
 /** 已连接的端口加实心标记。 */
@@ -1151,27 +1161,27 @@ function meterFrame(t) {
       dom.peak.style.left = `calc(${pw}% - 1.5px)`;
     }
   }
-  // 连线动画：电平平滑 + 相位按 dt 推进 —— 速度连续，信号停止圆点原地淡出（不回跳中点）
+  // 连线动画：只要音频流存在（连线未静音）就恒流动 —— 电平只调制速度与辉度，
+  // 静音数据（0 传输）也有动画；相位按 dt 推进，速度连续
   const dt = flowPrevT ? Math.min(0.1, Math.max(0, (t - flowPrevT) / 1000)) : 0.016;
   flowPrevT = t;
-  for (const [key, f] of Object.entries(flowEls)) {
-    let target = meterTargets[`flow-${key}`] || 0;
-    if (f.force) target = Math.max(target, 0.3); // 录音链路：录音中恒有流动
+  const flows = Object.values(flowEls);
+  for (const f of flows) anySignal = true;
+  for (const f of flows) {
+    const target = meterTargets[`flow-${f.g.dataset.key}`] || 0;
     f.disp += (target - f.disp) * Math.min(1, dt * 10);
-    const active = f.disp > 0.004;
-    if (active) anySignal = true;
-    f.g.classList.toggle('flowing', active);
-    f.glow.style.opacity = active ? (0.1 + 0.32 * Math.min(1, Math.sqrt(f.disp))).toFixed(3) : '0';
+    f.g.classList.add('flowing');
+    f.glow.style.opacity = (0.12 + 0.3 * Math.min(1, Math.sqrt(f.disp))).toFixed(3);
     f.dot.setAttribute('r', (2.1 + 1.1 * Math.min(1, Math.sqrt(f.disp))).toFixed(2));
-    f.dot.style.opacity = active ? '1' : '0';
-    f.acc = (f.acc + dt * (0.22 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
-    if (!reduceMotion && active) {
+    f.dot.style.opacity = '1';
+    f.acc = (f.acc + dt * (0.24 + 0.35 * Math.min(1, Math.sqrt(f.disp)))) % 1;
+    if (!reduceMotion) {
       const pt = f.path.getPointAtLength(f.acc * f.len);
       f.dot.setAttribute('cx', pt.x);
       f.dot.setAttribute('cy', pt.y);
     }
   }
-  if (!anySignal) {
+  if (!anySignal && !flows.length) {
     if (!idleSince) idleSince = t;
     if (t - idleSince > 3000) stopMeters();
   } else idleSince = 0;
@@ -1662,14 +1672,14 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-/** 红色系统连线（应用原声）：静音/恢复原应用在系统默认输出上的声音。 */
+/** 红色系统连线（应用原声）：静音/恢复该应用 —— 与节点静音联动（同一开关，一并切换）。 */
 async function toggleOriginal(node, mute) {
   const p = selectedProfile();
   if (!p || node.kind !== 'application') return;
   await doAction(async () => {
-    await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: mute });
+    await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: mute, muted: mute });
     toast(mute
-      ? `已静音 <code>${esc(node.ref.name)}</code> 原声输出（红线变灰）`
+      ? `已静音 <code>${esc(node.ref.name)}</code>（原声红线变灰）`
       : `已恢复 <code>${esc(node.ref.name)}</code> 原声输出`);
   });
 }

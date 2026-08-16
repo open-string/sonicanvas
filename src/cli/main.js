@@ -579,8 +579,8 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         proc.stdin.write(JSON.stringify(graph));
         proc.stdin.end();
       });
-    const dev = (meters, key, bus) => meters.devices?.[key]?.[bus] ?? 0;
-    const src = (meters, key) => meters.sources?.[key] ?? 0;
+    const dev = (meters, key, bus) => meters.devices?.[key]?.[bus]?.rms ?? 0;
+    const src = (meters, key) => meters.sources?.[key]?.rms ?? 0;
     const T = 3000; // 3kHz 测试音
 
     const single = await run({
@@ -723,7 +723,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       });
       if (res.status !== 0) throw new Error(`graph-selftest exited ${res.status}`);
       const meters = JSON.parse(res.stdout);
-      const rms = meters.devices?.o?.output ?? 0;
+      const rms = meters.devices?.o?.output?.rms ?? 0;
       if (rms < 0.1) throw new Error(`sink rms=${rms}`);
       return `rms=${rms.toFixed(3)}`;
     });

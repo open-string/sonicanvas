@@ -56,14 +56,14 @@ async function runFakeCore() {
   const respond = (id, result, error) => (error ? emit({ id, ok: false, error }) : emit({ id, ok: true, result }));
 
   // meters: 0.35 rms 沿连线传播（源节点激活 → 下游 in/out 激活）。
-  // 与真实核语义一致：源节点按 graph 里的 source 键查活跃流（键 ≠ 节点 key 时静默）。
+  // 形状与真实核一致：{rms, ch[]}（ch = 每通道 RMS，2ch 常驻）。
   setInterval(() => {
     const srcs = {};
     const devs = {};
     const active = new Set();
     for (const n of graph.nodes) {
       if (n.kind === 'source' && n.source && sources.has(n.source) && !n.muted) {
-        srcs[n.key] = 0.35;
+        srcs[n.key] = { rms: 0.35, ch: [0.35, 0.35] };
         active.add(n.key);
       }
     }
@@ -79,9 +79,10 @@ async function runFakeCore() {
       const isSource = n.kind === 'source';
       const outActive = active.has(n.key);
       const inActive = !isSource && graph.edges.some((e) => e.to.node === n.key && active.has(e.from.node));
+      const lvl = (on) => (on ? { rms: 0.35, ch: [0.35, 0.35] } : { rms: 0, ch: [0, 0] });
       devs[n.key] = {
-        device: inActive ? 0.35 : 0,
-        output: n.kind === 'recorder' ? 0 : outActive ? 0.35 : 0,
+        device: lvl(inActive),
+        output: lvl(n.kind === 'recorder' ? false : outActive),
       };
     }
     emit({ event: 'meters', data: { sources: srcs, devices: devs } });

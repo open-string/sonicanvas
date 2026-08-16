@@ -26,7 +26,9 @@ function runGraph(graph) {
 const sink = (key, inCh = 2) => ({ key, kind: 'sink', channels: inCh, inChannels: inCh });
 const src = (key, freq, amp = 0.5, ch = 2) => ({ key, kind: 'source', channels: ch, tone: { freq, amp } });
 const wire = (a, ac, b, bc) => ({ from: { node: a, ch: ac }, to: { node: b, ch: bc } });
-const dev = (m, key, bus) => m.devices?.[key]?.[bus] ?? 0;
+// meters 形状：{sources:{key:{rms,ch[]}}, devices:{key:{device:{rms,ch}, output:{rms,ch}}}}
+const dev = (m, key, bus) => m.devices?.[key]?.[bus]?.rms ?? 0;
+const devCh = (m, key, bus, c) => m.devices?.[key]?.[bus]?.ch?.[c] ?? 0;
 
 test('bin/ww-audio graph-selftest 可用', { skip: !HAS_BIN }, () => {
   const m = runGraph({
@@ -125,7 +127,21 @@ test('DSP: mute 节点输出为 0（输入总线仍计量）；源 meters 上报
   });
   assert.equal(dev(m, 'mix', 'output'), 0, '静音后输出总线为 0');
   assert.ok(dev(m, 'mix', 'device') > 0.1, '输入总线仍显示进入信号');
-  assert.ok(m.sources.s > 0.1, '源 meters 独立于下游静音');
+      assert.ok((m.sources.s?.rms ?? 0) > 0.1, '源 meters 独立于下游静音');
+});
+
+test('DSP: meters 每通道 RMS — 只连左通道时右通道电平为 0', { skip: !HAS_BIN }, () => {
+  const m = runGraph({
+    nodes: [src('s', 3000), sink('o', 2)],
+    edges: [wire('s', 0, 'o', 0)], // 只连 ch0
+  });
+  assert.ok(devCh(m, 'o', 'device', 0) > 0.1, `L 有电平（${devCh(m, 'o', 'device', 0).toFixed(3)}）`);
+  assert.equal(devCh(m, 'o', 'device', 1), 0, 'R 未连线 → 电平 0');
+  const m2 = runGraph({
+    nodes: [src('s', 3000), sink('o', 2)],
+    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
+  });
+  assert.ok(devCh(m2, 'o', 'device', 0) > 0.1 && devCh(m2, 'o', 'device', 1) > 0.1, '双通道连接 → 两通道都有电平');
 });
 
 test('DSP: 混音器→滤波器 级联（处理节点互相连接）', { skip: !HAS_BIN }, () => {

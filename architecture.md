@@ -42,7 +42,7 @@
 wavway/
 ├── native/ww-audio.swift      # Swift CoreAudio 助手（约 2100 行，两种角色）
 │   ├── 一次性 CLI：list / processes / default[-input] / request-av /
-│   │   tap-permission / graph-selftest（v6 已砍 capture/play/loop/tap/vol/fmt 调试模式）
+│   │   tap-permission / graph-selftest / capture / play（调试用，与核协议能力重叠）
 │   └── 常驻核 `core`：JSON 行协议，全部实时音频与系统状态查询
 ├── src/
 │   ├── core/
@@ -149,7 +149,7 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 
 | 事件 | 触发 | data |
 |---|---|---|
-| `meters` | 每 ~100ms | `{sources:{key:rms}, devices:{key:{device,output}}}` |
+| `meters` | 每 ~100ms | `{sources:{key:{rms,ch[]}}, devices:{key:{device:{rms,ch}, output:{rms,ch}}}}`（ch=每通道 RMS） |
 | `processes.changed` | 进程表签名变化（含 inputDevices） | `{processes:[…]}` |
 | `devices.changed` | 设备列表/音量/静音签名变化 | `{devices:[…全量…]}` |
 | `defaults.changed` | 系统默认输入/输出变化 | `{input, output}` |
@@ -206,7 +206,8 @@ state = { profiles, activeId, physical:{inputs,outputs}, apps, selectedId,
 解析应用 PID → 对比 need/have **并发**增停端点 → 送音开关（`_manageDefaultInput`：存在"正在录音的应用"入边 → 默认输入切环回；否则恢复/冷启动从 meta 补恢复）→ `mix.set` 原子换图。
 
 **自动节点生命周期**：核事件（processes/devices/defaults.changed）+ 5s 例行 → AutoLife.reconcile()（400ms 合并）：
-对生效 Profile 计算期望集合（播放/录音应用、录音来源声卡、有播放时的默认输出），缺失则 `addNode({origin:'auto'})`；
+对生效 Profile 计算期望集合（有音频流的节点全部上画布：播放/录音应用、录音来源声卡（含环回）、
+播放应用的全部播放去向设备、有播放时的默认输出兜底），缺失则 `addNode({origin:'auto'})`；
 活动停止或 Profile 未生效的未采纳 auto 节点统一回收；用户删除的 ref 记入 `engine._userHidden`（会话级不再自动重建）。
 
 **状态事件**：HAL 属性监听 → `ambientSweep` 差分 → 核事件 → AudioCore 翻译（devices/defaults/appList 缓存回填）→
@@ -226,13 +227,15 @@ SSE → GUI 节流 500ms 刷新。
 | 连线 | 颜色/线型 | 来源 | 交互 |
 |---|---|---|---|
 | 用户音频流 | 绿 实线（灰虚线=已静音） | profile.edges | **点击 = 静音/恢复**；悬停出「断开」按钮删除 |
-| 应用原声（vsys） | 红 实线（灰=已静音） | 状态推导：播放中应用→系统默认输出 | 点击 = 静音/恢复原应用原声（tap mute） |
+| 应用原声（vsys） | 红 实线（灰=已静音） | 状态推导：播放中应用→其**实际播放去向设备**（outputDeviceInfo，兜底默认输出） | 点击 = 静音/恢复该应用（与节点静音联动，一并切换） |
 | 系统录音链路（live） | 红 实线（灰=声卡已静音） | 状态推导：输入设备⇢正在录音的应用，按来源通道数逐声道 | 点击 = 静音/恢复**声卡输入**（对该设备全部录音生效） |
 
 - **混音器 = 混音台**：N 个输入端口各一条音量滑条，全部输入求和到唯一输出端口；只有输出侧一条能量条。
-- **电平条策略**：按节点类型取测量位置（application/system/mixer/filter=输出总线；recorder/device=输入总线）；**麦克风等纯输入源不显示能量条**。
+- **电平条策略**：按节点类型取测量位置（application/system/mixer/filter=输出总线；recorder/device=输入总线）；**麦克风等纯输入源不显示能量条**；电平条与通道挂钩（核上报每通道 RMS，只连左通道时右通道条不动）。
+- **应用静音联动**：应用节点静音 = wavway 路由副本静音 + 原声（红色系统连线）一并静音；红线点击同样是联动开关。
 - **自动 vs 手动节点**：auto 节点（服务端 AutoLife 管理）灰虚线边框；用户连线即采纳（实线化、永不移除）；手动添加打 `pinned`。
-- 动画：电平低通平滑→相位按帧推进（速度连续），同组声道 `syncKey` 共享相位；录音线恒流动，停止原地淡出。
+- 动画：**未静音的连线恒有流动**（音频流存在即显示动画，静音数据也有）；电平只调制速度与辉度；同组声道 `syncKey` 共享相位。
+- 输入设备节点不提供单声道开关（单声道仅系统音频源保留）。
 
 ### 5.2 UI Tree
 

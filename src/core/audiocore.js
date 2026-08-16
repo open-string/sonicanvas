@@ -166,8 +166,12 @@ export class AudioCore {
     }
   }
 
-  /** core meters（sources[nodeId]、devices[nodeId]={device,output}）→ engine.levels。 */
+  /** core meters → engine.levels。
+   *  核形状：sources:{key:{rms,ch[]}}、devices:{key:{device:{rms,ch}, output:{rms,ch}}}；
+   *  ch = 每通道 RMS（GUI 电平条与通道挂钩：只连左通道时右通道条不动）。兼容旧标量形状。 */
   _pushLevels() {
+    const busVal = (b) => (b && typeof b === 'object' ? Number(b.rms) || 0 : Number(b) || 0);
+    const busCh = (b) => (b && Array.isArray(b.ch) ? b.ch.map((x) => Number(x) || 0) : []);
     const levels = {};
     const ensure = (profileId, nodeId) => {
       const p = (levels[profileId] ??= { nodes: {} });
@@ -184,18 +188,24 @@ export class AudioCore {
       const profileId = this._nodeProfiles.get(nodeId);
       if (!profileId) continue;
       const entry = ensure(profileId, nodeId);
-      entry.in = Number(buses.device) || 0;
-      entry.out = Number(buses.output) || 0;
+      entry.in = busVal(buses.device);
+      entry.out = busVal(buses.output);
+      entry.inCh = busCh(buses.device);
+      entry.outCh = busCh(buses.output);
     }
     for (const [nodeId, buses] of appIns) {
       const profileId = this._nodeProfiles.get(nodeId);
       if (!profileId) continue;
-      ensure(profileId, nodeId.slice(0, -3)).in = Number(buses.device) || 0;
+      const entry = ensure(profileId, nodeId.slice(0, -3));
+      entry.in = busVal(buses.device);
+      entry.inCh = busCh(buses.device);
     }
     for (const [nodeId, rms] of Object.entries(this._meters.sources || {})) {
       const profileId = this._nodeProfiles.get(nodeId);
       if (!profileId) continue;
-      ensure(profileId, nodeId).out = Number(rms) || 0;
+      const entry = ensure(profileId, nodeId);
+      entry.out = busVal(rms);
+      entry.outCh = busCh(rms);
     }
     this.engine.levels = levels;
     this.engine.emit('levels', levels);
@@ -412,12 +422,12 @@ export class AudioCore {
         if (node.kind === 'application') {
           // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
           // 只录音不播放的应用没有输出流可 tap —— 跳过（否则 tap.start 必然超时并拖慢整个同步）。
-          // 红色系统连线（原声）静音 = ref.muteOriginal；节点静音只影响 wavway 路由副本
+          // 应用节点静音联动原声：节点静音 = wavway 副本静音 + 原声（红线）一并静音
           const pid = this.appPids.get(node.ref.name) ?? null;
           const info = this.appInfo?.get(node.ref.name);
           const tapEligible = !info || info.playing || !info.recording;
           if (pid && tapEligible) {
-            needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true } });
+            needSources.set(node.id, { method: 'tap.start', params: { key: node.id, pid, mute: node.ref.muteOriginal === true || !!node.params.muted } });
           }
           if (appInTargets.has(node.id)) {
             // 送音 sink：播放到环回设备（配合默认输入切换，录音应用由此收到）

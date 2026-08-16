@@ -3,11 +3,12 @@ import { nodeKey } from './model.js';
 /**
  * AutoLife — 自动节点生命周期（服务端裁决，GUI 只渲染）。
  *
- * 依据音频核的系统状态（应用播放/录音、录音来源声卡、默认输出），
- * 在「生效中的 Profile」上自动增删节点：
- *   - 正在发声/录音的应用        → application 节点（origin=auto）
- *   - 录音应用正在使用的物理声卡  → input 节点（origin=auto）
- *   - 有应用发声时的系统默认输出  → device 节点（origin=auto，红色原声连线的落点）
+ * 依据音频核的系统状态（应用播放/录音、录音来源声卡、播放去向设备、默认输出），
+ * 在「生效中的 Profile」上自动增删节点（有音频流的节点都要上画布）：
+ *   - 正在发声/录音的应用          → application 节点（origin=auto）
+ *   - 录音应用正在使用的声卡        → input 节点（origin=auto，含环回）
+ *   - 播放应用的全部播放去向设备    → device 节点（origin=auto）
+ *   - 有应用发声时的系统默认输出    → device 节点（origin=auto，红色原声连线的兜底落点）
  *
  * 回收规则：活动停止即移除未采纳的 auto 节点；用户在其上连线 = 采纳
  * （engine.addEdge 置 pinned）；用户手动删除的 ref 本会话不再自动重建
@@ -64,7 +65,9 @@ export class AutoLife {
     return { id: slug(d.name), hwId: d.id, name: `${d.name} (Output)`, channels: d.outputs || 2 };
   }
 
-  /** 计算当前应存在的自动节点集合：key → 添加 spec。 */
+  /** 计算当前应存在的自动节点集合：key → 添加 spec。
+   *  有音频流的节点都要上画布：播放应用 → 其全部播放去向设备；录音应用 → 其全部
+   *  录音来源声卡（含环回——送音/sysroute 场景音频流确实存在）；有播放时的默认输出。 */
   _desired(profile) {
     const desired = new Map();
     const apps = this.core.appList || [];
@@ -76,16 +79,27 @@ export class AutoLife {
       desired.set(`application|${a.name}`, {
         kind: 'application', app: a.name, inChannels: srcInfo?.channels || 2, x: lane, _lane: lane,
       });
-      if (!a.recording) continue;
-      // 录音来源只认进程设备列表（CoreAudio 'pdv#'）；环回/虚拟来源不回接
-      const realHw = (a.inputDevices || []).map(Number);
-      for (const info of (a.inputDeviceInfo || []).slice(0, 2)) {
-        if (!realHw.includes(Number(info.id))) continue;
-        const entry = this._inputEntry(Number(info.id));
-        if (!entry || entry.virtual) continue;
-        desired.set(`input|${entry.id}`, {
-          kind: 'input', device: { id: entry.id, name: entry.name }, channels: entry.channels, x: 36, _lane: 36,
-        });
+      if (a.recording) {
+        // 录音来源只认进程设备列表（CoreAudio 'pdv#'）
+        const realHw = (a.inputDevices || []).map(Number);
+        for (const info of (a.inputDeviceInfo || []).slice(0, 4)) {
+          if (!realHw.includes(Number(info.id))) continue;
+          const entry = this._inputEntry(Number(info.id));
+          if (!entry) continue;
+          desired.set(`input|${entry.id}`, {
+            kind: 'input', device: { id: entry.id, name: entry.name }, channels: entry.channels, x: 36, _lane: 36,
+          });
+        }
+      }
+      if (a.playing) {
+        // 播放去向设备全部上画布（不只默认输出 —— 红色原声连线按实际去向绘制）
+        for (const info of (a.outputDeviceInfo || []).slice(0, 4)) {
+          const entry = this._outputEntry(Number(info.id));
+          if (!entry) continue;
+          desired.set(`device|${entry.id}`, {
+            kind: 'device', device: { id: entry.id, name: entry.name }, channels: entry.channels, x: 780, _lane: 780,
+          });
+        }
       }
     }
     if (anyPlaying && this.core.defaults?.output != null) {

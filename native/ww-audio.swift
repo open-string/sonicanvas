@@ -493,6 +493,8 @@ final class CoreSource {
     var pid: Int32 = 0
     var ended = false
     var scratch = [Float32]()
+    var captureABL: UnsafeMutablePointer<AudioBufferList>? = nil // 核内采集的专属缓冲（互不共享）
+    var captureCapacity = 0
     var toneFreq: Double = 440
     var toneAmp: Float32 = 0.85
     var tonePhase: Double = 0
@@ -587,9 +589,9 @@ final class CoreSession: @unchecked Sendable {
     var scratchMix = [Float32](repeating: 0, count: 4096 * 2)
     var primaryOutput: CoreOutput?
 
-    // meter accumulators (reset every report window) — in/out 各自计数
-    private var meterSources: [String: (sum: Double, n: Double)] = [:]
-    private var meterDevices: [String: (devSum: Double, devN: Double, outSum: Double, outN: Double)] = [:]
+    // meter accumulators (reset every report window) — in/out 各自按通道累计
+    private var meterSources: [String: (sums: [Double], n: Double)] = [:]
+    private var meterDevices: [String: (devSums: [Double], outSums: [Double], n: Double)] = [:]
 
     func emit(_ obj: [String: Any]) {
         emitLock.lock()
@@ -909,13 +911,20 @@ final class CoreSession: @unchecked Sendable {
                     }
                     var acc = 0.0; var cnt = 0.0
                     for i in 0..<frames * D { let v = Double(outBuf[i]); acc += v * v; cnt += 1 }
-                    let prev = meterSources[srcKey] ?? (0.0, 0.0)
-                    meterSources[srcKey] = (prev.0 + acc, prev.1 + cnt)
+                    // 每通道 RMS（GUI 电平条与通道挂钩：只连左通道时右通道条不动）
+                    var prevS = meterSources[srcKey] ?? ([], 0)
+                    while prevS.sums.count < D { prevS.sums.append(0) }
+                    for c in 0..<D {
+                        var s = 0.0
+                        for f in 0..<frames { let v = Double(outBuf[f * D + c]); s += v * v }
+                        prevS.sums[c] += s
+                    }
+                    meterSources[srcKey] = (prevS.sums, prevS.n + cnt)
                     }
                 }
                 outs[node.key] = outBuf
                 outsCh[node.key] = D
-                accDeviceMeter(node.key, inBuf: nil, outBuf: outBuf)
+                accDeviceMeter(node.key, inBuf: nil, inCh: 0, outBuf: outBuf, outCh: D)
                 continue
             }
 
@@ -981,16 +990,30 @@ final class CoreSession: @unchecked Sendable {
                 outs[node.key] = outBuf
                 outsCh[node.key] = D
             }
-            accDeviceMeter(node.key, inBuf: inCh > 0 ? inBuf : nil, outBuf: hasOut ? outBuf : nil)
+            accDeviceMeter(node.key, inBuf: inCh > 0 ? inBuf : nil, inCh: inCh, outBuf: hasOut ? outBuf : nil, outCh: hasOut ? D : 0)
         }
     }
 
-    private func accDeviceMeter(_ key: String, inBuf: [Float32]?, outBuf: [Float32]?) {
-        var dAcc = 0.0, dN = 0.0, oAcc = 0.0, oN = 0.0
-        if let ib = inBuf { for v in ib { dAcc += Double(v) * Double(v); dN += 1 } }
-        if let ob = outBuf { for v in ob { oAcc += Double(v) * Double(v); oN += 1 } }
-        let prev = meterDevices[key] ?? (0.0, 0.0, 0.0, 0.0)
-        meterDevices[key] = (prev.0 + dAcc, prev.1 + dN, prev.2 + oAcc, prev.3 + oN)
+    private func accDeviceMeter(_ key: String, inBuf: [Float32]?, inCh: Int, outBuf: [Float32]?, outCh: Int) {
+        var prev = meterDevices[key] ?? ([], [], 0)
+        while prev.devSums.count < inCh { prev.devSums.append(0) }
+        while prev.outSums.count < outCh { prev.outSums.append(0) }
+        if let ib = inBuf, inCh > 0 {
+            for c in 0..<inCh {
+                var s = 0.0
+                for f in 0..<ib.count / max(inCh, 1) { let v = Double(ib[f * inCh + c]); s += v * v }
+                prev.devSums[c] += s
+            }
+        }
+        if let ob = outBuf, outCh > 0 {
+            for c in 0..<outCh {
+                var s = 0.0
+                for f in 0..<ob.count / max(outCh, 1) { let v = Double(ob[f * outCh + c]); s += v * v }
+                prev.outSums[c] += s
+            }
+        }
+        let n = Double(max(inCh > 0 ? inBuf!.count / max(inCh, 1) : 0, outCh > 0 ? outBuf!.count / max(outCh, 1) : 0))
+        meterDevices[key] = (prev.devSums, prev.outSums, prev.n + n)
     }
 
     private func pushToOutput(_ target: CoreOutput, buf: [Float32], ch: Int, frames: Int) {
@@ -1010,15 +1033,32 @@ final class CoreSession: @unchecked Sendable {
     }
 
     /// 当前 meter 累计的 RMS 快照（reportMeters 与 graph-selftest 共用）。
+    /// 形状：sources:{key:{rms, ch:[…]}}、devices:{key:{device:{rms,ch}, output:{rms,ch}}}
+    /// （ch = 每通道 RMS —— GUI 电平条按通道显示）
     func meterSnapshot() -> [String: Any] {
         driveLock.lock()
         defer { driveLock.unlock() }
-        var srcs: [String: Double] = [:]
-        for (k, v) in meterSources { srcs[k] = v.n > 0 ? (v.sum / v.n).squareRoot() : 0 }
-        var devs: [String: [String: Double]] = [:]
+        var srcs: [String: Any] = [:]
+        for (k, v) in meterSources {
+            let n = max(v.n, 1)
+            var total = 0.0
+            for s in v.sums { total += s }
+            let ch = v.sums.map { ($0 / n).squareRoot() }
+            srcs[k] = ["rms": (total / (n * Double(max(v.sums.count, 1)))).squareRoot(), "ch": ch]
+        }
+        var devs: [String: Any] = [:]
         for (k, v) in meterDevices {
-            devs[k] = ["device": v.devN > 0 ? (v.devSum / v.devN).squareRoot() : 0,
-                       "output": v.outN > 0 ? (v.outSum / v.outN).squareRoot() : 0]
+            let n = max(v.n, 1)
+            var devTotal = 0.0
+            for s in v.devSums { devTotal += s }
+            var outTotal = 0.0
+            for s in v.outSums { outTotal += s }
+            devs[k] = [
+                "device": ["rms": v.devSums.isEmpty ? 0 : (devTotal / (n * Double(v.devSums.count))).squareRoot(),
+                           "ch": v.devSums.map { ($0 / n).squareRoot() }],
+                "output": ["rms": v.outSums.isEmpty ? 0 : (outTotal / (n * Double(v.outSums.count))).squareRoot(),
+                           "ch": v.outSums.map { ($0 / n).squareRoot() }],
+            ]
         }
         meterSources = [:]; meterDevices = [:]
         return ["sources": srcs, "devices": devs]
@@ -1244,7 +1284,10 @@ extension CoreSession {
         abl[0].mBuffers.mData = UnsafeMutableRawPointer.allocate(byteCount: capBytes, alignment: 16)
         abl[0].mBuffers.mDataByteSize = UInt32(capBytes)
         abl[0].mBuffers.mNumberChannels = UInt32(channels)
-        captureABL = abl
+        // 专属缓冲挂在源上（回调据此渲染）——v5 存量 bug：只设了共享 captureABL
+        // 而 captureCapacity 恒为 0，导致常驻核全部设备采集静音
+        src.captureABL = abl
+        src.captureCapacity = capBytes
         var cb = AURenderCallbackStruct(inputProc: coreCaptureCallback, inputProcRefCon: Unmanaged.passUnretained(src).toOpaque())
         try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &cb, UInt32(MemoryLayout.size(ofValue: cb))), "input cb")
         try checkCore(AudioUnitInitialize(unit!), "init capture")
@@ -1365,8 +1408,8 @@ let coreCaptureCallback: @convention(c) (
     UnsafeMutableRawPointer, UnsafeMutablePointer<AudioUnitRenderActionFlags>, UnsafePointer<AudioTimeStamp>, UInt32, UInt32, UnsafeMutablePointer<AudioBufferList>?
 ) -> OSStatus = { refCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, _ in
     let src = Unmanaged<CoreSource>.fromOpaque(refCon).takeUnretainedValue()
-    guard let abl = captureABL else { return noErr }
-    abl[0].mBuffers.mDataByteSize = UInt32(captureCapacity)
+    guard let abl = src.captureABL else { return noErr }
+    abl[0].mBuffers.mDataByteSize = UInt32(src.captureCapacity)
     let err = AudioUnitRender(src.unit!, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, abl)
     guard err == noErr else { return err }
     let byteSize = Int(abl[0].mBuffers.mDataByteSize)
