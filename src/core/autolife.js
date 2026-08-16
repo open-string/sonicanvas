@@ -1,4 +1,5 @@
 import { nodeKey } from './model.js';
+import { freeSpot as freeSpotImpl } from './placement.js';
 
 /**
  * AutoLife — 自动节点生命周期（服务端裁决，GUI 只渲染）。
@@ -18,33 +19,7 @@ import { nodeKey } from './model.js';
  *   - 用户手动删除的 ref 本会话不再自动重建（engine._userHidden）。
  */
 const RECONCILE_MS = 5000;
-const NODE_GAP = 14; // 节点间呼吸间距（与 GUI placeFree 同源语义）
-
-/** 节点尺寸估计（服务端无 DOM，按类型估；与 GUI nodeSize 一致）。 */
-const estW = (n) => (n.type === 'processor' ? 216 : 230);
-const estH = (n) => n.kind === 'application' ? 230 : n.kind === 'mixer' ? 150 + (n.inChannels || 2) * 26
-  : n.kind === 'recorder' ? 140 : n.kind === 'filter' ? 170 : 160;
-const rectsOverlapGap = (a, b) =>
-  a.x < b.x + b.w + NODE_GAP && b.x < a.x + a.w + NODE_GAP && a.y < b.y + b.h + NODE_GAP && b.y < a.y + a.h + NODE_GAP;
-
-/** 自动节点落位：期望泳道位置被占（高度不一/手动拖动过的节点都可能挡路）时扫描空位，
- *  不覆盖既有节点 —— 与 GUI 的 placeFree/findFreeSpot 同一套算法。 */
-function freeSpot(profile, x, y) {
-  const size = { w: 230, h: 200 };
-  const others = profile.nodes.map((n) => ({ x: n.x ?? 0, y: n.y ?? 0, w: estW(n), h: estH(n) }));
-  const freeAt = (px, py) => px >= 0 && py >= 0 && !others.some((o) => rectsOverlapGap({ x: px, y: py, ...size }, o));
-  if (freeAt(x, y)) return { x, y };
-  for (let d = 40; d <= 4000; d += 40) {
-    for (const c of [
-      { x, y: y + d },
-      { x: x + size.w + NODE_GAP + 220, y: y + Math.max(0, d - 40) },
-      { x: x - size.w - NODE_GAP - 220, y: y + Math.max(0, d - 40) },
-    ]) {
-      if (freeAt(c.x, c.y)) return { x: Math.round(c.x), y: Math.round(c.y) };
-    }
-  }
-  return { x, y: y + 4000 };
-}
+const freeSpot = (profile, x, y) => freeSpotImpl(profile.nodes, x, y);
 /** wavway 自身进程（node / ww-audio / Wavway 壳）—— 与 GUI 的 SELF_APP_RE 同源；
  *  偏好 selfNode=false（默认）时 AutoLife 也不为其建自动节点。 */
 const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
