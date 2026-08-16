@@ -385,6 +385,26 @@ function placeFree(p, x, y, selfId = null) {
   return findFreeSpot(x, y, nodeRects(p, selfId ? [selfId] : []), { w: 230, h: 200 });
 }
 
+/** 优先落在画布当前可视区内（从可视区左上角扫描空位）；可视区放不下回退泳道规则。 */
+function placeVisible(p, laneX, laneY, selfId = null) {
+  const sc = $('#canvas-scroll');
+  const field = $('#field');
+  const size = { w: 230, h: 200 };
+  if (sc && field) {
+    const others = nodeRects(p, selfId ? [selfId] : []);
+    const vx = Math.max(0, sc.scrollLeft);
+    const vy = Math.max(0, sc.scrollTop);
+    const vw = Math.min(sc.clientWidth, field.scrollWidth);
+    const vh = Math.min(sc.clientHeight, field.scrollHeight);
+    for (let gy = vy; gy <= Math.max(vy, vy + vh - size.h); gy += 40) {
+      for (let gx = vx; gx <= Math.max(vx, vx + vw - size.w); gx += 60) {
+        if (!others.some((o) => rectsOverlap({ x: gx, y: gy, ...size }, o))) return { x: gx, y: gy };
+      }
+    }
+  }
+  return placeFree(p, laneX, laneY, selfId);
+}
+
 /** 拖放落点把被压住的节点沿推离方向挤到空位（带 .nudge 动画）并持久化。
  *  返回挤开的节点数。 */
 async function nudgeOverlaps(p, draggedIds) {
@@ -2155,7 +2175,7 @@ document.addEventListener('click', async (e) => {
     if (!res || res.canceled || !res.name || !p) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const spot = placeFree(p, 36, 36 + cnt * 168);
+      const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
       toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
       await refreshProfiles();
@@ -2180,12 +2200,12 @@ document.addEventListener('click', async (e) => {
     await doAction(async () => {
       const laneY = (lane) => 36 + p.nodes.filter((n) => (n.x ?? -1) >= lane && (n.x ?? -1) < lane + 240).length * 172;
       if (cap === 'in') {
-        const spot = placeFree(p, 36, laneY(36));
+        const spot = placeVisible(p, 36, laneY(36));
         await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       } else {
         // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
-        const spot = placeFree(p, 780, laneY(780));
+        const spot = placeVisible(p, 780, laneY(780));
         const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
         await refreshProfiles();
@@ -2202,7 +2222,7 @@ document.addEventListener('click', async (e) => {
     if (el.dataset.state !== 'add') return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const spot = placeFree(p, 36, 36 + cnt * 168);
+      const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
       toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
@@ -2215,7 +2235,7 @@ document.addEventListener('click', async (e) => {
     closePopover();
     await doAction(async () => {
       const idx = p.nodes.filter((n) => n.type === 'processor').length;
-      const spot = placeFree(p, 390, 36 + (idx % 3) * 210);
+      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
       const spec = { kind: el.dataset.kind, pinned: true, x: spot.x, y: spot.y };
       if (spec.kind === 'filter') spec.filterType = 'lowpass';
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);

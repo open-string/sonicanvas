@@ -161,42 +161,29 @@ async function api2(method, path, body) {
   return json?.data ?? json;
 }
 
-test('未 pin 且无连线的 auto 节点宽限后回收，且同一活动期不再复活', async () => {
+test('活动中的未采纳 auto 节点常驻（v10.3：存在 ⇔ 活动，无宽限回收）', async () => {
   const p = await api2('POST', '/api/profiles', { name: 'Pin', active: true });
   const app = await waitFor(async () => {
     const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
     return nodeOf(cur, (n) => n.kind === 'application' && n.ref.name === 'FakeMusic');
   });
   assert.ok(app, 'auto 应用节点出现');
-  // 活动持续（fake 核 FakeMusic 一直在播放）但无 pin 无连线 → 宽限后回收
-  const gone = await waitFor(async () => {
-    const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-    return !nodeOf(cur, (n) => n.id === app.id) ? cur : null;
-  }, 8000);
-  assert.ok(gone, '未 pin 且无连线 → 宽限后回收');
-  await new Promise((r) => setTimeout(r, 1600)); // 再跑几轮 reconcile
-  const cur2 = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-  assert.ok(!nodeOf(cur2, (n) => n.id === app.id), '同一活动期 dismissed —— 不复活');
+  await new Promise((r) => setTimeout(r, 4000)); // 远超旧宽限的多轮 reconcile
+  const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(nodeOf(cur, (n) => n.id === app.id), '活动（FakeMusic 播放中）未停 → 未采纳节点保留');
 });
 
-test('PATCH pinned 切换：pin 住常驻，取消 pin 后宽限回收；手动添加默认带 pin', async () => {
+test('PATCH pinned 切换：手动节点永不自动移除（取消 pin 也保留）', async () => {
   const p = (await api2('GET', '/api/profiles')).profiles.find((x) => x.name === 'Pin');
   // 手动添加（不带 pinned 字段）→ 默认 pinned=true（常驻）
   const dev = await api2('POST', `/api/profiles/${p.id}/nodes`, {
     kind: 'device', device: { id: 'hw_manual_out', name: 'Manual Out' },
   });
   assert.equal(dev.params.pinned, true, '手动添加默认带 pin');
-  await new Promise((r) => setTimeout(r, 2200)); // 超过宽限
-  let cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-  assert.ok(nodeOf(cur, (n) => n.id === dev.id), 'pinned 手动节点常驻');
-
-  // 取消 pin（无连线）→ 宽限后回收
   await api2('PATCH', `/api/profiles/${p.id}/nodes/${dev.id}`, { pinned: false });
-  const gone = await waitFor(async () => {
-    cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-    return !nodeOf(cur, (n) => n.id === dev.id) ? cur : null;
-  }, 8000);
-  assert.ok(gone, '取消 pin 且无连线 → 宽限回收');
+  await new Promise((r) => setTimeout(r, 2600)); // 多轮 reconcile
+  const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(nodeOf(cur, (n) => n.id === dev.id), '手动节点取消 pin 也保留（v10.3：手动节点不自动移除）');
 });
 
 test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不上画布，开启后出现', async () => {
@@ -218,7 +205,7 @@ test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不�
       { name: 'RealApp', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
     ],
   };
-  const life = new AutoLifeCls(engine, core, { idleMs: 60_000 });
+  const life = new AutoLifeCls(engine, core);
   await life.reconcile();
   let cur = engine.getProfile(p.id);
   assert.ok(!cur.nodes.some((n) => n.kind === 'application' && /^(node|wavway)$/i.test(n.ref.name)), '自身进程被服务端过滤');
@@ -273,7 +260,7 @@ test('删除保护：正在播放/录音的应用与使用中的设备默认不�
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
-test('红线锚点设备不宽限回收：播放去向/默认输出设备在活动期间常驻（否则红线凭空消失）', async () => {
+test('红线锚点设备在活动期间常驻（v10.3 由「存在 ⇔ 活动」保证）', async () => {
   const p = (await api2('GET', '/api/profiles')).profiles.find((x) => x.name === 'Pin');
   // fake 核固定状态：FakeMusic 播放中 → 归因设备 Fake Speakers（也是默认输出）
   const spk = await waitFor(async () => {
@@ -324,7 +311,7 @@ test('停用配置上活动停止的 auto 节点仍被回收（保留≠永久�
     coreSources: new Map(),
     appList: [{ name: 'RealApp', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] }],
   };
-  const life = new AutoLifeCls(engine, core, { idleMs: 60_000 });
+  const life = new AutoLifeCls(engine, core);
   await life.reconcile();
   let cur = engine.getProfile(p.id);
   assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'RealApp'), '生效时自动节点出现');

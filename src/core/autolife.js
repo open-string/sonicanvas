@@ -10,16 +10,14 @@ import { nodeKey } from './model.js';
  *   - 播放应用的全部播放去向设备    → device 节点（origin=auto）
  *   - 有应用发声时的系统默认输出    → device 节点（origin=auto，红色原声连线的兜底落点）
  *
- * 回收规则：
- *   - 活动停止 → 未采纳的 auto 节点立即移除；
- *   - 未 pin 且无连线（设备/应用节点）→ 出现 UNPINNED_IDLE_MS 后回收，
- *     并记入 dismissed（同一活动期间不再自动复活；活动停止后清除，下次活动可再现）；
- *   - 用户在其上连线 = 采纳（engine.addEdge 置 pinned，永不回收）；
- *   - 插件节点不参与自动生命周期（只能手动删除）；
+ * 生命周期规则（v10.3 简化）：
+ *   - 自动节点的存在 ⇔ 其活动存在（desired）：活动在 → 上画布/保留（含停用配置——
+ *     正在被使用的节点不因停用而消失）；活动停止 → 立即移除。
+ *   - 添加仍只在生效 Profile；回收对所有 Profile 一致。
+ *   - pinned / 有连线（采纳）/ 手动节点 / 插件节点：永不自动移除（删除是用户的事）。
  *   - 用户手动删除的 ref 本会话不再自动重建（engine._userHidden）。
  */
 const RECONCILE_MS = 5000;
-const UNPINNED_IDLE_MS = 60_000; // 未 pin 且无连线的节点存活宽限
 const NODE_GAP = 14; // 节点间呼吸间距（与 GUI placeFree 同源语义）
 
 /** 节点尺寸估计（服务端无 DOM，按类型估；与 GUI nodeSize 一致）。 */
@@ -52,16 +50,13 @@ function freeSpot(profile, x, y) {
 const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
 
 export class AutoLife {
-  constructor(engine, core, { logger = () => {}, idleMs = UNPINNED_IDLE_MS } = {}) {
+  constructor(engine, core, { logger = () => {} } = {}) {
     this.engine = engine;
     this.core = core; // AudioCore（可能为 null —— 仅配置模式，自动生命周期停用）
     this.log = logger;
-    this._idleMs = idleMs;
     this._timer = null;
     this._pending = false;
     this._running = false;
-    this._idleSince = new Map(); // `${profileId}|${nodeId}` → 未采纳起始时间
-    this._dismissed = new Map(); // `${profileId}|${refKey}` → 时间（宽限回收后同一活动期不再复活）
   }
 
   start() {
@@ -107,6 +102,7 @@ export class AutoLife {
     for (const d of (this.core.devices || [])) {
       if (!((d.inputs || 0) > 0) || !d.runningInput) continue;
       if (captured.has(Number(d.id))) continue;
+      if ((d.outputs || 0) > 0) continue; // 双向设备 = 虚拟驱动形态（WeMeet/Teams/BlackHole…），避免驱动常驻噪声
       const entry = this._inputEntry(Number(d.id));
       if (entry && !entry.virtual) out.push(entry);
     }
@@ -189,114 +185,53 @@ export class AutoLife {
     this._running = true;
     try {
       const activeId = this.engine.activeProfileId;
-      // 红线锚点：正在播放应用的归因输出设备 + 有播放时的系统默认输出 + 录音应用的归因
-      // 输入设备 —— 它们锚定画布上（常为 pinned 的）应用节点的红色系统连线；宽限回收
-      // 会让红线凭空消失（锚点节点不在，连线无落点），且 dismissed 会阻止其自动回归。
-      const apps = (this.core.appList || []).filter((a) => a.audioActive || a.recording);
-      const anchorKeys = new Set();
-      if (apps.some((a) => a.playing) && this.core.defaults?.output != null) {
-        const e = this._outputEntry(Number(this.core.defaults.output));
-        if (e) anchorKeys.add(`device|${e.id}`);
-      }
-      for (const a of apps) {
-        if (a.playing) for (const d of (a.outputDeviceInfo || []).slice(0, 4)) {
-          const e = this._outputEntry(Number(d.id));
-          if (e) anchorKeys.add(`device|${e.id}`);
-        }
-        if (a.recording) for (const d of (a.inputDeviceInfo || []).slice(0, 4)) {
-          const e = this._inputEntry(Number(d.id));
-          if (e) anchorKeys.add(`input|${e.id}`);
-        }
-      }
-      for (const e of this._runningInputs()) anchorKeys.add(`input|${e.id}`);
       for (const profile of this.engine.profiles.values()) {
         const isActive = profile.id === activeId;
-        // 系统活动（desired）与 Profile 无关：停用配置上的自动节点同样按“活动是否仍在”回收 ——
-        // 正在被使用的节点不因停用而消失，活动真正停止才移除。自动节点仍只在生效 Profile 上添加。
+        // 系统活动（desired）与 Profile 无关：自动节点的存在 ⇔ 活动存在。
+        // 添加只发生在生效 Profile；回收（活动停止）对所有 Profile 一致 ——
+        // 停用配置上正在使用的节点因仍在 desired 中而保留。
         const desired = this._desired(profile);
-        const addWanted = isActive ? desired : new Map();
         const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
 
-        // 1) 缺失的自动节点（用户删除过 / 宽限回收后同一活动期的 ref 跳过；
-        //    红线锚点例外 —— dismissed 不适用，活动在锚点就该在）
-        for (const [key, spec] of addWanted) {
-          if (existing.has(key)) {
-            // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
-            const node = existing.get(key);
-            if (spec.kind === 'input' && spec.channels && node.channels !== spec.channels
-              && !profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id)) {
-              try {
-                this.engine.updateNode(profile.id, node.id, { channels: spec.channels });
-              } catch { /* 并发改动竞态：下一轮再试 */ }
+        // 1) 添加缺失的自动节点（仅生效 Profile；用户删除记忆优先）
+        if (isActive) {
+          for (const [key, spec] of desired) {
+            if (existing.has(key)) {
+              // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
+              const node = existing.get(key);
+              if (spec.kind === 'input' && spec.channels && node.channels !== spec.channels
+                && !profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id)) {
+                try {
+                  this.engine.updateNode(profile.id, node.id, { channels: spec.channels });
+                } catch { /* 并发改动竞态：下一轮再试 */ }
+              }
+              continue;
             }
-            continue;
-          }
-          if (this.engine.isUserHidden(profile.id, key)) continue;
-          if (this._dismissed.has(`${profile.id}|${key}`) && !anchorKeys.has(key)) continue;
-          try {
-            const { _lane, ...body } = spec;
-            const lane = _lane ?? 36;
-            const spot = freeSpot(profile, body.x ?? lane, this._laneY(profile, lane));
-            this.engine.addNode(profile.id, { ...body, x: spot.x, y: spot.y, origin: 'auto' });
-            this.log(`autolife: + ${key}`);
-          } catch (err) {
-            if (!/已存在/.test(err.message)) this.log(`autolife add ${key}: ${err.message}`);
+            if (this.engine.isUserHidden(profile.id, key)) continue;
+            try {
+              const { _lane, ...body } = spec;
+              const lane = _lane ?? 36;
+              const spot = freeSpot(profile, body.x ?? lane, this._laneY(profile, lane));
+              this.engine.addNode(profile.id, { ...body, x: spot.x, y: spot.y, origin: 'auto' });
+              this.log(`autolife: + ${key}`);
+            } catch (err) {
+              if (!/已存在/.test(err.message)) this.log(`autolife add ${key}: ${err.message}`);
+            }
           }
         }
 
-        // 2) 回收。插件节点跳过（只能手动删除）；pinned / 有连线 = 已采纳永不回收。
-        //    未 pin 且无连线 → 宽限后回收（auto 节点活动中回收即记 dismissed，同一活动期不复活）；
-        //    活动停止（不在 desired）的 auto 节点立即回收。
-        const now = Date.now();
+        // 2) 回收：活动停止的 auto 节点立即移除。
+        //    pinned / 有连线（采纳）/ 手动与插件节点永不自动移除。
         for (const node of [...profile.nodes]) {
-          if (node.type === 'processor') continue;
-          if (node.params?.pinned) { this._idleSince.delete(`${profile.id}|${node.id}`); continue; }
+          if (node.type === 'processor' || node.params?.origin !== 'auto') continue;
+          if (node.params?.pinned) continue;
+          if (profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id)) continue;
           const key = nodeKey(node);
-          const connected = profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id);
-          if (connected) { this._idleSince.delete(`${profile.id}|${node.id}`); continue; }
-          if (this.engine.isUserHidden(profile.id, key)) continue;
-          const notActive = !desired.has(key);
-          if (notActive && node.params?.origin === 'auto') {
-            // 活动停止 → 立即回收；活动已结束，dismissed 记忆清除（下次活动可自动出现）
-            try {
-              this.engine.removeNode(profile.id, node.id, { source: 'auto' });
-              this.log(`autolife: - ${key}（活动停止）`);
-            } catch (err) { this.log(`autolife remove ${key}: ${err.message}`); }
-            this._idleSince.delete(`${profile.id}|${node.id}`);
-            this._dismissed.delete(`${profile.id}|${key}`);
-            continue;
-          }
-          // 活动中/手动来源但未被采纳（未 pin、无连线）→ 宽限期后回收。
-          // 红线锚点设备例外：活动仍在（在 desired 中）时不回收 —— 否则画布上
-          // pinned 应用节点的红色默认输出连线会失去落点而凭空消失。
-          if (anchorKeys.has(key) && !notActive) {
-            this._idleSince.delete(`${profile.id}|${node.id}`);
-            this._dismissed.delete(`${profile.id}|${key}`);
-            continue;
-          }
-          const idleKey = `${profile.id}|${node.id}`;
-          if (!this._idleSince.has(idleKey)) this._idleSince.set(idleKey, now);
-          if (now - this._idleSince.get(idleKey) >= this._idleMs) {
-            try {
-              this.engine.removeNode(profile.id, node.id, { source: 'auto' });
-              this.log(`autolife: - ${key}（未固定且无连线，宽限到期）`);
-              if (!notActive) this._dismissed.set(`${profile.id}|${key}`, now);
-            } catch (err) { this.log(`autolife remove ${key}: ${err.message}`); }
-            this._idleSince.delete(idleKey);
-          }
-        }
-
-        // 3) dismissed 清理：ref 活动已结束 → 允许下次活动自动出现
-        //（key 形如 `prf_x|application|Name`——profile.id 无 `|`，首个 `|` 分隔）
-        for (const k of [...this._dismissed.keys()]) {
-          const i = k.indexOf('|');
-          if (k.slice(0, i) === profile.id && !desired.has(k.slice(i + 1))) this._dismissed.delete(k);
-        }
-        for (const k of [...this._idleSince.keys()]) {
-          const i = k.indexOf('|');
-          if (k.slice(0, i) === profile.id && !profile.nodes.some((n) => k.endsWith(`|${n.id}`))) {
-            this._idleSince.delete(k);
-          }
+          if (desired.has(key)) continue; // 活动仍在 —— 保留（含停用配置）
+          try {
+            this.engine.removeNode(profile.id, node.id, { source: 'auto' });
+            this.log(`autolife: - ${key}（活动停止）`);
+          } catch (err) { this.log(`autolife remove ${key}: ${err.message}`); }
         }
       }
     } finally {

@@ -288,6 +288,32 @@ await page.waitForTimeout(1200);
 const cvTotalAfter = await page.locator('.card, .pnode').count();
 ok('[框选] Delete 批删', cvTotalAfter === cvTotalBefore - selCount, `${cvTotalBefore}->${cvTotalAfter}`);
 
+/* ---- 连线选中强化 + 新增落在可视区 ---- */
+await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 600; });
+await page.waitForTimeout(300);
+await page.click('.fab');
+await page.waitForTimeout(400);
+await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
+await page.waitForTimeout(250);
+await page.locator('.pop-item').nth(1).click(); // 滤波器（避免与之前添加的混音器同名混淆）
+await page.waitForTimeout(900);
+const inView = await page.evaluate(() => {
+  const sc = document.querySelector('#canvas-scroll');
+  const r = sc.getBoundingClientRect();
+  const els = [...document.querySelectorAll('.card, .pnode')];
+  const el = els[els.length - 1]; // 新增节点在 DOM 末尾
+  const b = el.getBoundingClientRect();
+  return { inside: b.top >= r.top - 4 && b.bottom <= r.bottom + 4 && b.left >= r.left - 4 && b.right <= r.right + 4, name: el.dataset.node, top: Math.round(b.top), viewTop: Math.round(r.top), viewBottom: Math.round(r.bottom) };
+});
+ok('[落位] 新增节点出现在当前可视区', inView.inside, JSON.stringify(inView));
+// Shift 点线加选 → 选中态加粗到 4px
+await page.locator('.flow-g[data-flow-type="user"] .flow-hit').first().click({ modifiers: ['Shift'] });
+await page.waitForTimeout(300);
+const selW = await page.$eval('.flow-g.selected .flow-path', (el) => getComputedStyle(el).strokeWidth);
+ok('[选中] 连线选中加粗明显', parseFloat(selW) >= 4, selW);
+await page.keyboard.press('Escape');
+await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 0; });
+
 /* ---- 停用配置：节点不变灰；用户连线 = 正常颜色虚线（无流待命，未编译进核） ---- */
 await page.evaluate(async () => {
   await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Idle2' }) });
