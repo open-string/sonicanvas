@@ -28,6 +28,17 @@ const ROUTES = [
     hardware: !!c.hardware?.started,
   })],
   ['GET', /^\/api\/profiles$/, (c) => ok(c.engine.snapshot())],
+  // 用户偏好（多端同步，随 config.json 持久化；SSE preferences 事件广播）
+  ['GET', /^\/api\/preferences$/, (c) => ok(c.engine.getPreferences())],
+  ['PUT', /^\/api\/preferences$/, (c) => ok(c.engine.updatePreferences(c.body || {}))],
+  // GUI 轻量日志上报（doAction 捕获的错误 → daemon stdout/daemon.log，便于离线排查）
+  ['POST', /^\/api\/log$/, (c) => {
+    const { level = 'error', message = '', stack = '' } = c.body || {};
+    const msg = String(message).slice(0, 500).replace(/\s+/g, ' ');
+    const st = String(stack || '').split('\n').slice(0, 4).join(' | ');
+    console.log(`[gui ${level}] ${msg}${st ? '  ' + st : ''}`);
+    return ok({ logged: true });
+  }],
   ['POST', /^\/api\/profiles$/, (c) => ok(c.engine.addProfile(c.body), 201)],
   ['GET', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.profile())],
   ['PATCH', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.updateProfile(c.params[0], c.body))],
@@ -203,6 +214,7 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms }) {
 
   engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
   engine.on('levels', (levels) => broadcast('levels', levels));
+  engine.on('preferences', (prefs) => broadcast('preferences', prefs));
   // 音频系统事件（应用播放/录音状态、设备/默认设备变化）→ GUI 即时刷新
   engine.on('apps', (apps) => broadcast('apps', apps));
   engine.on('ambient', (info) => broadcast('ambient', info));

@@ -233,3 +233,66 @@ test('invalid JSON body yields 400; unknown route 404', async () => {
   const { status } = await api('GET', '/api/nope');
   assert.equal(status, 404);
 });
+
+test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽略 + SSE 广播）', async () => {
+  const initial = await api('GET', '/api/preferences');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.json.ok, true);
+  // 默认全 false（meta.preferences 未设置时）
+  assert.deepEqual(initial.json.data, { flowAnim: false, meters: false, selfNode: false, autoOnboard: false });
+
+  // SSE：PUT 偏好应广播 preferences 事件（多端同步）
+  const controller = new AbortController();
+  const events = [];
+  const readerPromise = (async () => {
+    const res = await fetch(base + '/api/events', { signal: controller.signal });
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const ev = {};
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith('event: ')) ev.event = line.slice(7);
+            if (line.startsWith('data: ')) ev.data = line.slice(6);
+          }
+          if (ev.event) events.push(ev);
+        }
+      }
+    } catch { /* aborted */ }
+  })();
+  await new Promise((r) => setTimeout(r, 300)); // 等 hello
+
+  const put = await api('PUT', '/api/preferences', { meters: true, selfNode: true, evil: 'hack', lang: 'en' });
+  assert.equal(put.status, 200);
+  assert.deepEqual(put.json.data, { flowAnim: false, meters: true, selfNode: true, autoOnboard: false });
+
+  const deadline = Date.now() + 5000;
+  while (!events.some((e) => e.event === 'preferences') && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const prefEv = events.find((e) => e.event === 'preferences');
+  assert.ok(prefEv, 'SSE preferences 事件已广播');
+  assert.equal(JSON.parse(prefEv.data).meters, true);
+  assert.equal(JSON.parse(prefEv.data).evil, undefined, '白名单外的键不落库');
+  controller.abort();
+  await readerPromise.catch(() => {});
+
+  // 持久化：引擎 snapshot.meta携带（写盘由 debounce 完成，此处验证内存态）
+  assert.equal(server.engine.getPreferences().selfNode, true);
+});
+
+test('GUI 日志上报：POST /api/log 恒 ok（fire-and-forget 端点）', async () => {
+  const res = await api('POST', '/api/log', { level: 'error', message: 'x'.repeat(900), stack: 'Error: x\n  at foo\n  at bar' });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.data.logged, true);
+  const empty = await api('POST', '/api/log', null);
+  assert.equal(empty.status, 200);
+});

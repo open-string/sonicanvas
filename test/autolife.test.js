@@ -200,3 +200,37 @@ test('PATCH pinned 切换：pin 住常驻，取消 pin 后宽限回收；手动�
   }, 8000);
   assert.ok(gone, '取消 pin 且无连线 → 宽限回收');
 });
+
+test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不上画布，开启后出现', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
+  const home2 = mkdtempSync(join(tmpdir(), 'wavway-self-'));
+  const engine = new RoutingEngine({ home: home2 });
+  const p = engine.addProfile({ name: 'Self', active: true });
+  const core = {
+    ready: true,
+    devices: [
+      { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0 },
+      { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 },
+    ],
+    defaults: { output: 51 },
+    appList: [
+      { name: 'node', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+      { name: 'Wavway', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+      { name: 'RealApp', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+    ],
+  };
+  const life = new AutoLifeCls(engine, core, { idleMs: 60_000 });
+  await life.reconcile();
+  let cur = engine.getProfile(p.id);
+  assert.ok(!cur.nodes.some((n) => n.kind === 'application' && /^(node|wavway)$/i.test(n.ref.name)), '自身进程被服务端过滤');
+  assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'RealApp'), '真实应用保留');
+  assert.ok(cur.nodes.some((n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out'), '播放去向设备保留');
+
+  engine.updatePreferences({ selfNode: true });
+  await life.reconcile();
+  cur = engine.getProfile(p.id);
+  assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'node'), '开启偏好后自身节点出现');
+  engine.stop();
+  rmSync(home2, { recursive: true, force: true });
+});

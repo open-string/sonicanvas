@@ -1,4 +1,23 @@
-# 代码反馈（v7 · DMG 打包 + 设置/权限 + 节点 pin 化时期）
+# 代码反馈（v9 · feedback 落地轮）
+
+> **v9 落地（本文档驱动）**：
+> - ✅ 偏好下沉 daemon：`GET/PUT /api/preferences`（布尔白名单，随 config.json 持久化）+ SSE `preferences` 广播；
+>   GUI 开关双写（本地 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 wavway 自身进程（#一2）
+> - ✅ GUI 自动化回归固化：`scripts/gui-test.mjs`（密闭 fake-helper daemon + Playwright 无头）+ `npm run test:gui`，
+>   33 项断言（主题/语言/音量行/连线/设置交互/偏好同步/无 JS 错误）+ 截图产出；debug-ui.mjs 标注为弹层冒烟（#一1/#二4）
+> - ✅ UI 错误上报：`POST /api/log`，doAction 捕获的异常 fire-and-forget 落 daemon.log（#一8）
+> - ✅ 削波指示：电平峰值 ≥0.985（≈ -0.13 dBFS）→ 通道条红框 1.2s（#9）
+> - ✅ 壳崩溃自愈：daemon 意外退出 → 静默退避重启（1s..5s 共 5 次，就绪后清零），连续失败才弹窗（#12）
+> - ✅ 删除 `add-device` 的 `cap:'both'` 死代码（#二2）；popover 抽公共底座 `openPopoverBase`（#二3）
+> - ✅ 进程表 `devices` 冗余字段在 `audiocore.applyApps` 标 deprecated（#二5）
+>
+> **v9 明确不做**：RecordState 环形缓冲（#5，Swift 大改独立轮次）、ambientSweep 差分（#6，收益小）、
+> Developer ID 签名公证（#7，需开发者账号）、设备控制批量接口（#10，v7 拆分节点后 UI 已无两连发场景，obsolete）。
+>
+> v8 落地：dark/light/auto 三态主题（CSS token 整组覆盖，`html[data-theme]`）、zh/en 双语（`web/i18n.js` 词典 + `t()`，设置里即时切换）、
+> 节点音量行统一为单行（滑杆 + 百分比 + 静音图标；设备节点带「系统」文字徽标，替代旧 ⌘ 图标）、
+> 文案全面用户视角化（「原输出」→「默认输出」，去除 taps/0 数据流/pid 等工程词；「生效」→「启用」）。
+> 以下为 v7 时期工程观察快照，多数仍有效。
 
 > v5 版反馈中过半条目已在 v6/v7 落地（见「已解决」）；本文为当前代码的工程观察快照。
 > 体例：已解决 → 建议改进 → 可简化 → 设计不统一 → 已知风险。条目附代码位置。
@@ -16,57 +35,72 @@
 | 连线渲染耦合 | ✅ 连线对象化（type ∈ user/vsys/live + 行为表） |
 | 同 ref 重复建节点 | ✅ 引擎同 ref 唯一约束 |
 | 送音默认输入依赖 | ✅ 应用输入连线整体禁用（macOS 无注入 API） |
-| daemon 无宿主管理 | ✅（部分）Wavway.app 壳拉起/SIGTERM 收割 + 孤儿看门狗（`wavway-app.swift` / `main.js`） |
+| daemon 无宿主管理 | ✅（部分）Wavway.app 壳拉起/SIGTERM 收割 + 孤儿看门狗（`wavway-app.swift` / `main.js`）；v9 补静默退避重启 |
 | GUI 状态位冗余（daemon/实时核） | ✅ v7 header 只剩 生效/Profile 胶囊/设置，状态信息进「设置 → 关于」 |
+| GUI 无自动化测试（一1） | ✅ v9 `npm run test:gui`（密闭 daemon + Playwright，见文首） |
+| 设置仅 localStorage（一2） | ✅ v9 `/api/preferences` + SSE + AutoLife selfNode（见文首） |
+| doAction 错误不可见（一8） | ✅ v9 `POST /api/log` 落 daemon.log |
+| 电平无削波（9） | ✅（部分）v9 峰值红框削波指示 |
+| daemon 崩溃自愈（12） | ✅ v9 壳静默退避重启 |
+| add-device both 死代码（二2） | ✅ v9 删除（服务端 API 保留兼容） |
+| 两套 popover（二3） | ✅（部分）v9 `openPopoverBase` 公共底座 |
+| debug-ui stub 半成品（二4） | ✅ v9 标注「仅弹层冒烟」，回归走 gui-test.mjs |
+| devices 冗余字段（二5） | ✅ v9 标 deprecated |
+| 「静音」三语义文案（三1） | ✅ v8 「系统」文字徽标 + 双语用户视角文案 |
 
 ## 一、建议改进
 
 ### 架构
 
-1. **GUI 无自动化测试**（v5 遗留，更痛了）：v7 连续两个真 bug（`devState` 块作用域 ReferenceError、
-   `markPopoverAdded ↔ refreshPopoverBody` 无限递归）都发生在弹层渲染路径，纯靠手工发现。
-   `scripts/debug-ui.mjs`（DOM stub 加载 app.js + 合成点击）已是可用雏形——补齐 querySelector
-   语义即可当回归 harness 用；比引入 Playwright 便宜得多。
-2. **设置项仅客户端 localStorage**（`web/app.js` settings）：多客户端不同步；
-   「显示 wavway 自身节点」是纯 GUI 过滤，服务端 AutoLife 仍会建/管自身节点——
-   长期应把偏好下沉 daemon（`~/.wavway/preferences`）并让 AutoLife 感知 selfNode。
+1. ~~**GUI 无自动化测试**~~ ✅ v9：`scripts/gui-test.mjs` + `npm run test:gui`（密闭 fake-helper daemon
+   + Playwright 无头；33 项断言：主题/语言四组合、音量行单行、连线渲染、设置交互、偏好服务端同步、无 JS 错误；
+   截图产出 `gui-test-screenshots/latest/`）。`debug-ui.mjs` 保留为弹层路径冒烟（定位见其头注释）。
+2. ~~**设置项仅客户端 localStorage**~~ ✅ v9：偏好下沉 daemon —— `GET/PUT /api/preferences`
+   （布尔白名单 `flowAnim/meters/selfNode/autoOnboard`，随 config.json 持久化）+ SSE `preferences` 广播；
+   GUI 双写（本地缓存 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 wavway 自身进程
+   （`autolife.js` SELF_APP_RE，与 GUI 同源）。主题/语言仍为客户端观感（本地）。
 3. **被动输入电平的盲区**（`ww-audio.swift` passiveAccum）：无麦克风权限时输入是数字静音
    （rms=0），UI 无法区分「静音」与「没权限」；多 buffer 非交错输入只测首 buffer（罕见，可接受）。
+   （设置 → 权限分区已展示麦克风授权状态，可作旁证；核内无法进一步区分 —— 平台限制。）
 4. **输出设备「被外部播放」电平是归因近似**（`web/app.js` computeTargets）：取画布应用 tap 电平
    与 wavway 驱动电平的最大值——硬件输出流本身不可读（macOS 无输出侧旁路采集），不在画布的
    播放应用不计入。 tooltip 已注明，属平台限制。
-5. **RecordState 全量驻内存**（v5 遗留，`ww-audio.swift`）：环形缓冲流式写 WAV 仍值得做。
+5. **RecordState 全量驻内存**（v5 遗留，`ww-audio.swift`）：环形缓冲流式写 WAV 仍值得做。（v9 未动）
 6. **ambientSweep 全量粒度**（v5 遗留）：被动电平管理挂在 sweep 里（每 500ms 全设备
-   `DeviceIsRunningSomewhere` 查询），设备多时可按 devices.changed 差分驱动。
+   `DeviceIsRunningSomewhere` 查询），设备多时可按 devices.changed 差分驱动。（v9 未动）
 7. **分发身份**：ad-hoc 签名每次重编译 cdhash 变化 → TCC 授权全部失效需重弹（v7 反复踩）。
-   对外分发必须 Developer ID 签名 + 公证，`build-dmg.sh` 已留注释位。
-8. **`doAction` 错误只 toast 一句话**：已加 `console.error` 完整栈，但用户仍看不见——
-   可考虑把错误也写 daemon.log（POST 一个轻量 `/api/log`）。
+   对外分发必须 Developer ID 签名 + 公证，`build-dmg.sh` 已留注释位。（需开发者账号，暂缓）
+8. ~~**`doAction` 错误只 toast 一句话**~~ ✅ v9：`POST /api/log`（fire-and-forget）——
+   GUI 捕获的异常（message + 栈前 4 行）落 daemon stdout / daemon.log。
 
 ### 功能
 
-9. 电平只有 RMS：无峰值/削波（v5 遗留）。
-10. 设备控制无批量接口：双向设备调音量仍要两次 POST（v5 遗留）。
+9. ~~电平只有 RMS：无峰值/削波~~ ✅（部分）v9：GUI 削波指示——峰值 ≥0.985（≈ -0.13 dBFS）
+   时该通道电平条红框保持 ~1.2s（`meterFrame` clipUntil + CSS `.clipped`）；核内真样本峰值/削波计数仍未做。
+10. ~~设备控制无批量接口~~ obsolete：v7 已把双向设备拆成输入/输出两个独立节点，各自一行控件，
+    UI 不再有「一次拖动两连发」场景。
 11. `devices.changed` 全量事件（v5 遗留；被动电平使设备表消费方又多一个）。
-12. daemon 崩溃自愈：壳现在弹窗提供「重新启动」——可改为静默退避重启 + 状态点。
+12. ~~daemon 崩溃自愈~~ ✅ v9：壳静默退避重启（`wavway-app.swift daemonExited`）——
+    意外退出后 1s..5s 逐次重启共 5 次，daemon 就绪即清零计数；连续 5 次失败才弹窗交用户决定。
+    GUI 侧 SSE 断线重连（hello → loadAll）自动恢复界面，无需状态点。
 
 ## 二、可简化的代码
 
 1. **`ww-audio` 一次性 CLI 模式仍多**（v5 遗留）：`capture/play/loop/tap/vol/fmt/default*`
-   与核协议重叠；`tap-permission` 是新常驻成员（权限专用）。
-2. **`add-device` 的 `cap:'both'` 路径成死代码**（`web/app.js`）：v7 弹层双向设备已拆两行独立
-   固定，both 分支保留兼容但 UI 不再触达，可择机删除（连带 `data-cap-id/cap-name`）。
-3. **两套 popover**：添加弹层与 Profile 下拉/新建模板各一套渲染函数（`renderPopover` vs
-   `renderProfilePopover`），锚定/键盘导航逻辑重复，可抽公共底座。
-4. **`scripts/debug-ui.mjs` 的 DOM stub 半成品**：querySelector 只支持 id/属性/类正则三种，
-   想复用先补齐；或标注「仅回归弹层路径」。
-5. **进程表 `devices` 冗余字段**（v5 遗留，CLI graph 兼容）：可标 deprecated。
+   与核协议重叠；`tap-permission` 是新常驻成员（权限专用）。（v9 未动）
+2. ~~**`add-device` 的 `cap:'both'` 路径成死代码**~~ ✅ v9 已删除（`web/app.js`），
+   连带 `toast.addBoth` 词典键；服务端 POST nodes API 保持兼容不受影响。
+3. ~~**两套 popover**~~ ✅（部分）v9：抽 `openPopoverBase`（layer/aria/opener 焦点/Tab 循环/
+   上下键导航共用），`openAddPopover` / `openProfilePopover` 只剩各自的渲染函数。
+4. ~~**`scripts/debug-ui.mjs` 的 DOM stub 半成品**~~ ✅ v9：头注释标注「仅弹层路径冒烟，
+   完整回归走 gui-test.mjs」，不再计划补齐 stub。
+5. ~~**进程表 `devices` 冗余字段**~~ ✅ v9：`audiocore.applyApps` 注释标 deprecated
+   （归因统一走 inputDeviceInfo/outputDeviceInfo，`devices` 勿在新代码使用）。
 
 ## 三、设计不统一处
 
-1. **「静音」三语义并存**（v5 遗留）：节点静音（路由副本）/ 原输出开关（tap mute）/
-   声卡输入静音（系统级）。v7 移除了 ⌘ 图标后，设备音量=系统音量 与 应用音量=内部增益
-   的区分只剩 tooltip——文案压力更大了，可考虑设备控件加「系统」文字徽标（比图标大）。
+1. ~~**「静音」三语义并存**~~ ✅ v8：设备控件加「系统」文字徽标；文案双语用户视角化
+   （默认输出/发往连线的音频/系统音量同步），三语义在 UI 上可区分。
 2. **端口数「配置值 vs 实时值」双轨**（v5 遗留）：v7 电平条已改用物理表实时通道数渲染，
    但端口数仍取 `node.channels` 存量值——两者来源不一致的窗口仍在。
 3. **核内 `inputMute` 与 `device.control` 并存**（v5 遗留）。
@@ -86,8 +120,8 @@
    截图结论只能作线索，弹窗有无以用户证词/tccd 统一日志为准。
 5. **WKWebView 环境**：SSE/EventSource 正常；`window.webkit.messageHandlers` 探测是
    壳桥唯一入口（浏览器无此对象自动落回 REST）。
-6. **多客户端并发**（v5 遗留收敛）：引擎同 ref 唯一后已安全；但设置（localStorage）
-   与 selfNode 过滤是每客户端独立的。
+6. **多客户端并发**（v5 遗留收敛）：引擎同 ref 唯一后已安全；v9 起 `flowAnim/meters/selfNode/
+   autoOnboard` 四项偏好多端同步（服务端 + SSE），主题/语言仍按客户端本地。
 7. **安全**：daemon 127.0.0.1 无鉴权（v5 遗留）——`/api/devices/control`、
    `/api/permissions/request`（可弹 TCC 窗）都属本机敏感面，开放 LAN 前必须加鉴权。
 8. **`test.wav`、`gui-test-screenshots/` 仍在仓库根目录**（v5 遗留）。

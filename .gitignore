@@ -7,3 +7,4 @@ recordings/
 bin/ww-audio
 bin/WavwayAudioHelper.app/
 dist/
+gui-test-screenshots/

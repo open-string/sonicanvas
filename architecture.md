@@ -71,8 +71,10 @@ wavway/
 ├── web/                  # GUI（无构建步骤，vanilla ES Module）
 │   ├── index.html        # 骨架：topbar + main + 四个浮层（含 onboarding）
 │   ├── app.js            # 状态、渲染、画布连线（红/绿对象化）、meters 策略、
-│   │                     #   Profile 胶囊下拉、权限授权引导（onboarding）
-│   └── style.css         # 设计 token + 组件样式
+│   │                     #   Profile 胶囊下拉、权限授权引导（onboarding）、
+│   │                     #   主题（dark/light/auto）与语言（zh/en）偏好
+│   ├── i18n.js           # zh/en 双语词典 + t() 取值（{xxx} 插值，缺失回退 zh→key）
+│   └── style.css         # 设计 token（:root dark / [data-theme=light] 整组覆盖）+ 组件样式
 ├── bin/ww-audio          # swiftc -O 产物（npm run build:native）
 ├── bin/wavway.js         # CLI 入口
 ├── scripts/
@@ -92,7 +94,8 @@ wavway/
 | `autolife.js` | auto 节点的增删裁决（采纳/回收/用户删除记忆） | 图校验、DSP |
 | `audiocore.js` | 图→核协议编译（compileGraph 单一编译器）、核生命周期监督、事件翻译 | 图校验、存储 |
 | `ww-audio core` | 全部实时音频、HAL 状态查询与事件 | 路由语义（按收到的图执行） |
-| `web/app.js` | 图编辑 UI、两类连线渲染、电平策略、生效开关 | 路由语义、自动节点裁决（只发起 API） |
+| `web/app.js` | 图编辑 UI、两类连线渲染、电平策略、启用开关、主题/语言偏好 | 路由语义、自动节点裁决（只发起 API） |
+| `web/i18n.js` | 全部 GUI 文案（zh/en），用户视角措辞（「默认输出」等） | 业务逻辑 |
 
 ## 3. 数据结构
 
@@ -198,9 +201,11 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET /api/permissions` | TCC 状态（不弹窗）：`{available, mic, audioCapture}` |
 | `POST /api/permissions/request` `{kind}` | 发起授权请求（触发系统弹窗，阻塞至应答，~200s 超时） |
 | `POST /api/permissions/open-settings` `{kind}` | 打开系统设置对应隐私面板（白名单深链，供被拒后引导） |
+| `GET/PUT /api/preferences` | 用户偏好（布尔白名单 `flowAnim/meters/selfNode/autoOnboard`，`meta.preferences` 随 config.json 持久化，多端同步；PUT 即广播 SSE） |
+| `POST /api/log` `{level,message,stack?}` | GUI 轻量日志上报（fire-and-forget → daemon stdout/daemon.log） |
 | `GET /api/hardware`、`GET /api/health` | 核状态（captures 拆分 `pid`/`hwId` 字段）/健康 |
 
-SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `levels` / `apps` / `ambient`。
+SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `levels` / `apps` / `ambient` / `preferences`。
 
 ### 3.6 GUI 状态（`web/app.js`）
 
@@ -242,13 +247,13 @@ SSE → GUI 节流 500ms 刷新。
 | 连线 | 语义色 | 流判定 | 交互 |
 |---|---|---|---|
 | 用户音频流 | 绿 | 上游 live（边静音 = 灰） | **点击 = 静音/恢复**；悬停「断开」/选中 Delete 删除 |
-| 应用原声（vsys） | 红 | 应用正在播放（原输出 OFF = 灰；未播放 = 端口与连线隐藏） | 点击 = 切换原输出；端口播放中自动连接，不支持手动 |
+| 应用默认输出（vsys） | 红 | 应用正在播放（默认输出关闭 = 灰；未播放 = 端口与连线隐藏） | 点击 = 切换默认输出；端口播放中自动连接，不支持手动 |
 | 系统录音链路（live） | 红 | 录音进行中（声卡输入静音 = 灰） | 点击 = 静音/恢复**声卡输入** |
 
-- **应用节点双层**：上层 = 原输出（系统默认流，ON/OFF 开关 + 2 个专属端口——播放中显示，ON 红 / OFF 灰，未播放时端口与连线隐藏；自动连线到输出设备不支持手动）；开关即 `ref.muteOriginal` → tap 的 mute 参数；虚线分隔；下层 = taps（音量/静音/电平/连线端口——**静音只管 wavway 路由副本，与原输出互不关联**）。
+- **应用节点双层**：上层 = 默认输出（系统默认流，开关 + 2 个专属端口——播放中显示，开 = 红 / 关 = 灰，未播放时端口与连线隐藏；自动连线到输出设备不支持手动）；开关即 `ref.muteOriginal` → tap 的 mute 参数；虚线分隔；下层 = wavway 连线（音量/静音/电平/连线端口——**静音只管 wavway 路由副本，与应用正常发声互不关联**）。
 - **混音器 = 混音台**：N 个输入端口各一条音量滑条，全部输入求和到唯一输出端口；只有输出侧一条能量条。
 - **电平条策略**：按节点类型取测量位置（application/system/mixer/filter=输出总线；recorder/device/input=输入总线）。**输入设备节点也显示能量条**：wavway 采集（图内流）时测采集流；设备被其他进程录音而未采集时，核开**被动 IOProc**（只读、不进图、不与核心采集重复占用）测 RMS，经 meters 事件 `ambient:{hwId:{rms,ch}}` → levels `__ambient` → GUI。**输出设备节点**：wavway 自身驱动 + 正在播放到该设备的画布应用电平（outputDeviceInfo 归因，与红线同源）取最大。电平条与通道挂钩（核上报每通道 RMS，只连左通道时右通道条不动）。
-- **应用静音语义（解耦）**：下层静音 = 仅 wavway 路由副本 gain=0；原输出开关（上层/红线点击）= tap 的 mute 参数（应用自身播放），二者互不关联。
+- **应用静音语义（解耦）**：下层静音 = 仅 wavway 路由副本 gain=0；默认输出开关（上层/红线点击）= tap 的 mute 参数（应用自身播放），二者互不关联。
 - **自动 vs 手动节点**：auto 节点（服务端 AutoLife 管理）灰虚线边框；用户连线即采纳（实线化、永不移除）；手动添加打 `pinned`。
 - 动画：**跟随真实音频流**（`computeLive`：应用在播放/采集端点常驻/上游 live 且未静音）——已激活的流即使数据全 0 也恒流动，应用未播放则其连线静止；电平只调制速度与辉度；同组声道 `syncKey` 共享相位。
 - 输入设备节点不提供单声道开关（单声道仅系统音频源保留）。
@@ -261,28 +266,30 @@ body
     ├── header#topbar
     │   ├── .brand（logo + wavway）
     │   ├── .spacer
-    │   ├── #profile-actions                // 「生效」开关（仅此一项；测试音按钮已移除）
-    │   ├── nav#profile-capsule            // Profile 胶囊下拉（右侧）：当前 Profile（绿点=生效）+ chevron；
+    │   ├── #profile-actions                // 「启用」开关（仅此一项；测试音按钮已移除）
+    │   ├── nav#profile-capsule            // Profile 胶囊下拉（右侧）：当前配置（绿点=启用）+ chevron；
     │   │                                   //   下拉 = 列表（切换/重命名/删除）+ 模板新建；双击名称直接重命名
     │   └── button#settings-btn             // 设置（最右）：权限未齐时齿轮上叠加警示红点
     └── main#main
         └── #canvas-scroll
             └── #field                     // position:relative 画布
                 ├── svg#flow-svg           // 两类连线（贝塞尔 + glow + 流动圆点 + hit 命中区）
-                ├── .card.kind-input       // 输入设备源卡：出端口 / 头 / 系统输入音量·静音（⌘）/ 单声道 /（无电平条）
-                ├── .card.kind-application  // 应用源卡：入端口(录音时) / 出端口 / 头(REC徽标) /
-                │                          //   内部音量·静音（只管 wavway 副本）/ L/R 电平
+                ├── .card.kind-input       // 输入设备源卡：出端口 / 头 / 音量行（「系统」徽标，
+                │                          //   与系统设置同步）/（无电平条）
+                ├── .card.kind-application  // 应用源卡：出端口 / 头(REC徽标) / 上层「默认输出」
+                │                          //   开关+专属端口 / 下层音量行（只管 wavway 副本）/ L/R 电平
                 ├── .card.kind-system      // 系统音频源卡
                 ├── .pnode.kind-mixer|filter|recorder   // 处理节点：
                 │                          //   mixer: 每输入端口音量行 + 唯一出端口 + 输出能量条
                 │                          //   recorder: 录音按钮+计时
-                ├── .card.kind-device      // 输出设备卡：入端口 / 头 / 系统输出音量·静音（⌘）/ 电平
+                ├── .card.kind-device      // 输出设备卡：入端口 / 头 / 音量行（「系统」徽标）/ 电平
                 └── .canvas-empty          // 空画布引导
 浮层：
-├── #settings-layer > .settings-card       // 设置 modal：通用（连线流动动画/节点电平条/显示
+├── #settings-layer > .settings-card       // 设置 modal：通用（主题 浅色/深色/自动 + 语言 中文/English
+│                                          //   —— 分段控件即点即切；连线流动动画/电平条/显示
 │                                          //   wavway 自身节点 —— 默认隐藏，画布/添加弹层同步过滤/
 │                                          //   启动自动弹引导，localStorage 持久化）+ 权限（逐项状态
-│                                          //   徽标 + 授权/系统设置按钮，3s 轮询）+ 关于（版本/daemon/日志）
+│                                          //   徽标 + 授权/系统设置按钮，3s 轮询）+ 关于（版本/服务/日志）
 ├── #popover-layer > .popover              // 添加：搜索+页签(设备/应用/插件)，三类风格统一——
 │                                          //   设备/应用画布唯一，右侧 固定/已固定（pin/unpin）；
 │                                          //   双向设备输出/输入两行独立固定；插件右侧 + 可多个同类；

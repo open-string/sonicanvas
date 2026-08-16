@@ -230,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var daemonBaseURL: URL? { daemonPort == 0 ? nil : URL(string: "http://127.0.0.1:\(daemonPort)") }
     var terminating = false
     var booting = true // 首次加载完成前显示启动页
+    var daemonRestarts = 0 // daemon 连续意外退出次数（成功就绪后清零）
 
     func applicationDidFinishLaunching(_ n: Notification) {
         makeMenu()
@@ -372,11 +373,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         daemon = nil
     }
 
-    /// daemon 非正常退出（用户未退出 app）：弹窗提供重启。
+    /// daemon 非正常退出（用户未退出 app）：静默退避重启（1s..5s，共 5 次），
+    /// GUI 经 SSE 自动重连恢复；连续 5 次仍失败才弹窗交给用户决定。
     func daemonExited(_ p: Process) {
         guard !terminating, daemon === p else { return }
         daemon = nil
-        failAlert("后台服务已退出", "wavway daemon（状态码 \(p.terminationStatus)）意外停止。可选择重新启动；日志见 ~/Library/Application Support/wavway/daemon.log", offerRestart: true)
+        daemonRestarts += 1
+        if daemonRestarts <= 5 {
+            let delay = Double(daemonRestarts)
+            logLine("daemon exited (status \(p.terminationStatus)) — auto restart #\(daemonRestarts) in \(Int(delay))s")
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.terminating, self.daemon == nil else { return }
+                let port = portIsFree(self.launch.port) ? self.launch.port : (findFreePort() ?? 7788)
+                self.spawnDaemon(port: port)
+            }
+        } else {
+            failAlert("后台服务已退出", "wavway daemon 已自动重启 \(daemonRestarts - 1) 次仍退出（状态码 \(p.terminationStatus)）。可选择再次重启；日志见 ~/Library/Application Support/wavway/daemon.log", offerRestart: true)
+        }
     }
 
     // ----- 就绪检测与加载 -----
@@ -401,6 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func loadGUI() {
         guard let base = daemonBaseURL, let wv = webView else { return }
+        daemonRestarts = 0 // daemon 成功就绪：连续退出计数清零
         wv.load(URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
@@ -444,6 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             alert.addButton(withTitle: "重新启动")
             alert.addButton(withTitle: "退出")
             if alert.runModal() == .alertFirstButtonReturn {
+                daemonRestarts = 0 // 手动重启：重新开始退避周期
                 let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 7788)
                 spawnDaemon(port: port)
                 return

@@ -106,6 +106,28 @@ export class RoutingEngine extends EventEmitter {
     this._changed();
   }
 
+  /* ---------------- 用户偏好（多端同步；随 config.json 持久化） ---------------- */
+
+  /** 服务端同步的偏好键（布尔）。主题/语言是客户端观感，不在此列。 */
+  static PREFERENCE_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard'];
+
+  getPreferences() {
+    const prefs = {};
+    for (const k of RoutingEngine.PREFERENCE_KEYS) prefs[k] = this.meta.preferences?.[k] === true;
+    return prefs;
+  }
+
+  updatePreferences(patch = {}) {
+    const cur = this.meta.preferences || {};
+    for (const k of RoutingEngine.PREFERENCE_KEYS) {
+      if (patch[k] !== undefined) cur[k] = patch[k] === true;
+    }
+    this.meta.preferences = cur;
+    this._changed(); // 持久化 + 图快照事件（幂等，安全）
+    this.emit('preferences', this.getPreferences());
+    return this.getPreferences();
+  }
+
   /* ---------------- profiles ---------------- */
 
   addProfile(spec = {}) {

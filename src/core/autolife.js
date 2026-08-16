@@ -20,6 +20,9 @@ import { nodeKey } from './model.js';
  */
 const RECONCILE_MS = 5000;
 const UNPINNED_IDLE_MS = 60_000; // 未 pin 且无连线的节点存活宽限
+/** wavway 自身进程（node / ww-audio / Wavway 壳）—— 与 GUI 的 SELF_APP_RE 同源；
+ *  偏好 selfNode=false（默认）时 AutoLife 也不为其建自动节点。 */
+const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
 
 export class AutoLife {
   constructor(engine, core, { logger = () => {}, idleMs = UNPINNED_IDLE_MS } = {}) {
@@ -78,7 +81,9 @@ export class AutoLife {
    *  录音来源声卡（含环回——送音/sysroute 场景音频流确实存在）；有播放时的默认输出。 */
   _desired(profile) {
     const desired = new Map();
-    const apps = this.core.appList || [];
+    // 偏好 selfNode=false（默认）：wavway 自身进程不上画布（与 GUI 过滤同源）
+    const showSelf = this.engine.getPreferences?.().selfNode === true;
+    const apps = (this.core.appList || []).filter((a) => showSelf || !SELF_APP_RE.test(String(a.name || '').trim()));
     const anyPlaying = apps.some((a) => a.playing);
     for (const a of apps) {
       if (!(a.audioActive || a.recording)) continue;

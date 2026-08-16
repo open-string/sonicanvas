@@ -290,7 +290,10 @@ export class AudioCore {
   }
 
   /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。
-   *  wavway 自身模块（ww-audio 常驻核/一次性助手，含其他 daemon 实例）不作为应用显示。 */
+   *  wavway 自身模块（ww-audio 常驻核/一次性助手，含其他 daemon 实例）不作为应用显示。
+   *  注意：核进程表里每进程的 `devices`（hwId 数组）为 v5 遗留冗余字段 ——
+   *  归因已统一走 inputDeviceInfo/outputDeviceInfo（含通道/采样率），此处不透传；
+   *  仅 CLI graph 兼容路径可能引用，标 deprecated，勿在新代码中使用。 */
   applyApps(rawApps) {
     const apps = rawApps.filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && a.name !== 'ww-audio' && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();

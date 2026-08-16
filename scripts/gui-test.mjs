@@ -1,0 +1,197 @@
+#!/usr/bin/env node
+/* gui-test — GUI 回归（密闭环境）：fake-audio-helper 起 daemon + Playwright 无头浏览器。
+ *
+ * 用法：npm run test:gui
+ *       BASE=http://127.0.0.1:NNNN node scripts/gui-test.mjs   （连已运行的 daemon，不密闭起）
+ *
+ * 依赖：playwright（本仓库零 npm 依赖，按以下顺序定位，找到任一即可）：
+ *   1) 环境变量 PLAYWRIGHT_MODULE_DIR —— 含 playwright 包的 node_modules 目录
+ *   2) 本仓库 node_modules
+ *   3) 开发机常见兄弟项目 ~/lab/weave/node_modules
+ * 浏览器二进制用 playwright 自带缓存（~/Library/Caches/ms-playwright）。
+ * 断言：主题（dark/light/auto）、语言（zh/en）、音量行单行统一、连线渲染、
+ *       设置弹层交互（切主题/语言 + 偏好服务端同步）、添加弹层、无页面 JS 错误。
+ * 截图：gui-test-screenshots/latest/（供人工/视觉模型复核）。
+ */
+import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..');
+const SHOT_DIR = join(ROOT, 'gui-test-screenshots', 'latest');
+mkdirSync(SHOT_DIR, { recursive: true });
+
+const results = [];
+let failed = 0;
+const ok = (name, cond, extra = '') => {
+  results.push(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
+  if (!cond) failed++;
+};
+
+/* ---------------- 1. 定位 playwright ---------------- */
+async function loadPlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_MODULE_DIR,
+    join(ROOT, 'node_modules'),
+    join(process.env.HOME || '', 'lab', 'weave', 'node_modules'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      return createRequire(join(dir, 'package.json'))('playwright');
+    } catch { /* 尝试下一个 */ }
+  }
+  console.error('未找到 playwright。任选其一：');
+  console.error('  1) npm i -D playwright && npx playwright install chromium');
+  console.error('  2) PLAYWRIGHT_MODULE_DIR=/path/to/node_modules npm run test:gui');
+  process.exit(2);
+}
+
+/* ---------------- 2. daemon：默认密闭起一个（BASE 则连已有） ---------------- */
+
+let daemonUrl = process.env.BASE || null;
+let cleanupServer = null;
+
+if (!daemonUrl) {
+  const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
+  const home = mkdtempSync(join(tmpdir(), 'wavway-gui-'));
+  const HELPER = [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')];
+  const { server, url, engine } = await startServer({
+    port: 0, home, webRoot: join(ROOT, 'web'), helperCmd: HELPER,
+  });
+  daemonUrl = url;
+  seedDemo(engine);
+  cleanupServer = async () => {
+    server.closeAllConnections?.();
+    await server.shutdown().catch(() => {});
+    rmSync(home, { recursive: true, force: true });
+  };
+}
+
+/** 种子数据：麦克风 → 混音器 → 输出 + 滤波器 → 录音机（fake 设备）。 */
+function seedDemo(engine) {
+  const p = engine.addProfile({ name: 'Demo' });
+  const mic = engine.addNode(p.id, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, pinned: true, volume: 0.85, x: 60, y: 80 });
+  const mix = engine.addNode(p.id, { kind: 'mixer', name: 'Main Mix', pinned: true, x: 420, y: 60 });
+  const flt = engine.addNode(p.id, { kind: 'filter', name: 'Low-pass', filterType: 'lowpass', pinned: true, x: 420, y: 300 });
+  const rec = engine.addNode(p.id, { kind: 'recorder', name: 'Recorder', inChannels: 2, pinned: true, x: 420, y: 540 });
+  const out = engine.addNode(p.id, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' }, pinned: true, volume: 0.9, x: 800, y: 80 });
+  void rec;
+  engine.addEdge(p.id, { from: { node: mic.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+  engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+  engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: flt.id, ch: 0 } });
+  engine.addEdge(p.id, { from: { node: flt.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
+}
+
+/* ---------------- 3. 断言与截图 ---------------- */
+
+const { chromium } = await loadPlaywright();
+const browser = await chromium.launch({ headless: true });
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const page = await ctx.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+
+async function openWith({ lang, theme }) {
+  await page.addInitScript(([l, th]) => {
+    localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
+  }, [lang, theme]);
+  await page.goto(daemonUrl, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1200);
+}
+
+for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['en', 'light']]) {
+  await openWith({ lang, theme });
+  const tag = `${lang}-${theme}`;
+  const dataTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  ok(`[${tag}] html data-theme`, dataTheme === theme, dataTheme);
+  const bodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(14, 17, 22)' : bodyBg === 'rgb(238, 241, 245)', bodyBg);
+  const fabText = (await page.locator('.fab').textContent())?.trim();
+  ok(`[${tag}] FAB 文案`, lang === 'zh' ? fabText === '添加' : fabText === 'Add', fabText);
+  const nodeCount = await page.locator('.card, .pnode').count();
+  ok(`[${tag}] 画布节点数`, nodeCount >= 5, String(nodeCount));
+  const volRows = await page.$$eval('.vol-row', (rows) => rows.map((r) => ({
+    h: Math.round(r.getBoundingClientRect().height),
+    sliders: r.querySelectorAll('input[type=range]').length,
+    mutes: r.querySelectorAll('.mute-btn').length,
+  })));
+  const heights = new Set(volRows.map((r) => r.h));
+  ok(`[${tag}] 音量行单行统一`, volRows.length > 0 && volRows.every((r) => r.h <= 30 && r.sliders === 1 && r.mutes === 1) && heights.size === 1,
+    JSON.stringify(volRows));
+  const flowCount = await page.locator('.flow-g').count();
+  ok(`[${tag}] 连线渲染`, flowCount >= 4, String(flowCount));
+  await page.screenshot({ path: join(SHOT_DIR, `canvas-${tag}.png`) });
+}
+
+/* ---- 交互：设置 modal（切主题/语言 + 偏好服务端同步） ---- */
+await openWith({ lang: 'zh', theme: 'dark' });
+await page.click('#settings-btn');
+await page.waitForTimeout(400);
+ok('[设置] 主题+语言分段控件', (await page.locator('.st-row .seg').count()) === 2);
+await page.screenshot({ path: join(SHOT_DIR, 'settings-zh-dark.png') });
+await page.click('.st-row .seg [data-action="set-theme"][data-theme="light"]');
+await page.waitForTimeout(500);
+ok('[交互] 设置切换主题 → light', (await page.evaluate(() => document.documentElement.dataset.theme)) === 'light');
+// 偏好开关 → PUT /api/preferences（多端同步落服务端）
+await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]');
+await page.waitForTimeout(600);
+const prefs = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data));
+ok('[偏好] meters 开关同步到服务端', prefs.meters === true, JSON.stringify(prefs));
+await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
+await page.waitForTimeout(400);
+await page.click('.st-row .seg [data-action="set-lang"][data-lang="en"]');
+await page.waitForTimeout(500);
+ok('[交互] 切语言 → Add', (await page.locator('.fab').textContent())?.trim() === 'Add');
+await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
+
+/* ---- 添加弹层 ---- */
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+await page.click('.fab');
+await page.waitForTimeout(400);
+const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
+ok('[弹层] 三分类页签', tabs.length === 3 && tabs.join().includes('Devices'), tabs.join('|'));
+await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
+await page.waitForTimeout(300);
+const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
+ok('[弹层] 插件列表', pluginNames.join(',').includes('Mixer'), pluginNames.join(','));
+await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png') });
+await page.keyboard.press('Escape');
+
+/* ---- 静音按钮交互 ---- */
+await openWith({ lang: 'zh', theme: 'dark' });
+await page.click('.card .mute-btn >> nth=0');
+await page.waitForTimeout(600);
+ok('[交互] 静音切换', (await page.locator('.vol-row .mute-btn.toggled').count()) >= 1);
+await page.click('.vol-row .mute-btn.toggled >> nth=0');
+await page.waitForTimeout(400);
+
+/* ---- 多端同步：第二个页面（本地 meters=false 起步）实时应用第一页的偏好改动 ---- */
+const page2 = await ctx.newPage();
+await page2.addInitScript(() => {
+  localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: false, autoOnboard: false, selfNode: false, theme: 'dark', lang: 'zh' }));
+});
+await page2.goto(daemonUrl, { waitUntil: 'networkidle' });
+await page2.waitForTimeout(900);
+const before = await page2.evaluate(() => document.body.classList.contains('no-meters'));
+await page.click('#settings-btn');
+await page.waitForTimeout(300);
+await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 开（PUT + SSE 广播）
+await page.waitForTimeout(1500);
+const after = await page2.evaluate(() => document.body.classList.contains('no-meters'));
+ok('[多端] 偏好 SSE 同步（第二页电平条显隐跟随）', before === true && after === false, `before=${before} after=${after}`);
+await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
+await page.waitForTimeout(400);
+await page.keyboard.press('Escape');
+await page2.close();
+
+ok('[全局] 无页面 JS 错误', errors.length === 0, errors.slice(0, 3).join(' | '));
+await browser.close();
+await cleanupServer?.();
+console.log(results.join('\n'));
+console.log(`\n${failed ? `${failed} FAILED` : 'ALL PASS'} — 截图: ${SHOT_DIR}`);
+process.exit(failed ? 1 : 0);

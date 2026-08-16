@@ -1,4 +1,6 @@
 // 临时调试工具：以最小 DOM stub 加载 web/app.js，回放关键点击路径定位添加节点 bug。
+// 定位（v9）：仅作「模块加载 + 弹层/添加路径」冒烟 —— DOM stub 的 querySelector 只支持
+// id/属性/类正则三种，勿扩展；完整 GUI 回归请用 scripts/gui-test.mjs（密闭 daemon + Playwright）。
 import { readFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:7790';
