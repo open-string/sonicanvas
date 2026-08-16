@@ -683,8 +683,9 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       return `v${h.version}, ${h.profiles} profile(s)`;
     });
 
-    // clean slate
+    // clean slate（记住用户当前生效的 Profile，结束后恢复 —— 自检不破坏现场）
     const listProfiles = async () => (await api('/api/profiles')).profiles ?? [];
+    const prevActiveId = (await api('/api/profiles')).meta?.activeProfileId ?? null;
     for (const p of await listProfiles()) {
       if (p.name.startsWith('doctor-')) await api(`/api/profiles/${p.id}`, { method: 'DELETE' });
     }
@@ -757,15 +758,15 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
     const hw = await api('/api/hardware').catch(() => null);
     if (hw?.available) {
-      allOk &= await check('audio core running (tap shows live meters)', async () => {
-        await api('/api/audio/tone', { method: 'POST', body: { profileId: p.id, freq: 440, ms: 400, amp: 0.8 } });
-        await new Promise((r) => setTimeout(r, 600));
+      allOk &= await check('audio core running (tone shows live meters)', async () => {
+        // tone 播放期间读表（读晚了 tone 已结束、电平归零 —— ms 要大于读表延迟）
+        await api('/api/audio/tone', { method: 'POST', body: { profileId: p.id, freq: 440, ms: 1500, amp: 0.8 } });
+        await new Promise((r) => setTimeout(r, 500));
         const tap = await api(`/api/audio/tap/${p.id}`);
-        const srcLv = tap.nodes[nodes.src.id]?.out ?? 0;
-        const mixLv = tap.nodes[nodes.mixer.id]?.in ?? 0;
-        if (srcLv < 0.05) throw new Error(`source silent (${srcLv})`);
+        const srcLv = tap.nodes[nodes.src.id]?.out ?? 0; // 物理输入电平：无麦克风权限/安静环境为 0（不作硬性断言）
+        const mixLv = tap.nodes[nodes.mixer.id]?.in ?? 0; // tone 驱动的链路电平 —— 硬性断言
         if (mixLv < 0.05) throw new Error(`mixer input silent (${mixLv})`);
-        return `src=${srcLv.toFixed(3)} mix=${mixLv.toFixed(3)}`;
+        return `mix=${mixLv.toFixed(3)}${srcLv < 0.05 ? ` (src=${srcLv.toFixed(3)} — 输入静音：无麦克风权限或安静环境)` : ` src=${srcLv.toFixed(3)}`}`;
       });
       allOk &= await check('recorder node records the mix', async () => {
         await api('/api/record/start', { method: 'POST', body: { nodeId: nodes.rec.id } });
@@ -784,9 +785,12 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       return `${before} profile(s) stored`;
     });
 
-    // cleanup
+    // cleanup（恢复用户原来的生效 Profile —— 自检不应改变现场）
     for (const prof of await listProfiles()) {
       if (prof.name.startsWith('doctor-')) await api(`/api/profiles/${prof.id}`, { method: 'DELETE' });
+    }
+    if (prevActiveId) {
+      await api(`/api/profiles/${prevActiveId}/activate`, { method: 'POST' }).catch(() => {});
     }
 
     console.log(checks.join('\n'));
