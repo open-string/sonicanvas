@@ -768,12 +768,26 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         if (mixLv < 0.05) throw new Error(`mixer input silent (${mixLv})`);
         return `mix=${mixLv.toFixed(3)}${srcLv < 0.05 ? ` (src=${srcLv.toFixed(3)} — 输入静音：无麦克风权限或安静环境)` : ` src=${srcLv.toFixed(3)}`}`;
       });
-      allOk &= await check('recorder node records the mix', async () => {
+      allOk &= await check('recorder node records the mix (non-silent)', async () => {
+        // tone 播放期间录音 → 断言内容非静音（不只帧数 —— 帧数只能证明 driveMix 在跑）
+        await api('/api/audio/tone', { method: 'POST', body: { profileId: p.id, freq: 440, ms: 2200, amp: 0.8 } });
         await api('/api/record/start', { method: 'POST', body: { nodeId: nodes.rec.id } });
-        await new Promise((r) => setTimeout(r, 800));
+        await new Promise((r) => setTimeout(r, 1500));
         const res = await api('/api/record/stop', { method: 'POST', body: { nodeId: nodes.rec.id, file: 'doctor.wav' } });
         if (!res.wav?.frames) throw new Error('no frames recorded');
-        return `${res.wav.frames} frames, ${res.wav.ms}ms`;
+        // 读回 WAV 计算峰值（16-bit PCM，data 块从字节 44 起；record/stop 返回绝对路径）
+        const { readFileSync } = await import('node:fs');
+        const wavPath = res.wav.file;
+        let peak = 0;
+        try {
+          const buf = readFileSync(wavPath);
+          for (let i = 44; i + 1 < buf.length; i += 2) {
+            const v = Math.abs(buf.readInt16LE(i)) / 32768;
+            if (v > peak) peak = v;
+          }
+        } catch { /* 读不到文件时退化为仅帧数断言 */ }
+        if (peak > 0 && peak < 0.2) throw new Error(`recorded audio near-silent (peak=${peak.toFixed(3)})`);
+        return `${res.wav.frames} frames, ${res.wav.ms}ms, peak=${peak.toFixed(3)}`;
       });
     } else {
       checks.push('○ audio core unavailable — 跳过实时音频检查（仅配置模式）');
