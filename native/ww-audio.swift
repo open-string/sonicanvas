@@ -566,13 +566,89 @@ final class MixGraph {
     init(order: [MixNode]) { self.order = order }
 }
 
+/// 流式录音状态：音频线程只拷进小缓冲（ioLock），writer 串行队列异步转 Int16 落盘；
+/// 停止时回填 RIFF 头长度。取代旧的「samples 全量驻内存 + 600s 截断」
+/// （10 分钟立体声 ≈ 230MB、超时静默丢数据 —— feedback #5）。
 final class RecordState {
     let key: String; let device: String; let bus: String; let file: String; let channels: Int
-    var samples: [Float32] = []
     let startedAt = Date()
-    static let maxSeconds = 600
-    init(key: String, device: String, bus: String, file: String, channels: Int) {
-        self.key = key; self.device = device; self.bus = bus; self.file = file; self.channels = channels
+    private(set) var framesWritten: Int = 0
+    private var pending: [Float32] = []
+    private let ioLock = NSLock()
+    private let handle: FileHandle
+    private let writer = DispatchQueue(label: "wavway.rec.write")
+    private var writeError: String?
+
+    init(key: String, device: String, bus: String, file: String, channels: Int) throws {
+        self.key = key; self.device = device; self.bus = bus; self.file = file; self.channels = max(1, channels)
+        // 占位 WAV 头（44B），停止时回填长度；创建失败立即报错（旧实现停止时才写盘，失败全丢）
+        guard FileManager.default.createFile(atPath: file, contents: nil) else {
+            throw NSError(domain: "core", code: 30, userInfo: [NSLocalizedDescriptionKey: "cannot create \(file)"])
+        }
+        handle = try FileHandle(forWritingTo: URL(fileURLWithPath: file))
+        var header = Data(capacity: 44)
+        func le16(_ v: UInt16) {
+            let x = v.littleEndian
+            header.append(contentsOf: [UInt8(x & 0xff), UInt8((x >> 8) & 0xff)])
+        }
+        func le32(_ v: UInt32) {
+            let x = v.littleEndian
+            header.append(contentsOf: [UInt8(x & 0xff), UInt8((x >> 8) & 0xff), UInt8((x >> 16) & 0xff), UInt8((x >> 24) & 0xff)])
+        }
+        header.append(contentsOf: Array("RIFF".utf8)); le32(0)
+        header.append(contentsOf: Array("WAVE".utf8))
+        header.append(contentsOf: Array("fmt ".utf8)); le32(16); le16(1); le16(UInt16(self.channels))
+        le32(48000); le32(48000 * UInt32(self.channels) * 2); le16(UInt16(self.channels * 2)); le16(16)
+        header.append(contentsOf: Array("data".utf8)); le32(0)
+        handle.write(header)
+    }
+
+    /// 音频线程调用：拷入待写缓冲；积累到阈值由 writer 队列落盘（磁盘 I/O 不上音频线程）。
+    func enqueue(_ inBuf: [Float32], frames: Int, inCh: Int) {
+        let ch = min(inCh, channels)
+        ioLock.lock()
+        for f in 0..<frames { for c in 0..<ch { pending.append(inBuf[f * max(inCh, 1) + c]) } }
+        let shouldFlush = pending.count >= 8192 * channels
+        ioLock.unlock()
+        if shouldFlush { writer.async { self.flush() } }
+    }
+
+    /// writer 队列（或 finish）调用：swap 缓冲 → 转 Int16 LE → 追加写。
+    private func flush() {
+        ioLock.lock()
+        let buf = pending; pending = []
+        ioLock.unlock()
+        guard !buf.isEmpty else { return }
+        var pcm = Data(capacity: buf.count * 2)
+        for v in buf {
+            let x = max(-1.0, min(1.0, v))
+            var s = Int16(x >= 0 ? x * 32767 : x * 32768)
+            withUnsafeBytes(of: &s) { pcm.append(contentsOf: $0) }
+        }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: pcm)
+            framesWritten += buf.count / channels
+        } catch {
+            if writeError == nil { writeError = "\(error)" }
+        }
+    }
+
+    /// 停止：排空缓冲 → 回填 RIFF/data 长度 → 关闭。返回 (frames, ms, error)。
+    func finish() -> (frames: Int, ms: Int, error: String?) {
+        writer.sync { self.flush() }
+        let dataBytes = UInt32(framesWritten) * UInt32(channels) * 2
+        var riff = UInt32(36 + dataBytes).littleEndian
+        var data = dataBytes.littleEndian
+        do {
+            try handle.seek(toOffset: 4); try handle.write(contentsOf: withUnsafeBytes(of: &riff) { Data($0) })
+            try handle.seek(toOffset: 40); try handle.write(contentsOf: withUnsafeBytes(of: &data) { Data($0) })
+            try handle.close()
+        } catch {
+            if writeError == nil { writeError = "\(error)" }
+        }
+        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+        return (framesWritten, ms, writeError)
     }
 }
 
@@ -717,7 +793,14 @@ final class CoreSession: @unchecked Sendable {
             let ch = (params["channels"] as? NSNumber)?.intValue ?? 2
             lock.lock()
             let existing = records[key] != nil
-            if !existing { records[key] = RecordState(key: key, device: device, bus: bus, file: file, channels: ch) }
+            if !existing {
+                do { records[key] = try RecordState(key: key, device: device, bus: bus, file: file, channels: ch) }
+                catch {
+                    lock.unlock()
+                    respond(id, result: [:], error: "\(error.localizedDescription)")
+                    return
+                }
+            }
             lock.unlock()
             if existing { respond(id, result: [:], error: "recording already active"); return }
             respond(id, result: ["key": key])
@@ -728,9 +811,8 @@ final class CoreSession: @unchecked Sendable {
                 respond(id, result: [:], error: "no such recording"); return
             }
             lock.unlock()
-            let ms = Int(Date().timeIntervalSince(rec.startedAt) * 1000)
-            writeWav16(file: rec.file, channels: rec.channels, rate: Int(rate), samples: rec.samples)
-            respond(id, result: ["file": rec.file, "frames": rec.samples.count / max(rec.channels, 1), "ms": ms])
+            let done = rec.finish() // 流式落盘收尾：排空 + 回填头长度
+            respond(id, result: ["file": rec.file, "frames": done.frames, "ms": done.ms, "error": done.error ?? ""])
         case "meters.rate":
             respond(id, result: ["ms": 100])
         case "core.shutdown":
@@ -946,11 +1028,7 @@ final class CoreSession: @unchecked Sendable {
                 lock.lock()
                 let active = records.values.filter { $0.device == node.key }.map { $0 }
                 lock.unlock()
-                for rec in active {
-                    guard rec.samples.count < RecordState.maxSeconds * Int(rate) * rec.channels else { continue }
-                    let ch = min(inCh, rec.channels)
-                    for f in 0..<frames { for c in 0..<ch { rec.samples.append(inBuf[f * max(inCh, 1) + c]) } }
-                }
+                for rec in active { rec.enqueue(inBuf, frames: frames, inCh: inCh) }
             } else if node.kind == "filter" {
                 outBuf = [Float32](repeating: 0, count: frames * D)
                 let n = min(inCh, D)
