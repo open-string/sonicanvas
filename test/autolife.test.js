@@ -173,17 +173,28 @@ test('活动中的未采纳 auto 节点常驻（v10.3：存在 ⇔ 活动，无�
   assert.ok(nodeOf(cur, (n) => n.id === app.id), '活动（FakeMusic 播放中）未停 → 未采纳节点保留');
 });
 
-test('PATCH pinned 切换：手动节点永不自动移除（取消 pin 也保留）', async () => {
+test('手动节点 unpin 且无连线：与自动节点同一规则 —— 活动不在即移除，活动在则保留', async () => {
   const p = (await api2('GET', '/api/profiles')).profiles.find((x) => x.name === 'Pin');
   // 手动添加（不带 pinned 字段）→ 默认 pinned=true（常驻）
   const dev = await api2('POST', `/api/profiles/${p.id}/nodes`, {
     kind: 'device', device: { id: 'hw_manual_out', name: 'Manual Out' },
   });
   assert.equal(dev.params.pinned, true, '手动添加默认带 pin');
+  // 取消 pin：无活动（Manual Out 不是真实设备、无播放归因）→ 与自动节点一样被移除
   await api2('PATCH', `/api/profiles/${p.id}/nodes/${dev.id}`, { pinned: false });
+  const gone = await waitFor(async () => {
+    const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+    return !nodeOf(cur, (n) => n.id === dev.id) ? cur : null;
+  }, 8000);
+  assert.ok(gone, '手动未固定无连线且无活动 → 移除');
+  // 对照：有活动的设备（Fake Speakers = 播放去向/默认输出）unpin 后保留
+  const spk = nodeOf((await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id),
+    (n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out');
+  assert.ok(spk, '活动中的设备在画布');
+  await api2('PATCH', `/api/profiles/${p.id}/nodes/${spk.id}`, { pinned: false });
   await new Promise((r) => setTimeout(r, 2600)); // 多轮 reconcile
-  const cur = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
-  assert.ok(nodeOf(cur, (n) => n.id === dev.id), '手动节点取消 pin 也保留（v10.3：手动节点不自动移除）');
+  const cur2 = (await api2('GET', '/api/profiles')).profiles.find((x) => x.id === p.id);
+  assert.ok(nodeOf(cur2, (n) => n.id === spk.id), '手动/自动来源一致：活动在 → unpin 也保留');
 });
 
 test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不上画布，开启后出现', async () => {

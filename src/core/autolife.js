@@ -10,11 +10,11 @@ import { nodeKey } from './model.js';
  *   - 播放应用的全部播放去向设备    → device 节点（origin=auto）
  *   - 有应用发声时的系统默认输出    → device 节点（origin=auto，红色原声连线的兜底落点）
  *
- * 生命周期规则（v10.3 简化）：
- *   - 自动节点的存在 ⇔ 其活动存在（desired）：活动在 → 上画布/保留（含停用配置——
- *     正在被使用的节点不因停用而消失）；活动停止 → 立即移除。
- *   - 添加仍只在生效 Profile；回收对所有 Profile 一致。
- *   - pinned / 有连线（采纳）/ 手动节点 / 插件节点：永不自动移除（删除是用户的事）。
+ * 生命周期规则（v10.4 统一）：
+ *   - 设备/应用节点（手动或自动来源一致）：未 pin 且无连线时，存在 ⇔ 活动存在（desired）——
+ *     活动在 → 保留（含停用配置，正在被使用的节点不因停用而消失）；活动停止 → 立即移除。
+ *   - pinned / 有连线 = 采纳，永不自动移除；插件节点（mixer/filter/recorder）手动管理。
+ *   - 自动添加仍只在生效 Profile；回收对所有 Profile 一致。
  *   - 用户手动删除的 ref 本会话不再自动重建（engine._userHidden）。
  */
 const RECONCILE_MS = 5000;
@@ -220,17 +220,18 @@ export class AutoLife {
           }
         }
 
-        // 2) 回收：活动停止的 auto 节点立即移除。
-        //    pinned / 有连线（采纳）/ 手动与插件节点永不自动移除。
+        // 2) 回收：未 pin 且无连线的设备/应用节点（手动与自动来源一致）—— 活动停止立即移除；
+        //    pinned / 有连线（采纳）/ 插件节点永不自动移除。
         for (const node of [...profile.nodes]) {
-          if (node.type === 'processor' || node.params?.origin !== 'auto') continue;
+          if (node.type === 'processor') continue;
           if (node.params?.pinned) continue;
           if (profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id)) continue;
           const key = nodeKey(node);
           if (desired.has(key)) continue; // 活动仍在 —— 保留（含停用配置）
+          if (this.engine.isUserHidden(profile.id, key)) continue; // 用户刚删过：不重复动
           try {
             this.engine.removeNode(profile.id, node.id, { source: 'auto' });
-            this.log(`autolife: - ${key}（活动停止）`);
+            this.log(`autolife: - ${key}（未固定无连线，活动不在）`);
           } catch (err) { this.log(`autolife remove ${key}: ${err.message}`); }
         }
       }
