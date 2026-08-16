@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/api/server.js';
@@ -318,4 +318,40 @@ test('POST /api/apps/pick {path}：解析 .app 路径（CFBundleExecutable，回
   const bad2 = await api('POST', '/api/apps/pick', { path: '/Applications/Nope.app' });
   assert.equal(bad2.status, 400);
   rmSync(home2, { recursive: true, force: true });
+});
+
+test('最近录音：/api/record/files 列表（新→旧、仅 WAV）+ /api/record/reveal 路径穿越拒绝', async () => {
+  // 空目录 → 空数组
+  const empty = await api('GET', '/api/record/files');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.json.data, []);
+
+  // 造两个 wav + 一个非 wav（应被忽略）
+  const recDir = join(home, 'recordings');
+  mkdirSync(recDir, { recursive: true });
+  const older = new Date(Date.now() - 60_000).getTime();
+  writeFileSync(join(recDir, 'a-old.wav'), Buffer.alloc(44));
+  writeFileSync(join(recDir, 'b-new.wav'), Buffer.alloc(88));
+  writeFileSync(join(recDir, 'notes.txt'), 'x');
+  utimesSync(join(recDir, 'a-old.wav'), new Date(older), new Date(older));
+
+  const list = await api('GET', '/api/record/files');
+  assert.equal(list.status, 200);
+  const names = list.json.data.map((f) => f.name);
+  assert.deepEqual(names, ['b-new.wav', 'a-old.wav'], '新→旧排序，非 wav 排除');
+  assert.equal(list.json.data[0].size, 88);
+
+  // reveal：目录内文件 200；路径穿越（绝对路径/非 wav/不存在）拒绝
+  const okReveal = await api('POST', '/api/record/reveal', { file: join(recDir, 'b-new.wav') });
+  assert.equal(okReveal.status, 200);
+  // 注意：该用例会触发一次 `open -R`（在测试环境无 Finder 也只是空操作）
+  for (const bad of [
+    { file: '/etc/passwd' },
+    { file: join(recDir, 'notes.txt') },
+    { file: join(recDir, 'missing.wav') },
+    { file: '' },
+  ]) {
+    const r = await api('POST', '/api/record/reveal', bad);
+    assert.equal(r.status, 400, `应拒绝: ${bad.file}`);
+  }
 });

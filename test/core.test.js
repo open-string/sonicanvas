@@ -434,3 +434,19 @@ test('audiocore: tone 注入的图节点带 source 键（核内 driveMix 靠它�
   const toneEdges = toneSet.edges.filter((ed) => ed.from.node === toneNode.key);
   assert.ok(toneEdges.length >= 1, 'tone 边存在');
 });
+
+test('engine: userHidden TTL —— 用户删除 60s 内阻止 AutoLife 重建，超时恢复自动管理', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'HiddenTTL', active: true });
+  const n = e.addNode(p.id, { kind: 'application', app: 'TTLApp', pinned: true });
+  const key = nodeKey(n);
+  // 用户删除 → 登记（README：删除的节点 60s 内不复活）
+  e.removeNode(p.id, n.id, { source: 'user' });
+  assert.equal(e.isUserHidden(p.id, key), true, '删除后 60s 内 hidden');
+  // TTL 到期 → 恢复自动管理（autolife reconcile 的续命判断放行）
+  assert.equal(e.isUserHidden(p.id, key, -1), false, 'TTL 过期后不再 hidden');
+  // auto 来源回收不登记记忆（AutoLife 活动停止的回收不应阻止之后的自动重建）
+  const n2 = e.addNode(p.id, { kind: 'application', app: 'TTLApp2', pinned: true });
+  e.removeNode(p.id, n2.id, { source: 'auto' });
+  assert.equal(e.isUserHidden(p.id, nodeKey(n2)), false, 'auto 回收不新增记忆');
+});

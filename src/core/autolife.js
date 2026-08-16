@@ -16,7 +16,8 @@ import { freeSpot as freeSpotImpl } from './placement.js';
  *     活动在 → 保留（含停用配置，正在被使用的节点不因停用而消失）；活动停止 → 立即移除。
  *   - pinned / 有连线 = 采纳，永不自动移除；插件节点（mixer/filter/recorder）手动管理。
  *   - 自动添加仍只在生效 Profile；回收对所有 Profile 一致。
- *   - 用户手动删除的 ref 本会话不再自动重建（engine._userHidden）。
+ *   - 用户手动删除的 ref 60s 内不自动重建（engine._userHidden TTL，README 同义）；
+ *     超时后活动仍在则恢复自动管理（自动节点重新上画布）。
  */
 const RECONCILE_MS = 5000;
 const freeSpot = (profile, x, y) => freeSpotImpl(profile.nodes, x, y);
