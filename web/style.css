@@ -342,19 +342,6 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
   pointer-events: none;
 }
 #field .canvas-empty b { color: var(--text-2); font-weight: 600; }
-/* 未生效横幅：停用配置无路由无动态节点 —— 显著提示原因并可一键启用（v10.11） */
-.inactive-banner {
-  position: sticky; top: 10px; z-index: 30; margin: 10px auto 0; width: max-content;
-  max-width: min(92%, 640px); display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-  background: var(--surface); border: 1px solid var(--warn); border-radius: 8px;
-  color: var(--text-2); font-size: 12.5px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
-}
-.inactive-banner svg { color: var(--warn); flex: none; }
-.inactive-banner .ib-btn {
-  flex: none; border: 1px solid var(--accent); background: transparent; color: var(--accent);
-  border-radius: 5px; padding: 3px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.inactive-banner .ib-btn:hover { background: var(--accent); color: var(--on-accent); }
 /* 停用配置：节点与连线的显示与生效配置同一套规则（v10.1）——
    节点不变灰；用户连线因未编译进核而无流 = 正常颜色虚线待命；红线按实际播放/录音绘制 */
 #profile-off-veil { position: absolute; inset: 0; pointer-events: none; display: none; }

@@ -550,7 +550,6 @@ function renderMain() {
   const outputs = nodes.filter((n) => n.type === 'output');
   main.innerHTML = `
     <div id="canvas-scroll">
-      ${isActive(p) ? '' : inactiveBannerHtml()}
       <div id="field" ${isActive(p) ? '' : 'class="profile-off"'}>
         <svg class="flow-svg" id="flow-svg" aria-hidden="true"></svg>
         ${sources.map((n) => sourceCardHtml(n, p)).join('')}
@@ -567,17 +566,6 @@ function canvasEmptyHtml() {
   <div class="canvas-empty">
     <b>${t('canvas.emptyTitle')}</b><br/>
     ${t('canvas.emptyBody')}
-  </div>`;
-}
-
-/** 未生效横幅：停用配置画布视觉与生效时一致（v10.1 起节点不变灰），但图未编译进核 ——
-    音频不路由、动态节点与电平都不会出现；横幅说明原因并给一键启用，消除“画布正常却无声”的误解。 */
-function inactiveBannerHtml() {
-  return `
-  <div class="inactive-banner" role="status">
-    ${ICON.warn.replace('width="15"', 'width="14"').replace('height="15"', 'height="14"')}
-    <span>${t('canvas.inactiveBanner')}</span>
-    <button class="ib-btn" data-action="activate-profile">${t('canvas.inactiveActivate')}</button>
   </div>`;
 }
 
@@ -2306,13 +2294,6 @@ document.addEventListener('click', async (e) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
       toast(el.checked ? t('profile.activeOn', { name: esc(p.name) }) : t('profile.activeOff', { name: esc(p.name) }));
-    });
-    return;
-  }
-  if (action === 'activate-profile') {
-    await doAction(async () => {
-      await api('PATCH', `/api/profiles/${p.id}`, { active: true });
-      toast(t('profile.activeOn', { name: esc(p.name) }));
     });
     return;
   }

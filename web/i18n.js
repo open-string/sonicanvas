@@ -112,8 +112,6 @@ const zh = {
   'rec.empty': '还没有录音',
 
   'canvas.emptyTitle': '空画布',
-  'canvas.inactiveBanner': '此配置未生效：音频不会按此画布路由（画布仍显示系统实时活动）',
-  'canvas.inactiveActivate': '立即启用',
   'canvas.zoomOut': '缩小画布（⌘−）',
   'canvas.zoomIn': '放大画布（⌘+）',
   'canvas.zoomReset': '重置缩放（⌘0）',
@@ -374,8 +372,6 @@ const en = {
   'rec.empty': 'No recordings yet',
 
   'canvas.emptyTitle': 'Empty canvas',
-  'canvas.inactiveBanner': 'This profile is inactive: audio is not routed through this canvas (the canvas still shows live system activity)',
-  'canvas.inactiveActivate': 'Activate now',
   'canvas.zoomOut': 'Zoom out (⌘−)',
   'canvas.zoomIn': 'Zoom in (⌘+)',
   'canvas.zoomReset': 'Reset zoom (⌘0)',
