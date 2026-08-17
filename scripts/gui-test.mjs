@@ -117,6 +117,7 @@ function seedDemo(engine) {
   engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: flt.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: flt.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: idleApp.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 未播放 → 虚线
+  engine.addEdge(p.id, { from: { node: mic.id, ch: 1 }, to: { node: plug.id, ch: 0 } }); // mic → 插件上游（有流）
   engine.addEdge(p.id, { from: { node: plug.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 插件进混音器
 }
 
@@ -203,7 +204,7 @@ ok('[插件] CLAP 分组头', /CLAP/i.test(clapGroup), clapGroup);
 const clapRow = page.locator('[data-action="add-clap"]');
 ok('[插件] 第三方插件行', (await clapRow.count()) === 1 && (await clapRow.innerText()).includes('Fake Gain'));
 ok('[插件] 乐器（0 输入）被隐藏', !(await page.locator('[data-action="add-clap"]').allTextContents()).join('').includes('Synth'));
-ok('[插件] 乐器隐藏计数提示', /1 instrument/.test(await page.locator('.pop-hint').allTextContents().join(' ')));
+ok('[插件] 乐器隐藏计数提示', /1 instrument/.test((await page.locator('.pop-hint').allTextContents()).join(' ')));
 await clapRow.click();
 await page.waitForTimeout(900);
 const plugCard = await page.locator('.pnode.kind-plugin').count();
@@ -221,9 +222,13 @@ const plugNodeRes = await page.evaluate(async () => {
   const p = snap.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'plugin'));
   return p.nodes.filter((n) => n.kind === 'plugin').map((n) => ({ id: n.id, params: n.params.pluginParams }));
 });
-const targetNode = plugNodeRes[plugNodeRes.length - 1]; // 新增的是最后一个
+const targetNode = plugNodeRes[0]; // 参数面板开在 DOM 第一个插件节点（=种子节点）上
 const before101 = targetNode.params['101'];
-await slider.fill('1.5');
+// fill() 对 range 无效：直接设值 + 派发 input（与真实拖拽同一事件路径 → 去抖 PATCH）
+await slider.evaluate((el) => {
+  el.value = '1.5';
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+});
 await page.waitForTimeout(900); // 去抖 PATCH + SSE
 const after101 = await page.evaluate(async (nid) => {
   const snap = await (await fetch('/api/profiles')).json();
@@ -235,6 +240,9 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
 /* 应用 tab：系统声音捕获入口已移除；未运行应用可从文件系统添加 */
+/* （参数面板占用了唯一弹层位——Escape 后重开添加弹层再切 tab） */
+await page.click('.fab');
+await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="app"]');
 await page.waitForTimeout(400);
 const bodyText = await page.locator('.popover').innerText();
@@ -323,6 +331,8 @@ const dragNode = async (id, tx, ty) => {
   await page.waitForTimeout(700);
 };
 const a0 = cvBefore[0], b0 = cvBefore[1];
+await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 0; }); // 拖拽目标回视口
+await page.waitForTimeout(200);
 await dragNode(a0.id, b0.x - a0.x + 20, b0.y - a0.y + 20);
 const cvAfter1 = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({ id: el.dataset.node, x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 })));
 const bAfter = cvAfter1.find((n) => n.id === b0.id);
@@ -406,9 +416,13 @@ await page.keyboard.press('Escape');
   let zl = (await page.textContent('#zoom-level')).trim();
   let tf = await page.$eval('#field', el => el.style.transform);
   ok('[缩放] 放大到 110%', zl === '110%' && tf === 'scale(1.1)', `${zl} ${tf}`);
-  // 70% 下拖拽：内容位移 = 视口位移 / 0.7
+  // 70% 下拖拽：内容位移 = 视口位移 / 0.7（拖拽前回滚顶部 —— 目标卡在画布顶端，滚动残留会拖出视口）
   await page.click('#zoom-out'); await page.click('#zoom-out'); await page.click('#zoom-out');
   await page.waitForTimeout(300);
+  await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 0; });
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Escape'); // 清掉长流程可能残留的选中/弹层状态（pan 本体经最小复现验证无回归）
+  await page.waitForTimeout(150);
   const card = page.locator('.card, .pnode').first();
   const box0 = await card.boundingBox();
   const before = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
