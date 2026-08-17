@@ -335,3 +335,62 @@ test('停用配置上活动停止的 auto 节点仍被回收（保留≠永久�
   engine.stop();
   rmSync(home2, { recursive: true, force: true });
 });
+
+test('删光 Profile 后画布仍动态响应：活动在 → 自动补建未激活 Profile 承载动态节点', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
+  const home2 = mkdtempSync(join(tmpdir(), 'wavway-noprofile-'));
+  const engine = new RoutingEngine({ home: home2 });
+  const core = {
+    ready: true,
+    devices: [{ id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 }],
+    defaults: { output: 51 },
+    appList: [
+      { name: 'Safari', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+    ],
+  };
+  const life = new AutoLifeCls(engine, core);
+  await life.reconcile();
+  assert.equal(engine.profiles.size, 1, '自动补建唯一 Profile');
+  const p = [...engine.profiles.values()][0];
+  assert.equal(engine.activeProfileId, null, '不激活（激活会改变系统路由）');
+  assert.ok(p.nodes.some((n) => n.kind === 'application' && n.ref.name === 'Safari'), 'Safari 应用节点上画布');
+  assert.ok(p.nodes.some((n) => n.kind === 'device'), '播放去向设备上画布');
+
+  // 活动停止 → 动态节点回收；Profile 本身保留（用户可继续编辑/连线采纳）
+  core.appList = [];
+  await life.reconcile();
+  const cur = engine.getProfile(p.id);
+  assert.equal(cur.nodes.filter((n) => n.type !== 'processor').length, 0, '活动停止节点回收');
+  assert.equal(engine.profiles.size, 1, 'Profile 保留');
+
+  // 静默系统不补建：删光且无活动 → 不自动建空 Profile（空画布由 GUI 引导新建）
+  engine.removeProfile(p.id);
+  await life.reconcile();
+  assert.equal(engine.profiles.size, 0, '无活动不补建');
+  engine.stop();
+  rmSync(home2, { recursive: true, force: true });
+});
+
+test('唯一 Profile 未激活时也承载动态节点（生效开关只管路由，不管监测显示）', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
+  const home2 = mkdtempSync(join(tmpdir(), 'wavway-sole-inactive-'));
+  const engine = new RoutingEngine({ home: home2 });
+  const p = engine.addProfile({ name: 'Solo' }); // 未激活
+  const core = {
+    ready: true,
+    devices: [{ id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 }],
+    defaults: { output: 51 },
+    appList: [
+      { name: 'Music', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+    ],
+  };
+  const life = new AutoLifeCls(engine, core);
+  await life.reconcile();
+  const cur = engine.getProfile(p.id);
+  assert.equal(engine.activeProfileId, null, '保持未激活');
+  assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'Music'), '唯一未生效 Profile 上动态节点照常呈现');
+  engine.stop();
+  rmSync(home2, { recursive: true, force: true });
+});

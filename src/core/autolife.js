@@ -160,17 +160,26 @@ export class AutoLife {
     if (this._running || !this.core?.ready) return;
     this._running = true;
     try {
-      const activeId = this.engine.activeProfileId;
-      for (const profile of this.engine.profiles.values()) {
-        const isActive = profile.id === activeId;
-        // 系统活动（desired）与 Profile 无关：自动节点的存在 ⇔ 活动存在。
-        // 添加只发生在生效 Profile；回收（活动停止）对所有 Profile 一致 ——
-        // 停用配置上正在使用的节点因仍在 desired 中而保留。
-        const desired = this._desired(profile);
-        const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
+    const activeId = this.engine.activeProfileId;
+    // Profile 被删光但仍有音频活动 → 自动补建一个 Profile 承载动态节点（不激活：
+    // 激活即改变系统路由，违背「删除 = 全部还原」的预期；画布仍动态响应系统活动）。
+    // 静默系统不补建 —— 空画布由 GUI 引导新建。
+    if (this.engine.profiles.size === 0 && this._desired(null).size > 0) {
+      const created = this.engine.addProfile({ name: 'Profile 1' });
+      this.log(`autolife: + profile ${created.name}（无 Profile 时承载动态节点，未激活）`);
+    }
+    for (const profile of this.engine.profiles.values()) {
+      const isActive = profile.id === activeId;
+      // 系统活动（desired）与 Profile 无关：自动节点的存在 ⇔ 活动存在。
+      // 添加发生在生效 Profile；无生效 Profile 且仅剩唯一一个（autolife 补建、或用户
+      // 手动停用唯一配置）时也在其上呈现 —— 画布始终反映系统实时活动；不激活 = 不路由。
+      // 回收（活动停止）对所有 Profile 一致 —— 停用配置上正在使用的节点因仍在 desired 中而保留。
+      const canAdd = isActive || (activeId == null && this.engine.profiles.size === 1);
+      const desired = this._desired(profile);
+      const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
 
-        // 1) 添加缺失的自动节点（仅生效 Profile；用户删除记忆优先）
-        if (isActive) {
+      // 1) 添加缺失的自动节点（生效或唯一未生效 Profile；用户删除记忆优先）
+      if (canAdd) {
           for (const [key, spec] of desired) {
             if (existing.has(key)) {
               // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）

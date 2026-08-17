@@ -536,7 +536,7 @@ function renderProfileActions() {
   if (!p) { box.innerHTML = ''; return; }
   box.innerHTML = `
     <label class="switch" title="${isActive(p) ? t('topbar.activeOnTitle') : t('topbar.activeOffTitle')}">
-      <input type="checkbox" data-action="toggle-active" ${isActive(p) ? 'checked' : ''} /><i></i><span class="sw-label">${t('topbar.active')}</span>
+      <input type="checkbox" data-action="toggle-active" aria-label="${t('topbar.active')}" ${isActive(p) ? 'checked' : ''} /><i></i>
     </label>`;
 }
 
