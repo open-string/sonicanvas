@@ -1813,7 +1813,7 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render }) {
   const layer = $('#popover-layer');
   layer.setAttribute('aria-hidden', 'false');
   const el = document.createElement('div');
-  el.className = 'popover';
+  el.className = 'popover' + (kind ? ` pop-${kind}` : '');
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', ariaLabel);
   layer.appendChild(el);
