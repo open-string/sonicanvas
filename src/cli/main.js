@@ -39,7 +39,7 @@ const pct = (v) => `${Math.round(v * 100)}%`;
 const onOff = (b) => (b ? 'on' : 'off');
 const KIND_LABEL = {
   input: 'input', application: 'application', system: 'system',
-  mixer: 'mixer', filter: 'filter', recorder: 'recorder', device: 'output',
+  mixer: 'mixer', filter: 'filter', recorder: 'recorder', plugin: 'plugin', device: 'output',
 };
 
 function table(rows) {
@@ -185,6 +185,7 @@ connections（声道级连线，多条线进同一输入端口即混音；点击
 
 hardware & audio tools:
   physical [--json]        list audio hardware (inputs / outputs)
+  plugins [filter] [--refresh] [--json]   CLAP 插件目录（~/Library/Audio/Plug-Ins/CLAP 等）
   apps                     list applications usable as sources (with pid)
   graph [profile] [--json] 当前音频流拓扑图（节点/连线 + 录音来源/播放去向）
   hardware [--json]        audio core status
@@ -337,6 +338,15 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         if (flags.freq || flags['freq-hz']) body.freq = Number(flags.freq || flags['freq-hz']);
       } else if (flags.recorder) {
         body = { kind: 'recorder', name: flags.name };
+      } else if (flags.plugin) {
+        // 按名称/厂商/id 子串从插件目录解析（wavway plugins 查看全表）
+        const q = String(flags.plugin).toLowerCase();
+        const res = await api('/api/plugins');
+        const usable = (res.plugins || []).filter((p) => (p.inChannels ?? 0) > 0 && (p.outChannels ?? 0) > 0);
+        const hit = usable.filter((p) => `${p.name} ${p.vendor} ${p.id}`.toLowerCase().includes(q));
+        if (!hit.length) throw new Error(`未找到匹配「${flags.plugin}」的 CLAP 插件（wavway plugins 查看目录）`);
+        if (hit.length > 1) throw new Error(`匹配到 ${hit.length} 个插件，请更精确：\n${hit.map((p) => `  ${p.name} (${p.id})`).join('\n')}`);
+        body = { kind: 'plugin', plugin: hit[0], pluginParams: Object.fromEntries((hit[0].params || []).map((pp) => [String(pp.id), pp.default])) };
       } else if (flags.to) {
         const hw = await resolvePhysicalOutput(flags.to);
         body = { kind: 'device', device: { id: hw.id, name: hw.name } };
@@ -437,6 +447,28 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     for (const d of phys.inputs) console.log(`  ${d.id.padEnd(24)} ${d.name}${d.virtual ? '  [virtual]' : ''}${d.hwId !== undefined ? `  (coreaudio ${d.hwId})` : ''}`);
     console.log('outputs:');
     for (const d of phys.outputs) console.log(`  ${d.id.padEnd(24)} ${d.name}${d.virtual ? '  [virtual]' : ''}${d.hwId !== undefined ? `  (coreaudio ${d.hwId})` : ''}`);
+  },
+
+  /** CLAP 插件目录（wavway plugins [--refresh] [--json] [filter]）。 */
+  async plugins({ flags, words }) {
+    const res = await api(`/api/plugins${flags.refresh ? '?refresh=1' : ''}`);
+    if (flags.json) return console.log(JSON.stringify(res, null, 2));
+    if (res.error) console.log(`扫描失败：${res.error}`);
+    let list = res.plugins || [];
+    if (words[0]) {
+      const q = words[0].toLowerCase();
+      list = list.filter((p) => `${p.name} ${p.vendor} ${p.id}`.toLowerCase().includes(q));
+    }
+    if (!list.length) {
+      console.log(res.error ? '' : '（未发现 CLAP 插件 —— 放入 ~/Library/Audio/Plug-Ins/CLAP 后 --refresh）');
+      return;
+    }
+    for (const p of list) {
+      const usable = (p.inChannels ?? 0) > 0 && (p.outChannels ?? 0) > 0;
+      console.log(`${p.name}${p.version ? `  v${p.version}` : ''}${p.vendor ? `  (${p.vendor})` : ''}`);
+      console.log(`  ${p.inChannels ?? '?'} 进 / ${p.outChannels ?? '?'} 出 · 参数 ${(p.params || []).length} 个 · ${usable ? '可用' : '无音频输入（乐器，暂不支持）'}`);
+      console.log(`  id: ${p.id}`);
+    }
   },
 
   async sysroute({ words, flags }) {

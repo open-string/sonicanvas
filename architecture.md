@@ -41,11 +41,16 @@
 
 ```
 wavway/
-├── native/ww-audio.swift      # Swift CoreAudio 助手（约 2100 行，两种角色）
+├── native/ww-audio.swift      # Swift CoreAudio 助手（约 2600 行，两种角色）
 │   ├── 一次性 CLI：list / processes / default[-input] / request-av /
 │   │   tap-permission / perm-status（无弹窗状态查询）/ graph-selftest /
-│   │   capture / play（调试用，与核协议能力重叠）
+│   │   plugin-scan / plugin-probe（CLAP 目录扫描与单包探测）/ capture / play
+│   │   （调试用，与核协议能力重叠）
 │   └── 常驻核 `core`：JSON 行协议，全部实时音频与系统状态查询
+├── native/clap_host.swift     # CLAP 插件宿主（约 700 行）：库缓存/实例生命周期/参数事件/
+│                              #   平面缓冲转换/端口布局（audio_ports_count=端口数！）/
+│                              #   子进程探测；MIT 头 vendor 于 native/clap/
+├── native/clap/               # CLAP 1.2.3 C 头文件（MIT；module.modulemap → import CLAP）
 ├── native/wavway-app.swift    # Wavway.app 壳（AppKit+WKWebView，约 300 行）：
 │                              #   拉起内嵌 Node daemon / 加载 GUI / 退出清理；
 │                              #   自管道模式捕获 SIGTERM/SIGHUP 走正常退出流程
@@ -61,6 +66,8 @@ wavway/
 │   │   │                 #   端点并发同步、事件翻译、遗留默认输入恢复、设备控制转发
 │   │   ├── physical.js   # 设备/应用表：核内存(core.devices/processes)优先，
 │   │   │                 #   否则一次性 helper；无核=空表（仅配置模式，无假设备）
+│   │   ├── plugins.js    # PluginCatalog：CLAP 目录服务（spawn plugin-scan 子进程、
+│   │   │                 #   TTL 缓存/并发去重/90s 看门狗；WAVWAY_PLUGIN_DIRS 覆盖目录）
 │   │   ├── perms.js      # TCC 权限查询/请求/系统设置深链（一次性 ww-audio 子进程）
 │   │   ├── util.js / wav.js
 │   ├── api/server.js     # HTTP+SSE：统一 {ok,data} 信封、SSE 广播、静态文件(no-cache)
@@ -131,6 +138,7 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | processor | `mixer` | inChannels 入 / **恒 1 出** | `params.inputGains[]` 每输入端口一条音量；全部输入**求和**到单输出 |
 | processor | `filter` | in 入 / channels 出 | `params.filterType: gain\|lowpass\|highpass, freq` |
 | processor | `recorder` | in 入 / 无出 | 录制输入总线为 WAV |
+| processor | `plugin` | inChannels 入 / channels 出 | `ref = {id:"clap:<path>#<id>", path, pluginId, name, vendor}`；`params.pluginParams {id→value}`（缺省=插件工厂默认）；同插件可多实例 |
 | output | `device` | channels 入 | `ref` 指输出侧；音量/静音=系统输出控制 |
 
 **v3 关键变化**：
@@ -194,6 +202,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET/POST/PATCH/DELETE /api/profiles[/:id][/nodes|/edges]` | 图 CRUD（PATCH profile 支持 `{active}` 生效切换；PATCH edge 支持 `{muted}`） |
 | `POST /api/profiles/:id/activate` | 激活（等价 PATCH {active:true}） |
 | `GET /api/physical?refresh=1` | 设备表（refresh 走核内 `core.devices`；无核=空表） |
+| `GET /api/plugins?refresh=1` | CLAP 插件目录（子进程扫描缓存：描述符/端口/参数/延迟；refresh 重扫） |
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
@@ -237,6 +246,72 @@ SSE → GUI 节流 500ms 刷新。
 
 **录音归因链**：`kAudioProcessPropertyIsRunningInput`('piri') + `Devices`(input scope,'pdv#')
 → `inputDeviceInfo[{id,name,channels,rate}]` → processes.changed → /api/apps → GUI 红色系统连线/端口数。
+
+## 4.5 插件系统（CLAP 第三方 DSP 节点）
+
+### 选型：CLAP（为什么不是 LV2 / VST3 / AU）
+
+| 格式 | 结论 | 依据 |
+|---|---|---|
+| **CLAP** | **采用** | MIT 许可（头文件 vendor 于 `native/clap/`）；纯 C99 ABI，dlopen 直载无需 SDK/COM；1.x 内 ABI 稳定（宿主按 1.2 编译可载任何 1.x 插件，实测 Dragonfly 报 1.1.1 正常加载）；参数=事件制（音频线程 sample-accurate）；DPF/JUCE 双生态都有 macOS 构建 |
+| AUv2 | 二期候选 | `AudioUnitRender` 可脱离 AVAudioEngine 拉流，但 AUv3（扩展进程）在 CLI daemon 中不可用；一期不做 |
+| LV2 | 排除 | 宿主负担重（urid:map 准必需 + worker/options 特性 + TTL 清单解析）；macOS 无分发约定、极少插件出 mac LV2 二进制 |
+| VST3 | 排除 | SDK 已 MIT（2025.10 起）但为 C++ COM 风格接口，Swift 无法直接 import，需自维护 C shim；四种里宿主成本最高 |
+
+### 结构（四层，崩溃隔离是主线）
+
+```
+GUI 插件 tab ──GET /api/plugins── PluginCatalog（Node，TTL 缓存/并发去重/90s 看门狗）
+                                        │ spawn 子进程（崩溃隔离）
+                                        ▼
+                   ww-audio plugin-scan（枚举目录）── 逐 bundle spawn ──▶ plugin-probe
+                   （~/Library/Audio/Plug-Ins/CLAP 等三目录；WAVWAY_PLUGIN_DIRS 覆盖）
+                                        │ 描述符+端口+参数+延迟 JSON
+（图编译） mix.set kind=plugin ──▶ Swift 核 PluginInstanceCache ──▶ ClapInstance
+                                        dlopen(.clap 内层二进制) → create/init/activate
+                                        音频线程 process()（平面缓冲 + 参数事件）
+```
+
+- **扫描与探测全部在子进程**：第三方插件初始化崩溃只损失该 bundle 的扫描结果（记 error 字段），
+  常驻核与 daemon 不受影响。单 bundle 探测 20s 超时，整体扫描 90s 看门狗（系统签名验证楔死等异常状态快速降级）。
+- **实例生命周期**（`PluginInstanceCache`）：mix.set 重编译时按**节点键**采纳复用（同 path+id 实例不重建——
+  滤波器状态/混响尾不中断），参数 diff 入队；退役实例延迟 1s 拆除（音频线程宽限，ARC 保证无 in-flight process）。
+- **线程契约**：实例创建/采纳在控制线程（stdin handle 线程 = CLAP 语义 main thread，thread-check 扩展据此实现）；
+  process() 只在 driveMix（driveLock 串行）内调用。**参数写入无 set_value**（CLAP 没有该 API）——
+  控制线程入 `pendingParams` 队列，音频线程每拍排空为 `clap_event_param_value` 事件经 in_events 递送。
+- **缓冲布局**：`audio_inputs/outputs_count` 是**端口数**非声道数（DPF 按端口索引 buffer 数组，多报即越界——
+  实测 SIGSEGV 根因）；主端口（index 0）承载图音频，多端口插件其余端口接静音 scratch；图声道 ↔ 主端口声道按序对齐。
+  交错图缓冲 ↔ 平面插件缓冲在 `processBlock` 内转换（后增益与 filter 节点同语义）。
+- **加载失败降级**：路径不存在/实例化失败 → 节点降级直通（copy + gain），mix.set 响应带 warnings + log 事件；
+  GUI 节点卡显示警示图标（目录中无此插件）。
+- **乐器插件**（0 音频输入端口）建节点被拒（无 MIDI 源，画布无法驱动）；GUI 列表隐藏并提示计数。
+
+### 数据面
+
+```
+Node { kind: 'plugin', ref: { id: 'clap:<path>#<pluginId>', path, pluginId, name, vendor, version },
+       channels: 主输出端口声道数, inChannels: 主输入端口声道数,
+       params: { ..., pluginParams: { '<paramId>': number } } }   // 缺省 = 插件工厂默认
+mix.set node: { kind: 'plugin', plugin: {path, id}, pluginParams, channels, inChannels, gain, muted }
+```
+
+同一插件可放多个节点（身份不按 ref 唯一，与 mixer 同规则）；参数 PATCH 合并语义（`{paramId: value}` 逐键更新）。
+
+### GUI
+
+- **插件 tab 两组**：内置（mixer/滤波器/录音机）+ 「CLAP 插件（第三方）」分组（名称/厂商/端口/参数数，
+  搜索过滤，重扫描按钮；乐器隐藏 + 计数提示；空态给安装目录指引）。
+- **插件节点卡**：`kind-plugin` 紫色系；头部=插件名（可重命名），副标=厂商 · N 进 M 出；参数按钮 + 音量行（后增益）
+  + 输出侧能量条；参数缺失警示角标。
+- **参数面板**（popover）：每参数一条滑杆（min..max，STEPPED 取整，READ_ONLY/HIDDEN 过滤，>64 折叠提示），
+  当前值 = pluginParams 覆盖 ?? 扫描默认；去抖 200ms PATCH。
+
+### 测试
+
+`test/plugin.test.js`（8 项密闭）：模型（端口元数据/乐器拒绝/参数过滤）、引擎（多实例/参数合并校验）、
+compileGraph（kind=plugin 编译）、PluginCatalog（假 helper 子进程扫描/缓存/find）、REST（/api/plugins + 建/改节点）。
+GUI 回归（gui-test）注入假目录断言：分组头/添加上画布/参数滑杆 PATCH 落库/乐器隐藏。
+真实 DSP：`graph-selftest` 带 plugin 节点跑 tone→插件→sink 的 RMS 验证（需真实 .clap）。
 
 ## 5. UI 设计
 
@@ -345,5 +420,5 @@ body
 
 ## 8. 测试结构
 
-`npm test`（76 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）。
+`npm test`（110 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`plugin`（插件系统密闭 9 项 + 真实 Dragonfly DSP 集成——本机装有 .clap 时执行，否则跳过）。
 `test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。

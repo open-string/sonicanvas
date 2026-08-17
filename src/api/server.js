@@ -26,6 +26,7 @@ async function pickAppBundleDialog() {
   }
 }
 import { createPerms } from '../core/perms.js';
+import { PluginCatalog } from '../core/plugins.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -92,6 +93,8 @@ const ROUTES = [
   ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.updateEdge(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
+  // CLAP 插件目录（扫描缓存；?refresh=1 强制重扫 —— 探测在子进程，插件崩溃不影响 daemon）
+  ['GET', /^\/api\/plugins$/, async (c) => ok(await c.plugins.list({ refresh: c.query.get('refresh') === '1' }))],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
   // 应用选择：body.path 直接解析（测试/CLI）；否则弹原生文件选择对话框（默认 /Applications）
   ['POST', /^\/api\/apps\/pick$/, async (c) => {
@@ -335,8 +338,9 @@ function fail(err, status) {
   return { status: code, body: JSON.stringify({ ok: false, error: err.message }) };
 }
 
-export function createApiServer({ engine, webRoot, hardware, homeDir, perms }) {
+export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins }) {
   const sseClients = new Set();
+  const pluginCatalog = plugins || new PluginCatalog();
 
   engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
   engine.on('levels', (levels) => broadcast('levels', levels));
@@ -401,6 +405,7 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms }) {
         hardware,
         homeDir,
         perms,
+        plugins: pluginCatalog,
         query: url.searchParams,
         params: null,
         profile() {
@@ -460,7 +465,7 @@ function respond(res, result) {
 }
 
 /** Convenience: create engine + server bound to a port. */
-export async function startServer({ port = 7788, host = '127.0.0.1', home, webRoot, useHardware = true, helperCmd, autolife = true }) {
+export async function startServer({ port = 7788, host = '127.0.0.1', home, webRoot, useHardware = true, helperCmd, autolife = true, plugins }) {
   const engine = new RoutingEngine({ home });
   const root = webRoot || new URL('../../web/', import.meta.url).pathname;
   const cmd = helperCmd || defaultHelperCmd(new URL('../..', import.meta.url).pathname);
@@ -474,7 +479,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
       core.stop();
     }
   }
-  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd) });
+  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd), plugins });
   // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭/调宽限）
   if (hardware && autolife) {
     const life = new AutoLife(engine, hardware, {

@@ -1,5 +1,27 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v11.0（CLAP 插件系统 · 2026-08-18）**：
+> - **通用音频插件落地（CLAP）**：Swift 核内宿主（`native/clap_host.swift`，vendor MIT 头于 `native/clap/`）
+>   —— dlopen(.clap 内层二进制) → factory → create/init/activate → 图内 `process()`（平面缓冲 +
+>   参数事件）；实例按节点键跨 mix.set 采纳复用（重编译不打断混响尾），退役延迟 1s 拆除。
+>   控制面 `kind=plugin` 节点 + `/api/plugins` 目录（子进程扫描，崩溃隔离）+ GUI 插件 tab 第三方分组、
+>   节点卡参数面板。测试 96→110（插件密闭 9 + 真实 Dragonfly DSP 集成 1）；模拟用户评估 9/9（真核）。
+> - **实测要点（选型+宿主契约的坑）**：
+>   1. `clap_plugin_params` **没有 set_value** —— 参数只能以 `clap_event_param_value` 事件经
+>      process() in_events 递送（控制线程入队、音频线程排空）；CLAP 1.2 头文件里翻不到 set_value 是对的。
+>   2. `clap_process.audio_inputs_count` 是**端口数**不是声道数（DPF 按端口索引 buffer 数组，
+>      误传声道数 = 越界读栈 = SIGSEGV，本次唯一真实崩溃根因；参照 minihost 写 `1` 才对上）。
+>   3. `start_processing/reset` 是 [audio-thread] 语义，控制线程直调会被 JUCE thread-check 记
+>      host-misbehaving（实测 Airwindows）—— start_processing 已改首次 processBlock 懒调用。
+>   4. 选型：CLAP（纯 C ABI/MIT/事件制参数）> AUv2（二期可选）>> LV2（mac 无分发约定+宿主负担重）、
+>      VST3（C++ COM 接口 Swift 无法 import）。
+> - **环境坑重演（v10.10 同族，本次连环触发）**：swiftc 原地覆盖 /tmp 测试二进制 → syspolicyd 校验
+>   楔死全部**新派生进程**（dlopen/chromium.launch/sample 均 U 态挂死，SIGKILL 无效）——
+>   **恢复 = `codesign -f -s - <binary>`**。本次教训：/tmp 反复编译同一文件名即触发（不止 bin/ 原地覆盖）；
+>   chromium 一旦楔死**重签也救不回**（机器需重启），故 GUI 浏览器回归本轮未能执行
+>   （脚本已就绪：gui-test 注入假插件目录 + 9 项插件断言，环境恢复后 `npm run test:gui` 即验）。
+>   排障思路沉淀：进程 U 态 + 无 crash report + curl daemon 不响应 → 先查签名校验楔死，别急着怪代码。
+>
 > **v10.11（收尾轮 · 2026-08-17）**：
 > - 测试补齐：`/api/record/files`（排序/非 wav 排除/穿越拒绝）与 `userHidden TTL` 直测 —— 后端
 >   88→96 项；修正 autolife 头注释与实现/README 一致（60s TTL，非「本会话」）。

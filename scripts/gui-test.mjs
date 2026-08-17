@@ -56,12 +56,36 @@ async function loadPlaywright() {
 let daemonUrl = process.env.BASE || null;
 let cleanupServer = null;
 
+/** 假 CLAP 插件元数据（GUI 插件 tab / 参数面板断言用）。 */
+const FAKE_PLUGIN = {
+  path: '/fake/plugins/Gain.clap',
+  id: 'com.fake.gain',
+  name: 'Fake Gain',
+  vendor: 'FakeLabs',
+  version: '1.2.3',
+  inChannels: 2,
+  outChannels: 2,
+  latency: 64,
+  params: [
+    { id: 101, name: 'Gain', module: '', min: 0, max: 2, default: 1, flags: 0 },
+    { id: 102, name: 'Mix', module: '', min: 0, max: 1, default: 0.5, flags: 0 },
+  ],
+};
+
 if (!daemonUrl) {
   const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
+  const { PluginCatalog } = await import(pathToFileURL(join(ROOT, 'src', 'core', 'plugins.js')).href);
   const home = mkdtempSync(join(tmpdir(), 'wavway-gui-'));
   const HELPER = [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')];
+  // 密闭插件目录：注入假扫描（真实扫描要 spawn bin/ww-audio，密闭环境不走）
+  const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
+  catalog._scan = async () => {
+    const result = { plugins: [FAKE_PLUGIN, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
+    catalog._cache = result;
+    return result;
+  };
   const { server, url, engine } = await startServer({
-    port: 0, home, webRoot: join(ROOT, 'web'), helperCmd: HELPER,
+    port: 0, home, webRoot: join(ROOT, 'web'), helperCmd: HELPER, plugins: catalog,
   });
   daemonUrl = url;
   seedDemo(engine);
@@ -86,12 +110,14 @@ function seedDemo(engine) {
   const idleApp = engine.addNode(p.id, { kind: 'application', app: 'IdleApp', pinned: true, x: 60, y: 540 });
   seedIdleAppId = idleApp.id;
   seedDemoProfileId = p.id;
+  const plug = engine.addNode(p.id, { kind: 'plugin', plugin: FAKE_PLUGIN, pluginParams: { 101: 1, 102: 0.5 }, pinned: true, x: 420, y: 760 });
   void rec;
   engine.addEdge(p.id, { from: { node: mic.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: out.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: flt.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: flt.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
   engine.addEdge(p.id, { from: { node: idleApp.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 未播放 → 虚线
+  engine.addEdge(p.id, { from: { node: plug.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 插件进混音器
 }
 
 /* ---------------- 3. 断言与截图 ---------------- */
@@ -169,7 +195,44 @@ await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(300);
 const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
 ok('[弹层] 插件列表', pluginNames.join(',').includes('Mixer'), pluginNames.join(','));
-await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png') });
+await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png' )});
+
+/* ---- 插件（CLAP 第三方）：分组 + 乐器隐藏 + 添加上画布 + 参数面板 ---- */
+const clapGroup = await page.locator('.pop-group').innerText();
+ok('[插件] CLAP 分组头', /CLAP/i.test(clapGroup), clapGroup);
+const clapRow = page.locator('[data-action="add-clap"]');
+ok('[插件] 第三方插件行', (await clapRow.count()) === 1 && (await clapRow.innerText()).includes('Fake Gain'));
+ok('[插件] 乐器（0 输入）被隐藏', !(await page.locator('[data-action="add-clap"]').allTextContents()).join('').includes('Synth'));
+ok('[插件] 乐器隐藏计数提示', /1 instrument/.test(await page.locator('.pop-hint').allTextContents().join(' ')));
+await clapRow.click();
+await page.waitForTimeout(900);
+const plugCard = await page.locator('.pnode.kind-plugin').count();
+ok('[插件] 点击添加 → 插件节点上画布', plugCard >= 2, String(plugCard)); // 种子 1 + 新增 1
+// 参数面板：按钮打开 → 滑杆行 → 拖动 → PATCH 落到引擎
+await page.locator('.pnode.kind-plugin [data-action="plug-params"]').first().click();
+await page.waitForTimeout(500);
+const ppRows = await page.locator('.popover .pp-row').count();
+ok('[插件] 参数面板滑杆行', ppRows === 2, String(ppRows));
+await page.screenshot({ path: join(SHOT_DIR, 'plugin-params.png') });
+const slider = page.locator('.popover .pp-row input[type="range"]').first();
+await slider.focus();
+const plugNodeRes = await page.evaluate(async () => {
+  const snap = await (await fetch('/api/profiles')).json();
+  const p = snap.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'plugin'));
+  return p.nodes.filter((n) => n.kind === 'plugin').map((n) => ({ id: n.id, params: n.params.pluginParams }));
+});
+const targetNode = plugNodeRes[plugNodeRes.length - 1]; // 新增的是最后一个
+const before101 = targetNode.params['101'];
+await slider.fill('1.5');
+await page.waitForTimeout(900); // 去抖 PATCH + SSE
+const after101 = await page.evaluate(async (nid) => {
+  const snap = await (await fetch('/api/profiles')).json();
+  const p = snap.data.profiles.find((x) => x.nodes.some((n) => n.id === nid));
+  return p.nodes.find((n) => n.id === nid).params.pluginParams;
+}, targetNode.id);
+ok('[插件] 参数滑杆 → PATCH 落库', Number(after101['101']) === 1.5, JSON.stringify({ before: before101, after: after101 }));
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
 
 /* 应用 tab：系统声音捕获入口已移除；未运行应用可从文件系统添加 */
 await page.click('.seg [data-action="add-tab"][data-tab="app"]');

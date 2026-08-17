@@ -29,6 +29,7 @@ export const ICON = {
   flow: I('<circle cx="5.5" cy="12" r="2.3"/><circle cx="18.5" cy="5.5" r="2.3"/><circle cx="18.5" cy="18.5" r="2.3"/><path d="M7.8 12h4.4c1.5 0 1.7-6.5 4-6.5M7.8 12h4.4c1.5 0 1.7 6.5 4 6.5"/>'),
   filter: I('<path d="M4 5h16l-6.2 7.4v5.1L10.2 20v-7.6L4 5z"/>'),
   folder: I('<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h3.6a1.5 1.5 0 0 1 1.1.5l1 1.2H19A1.5 1.5 0 0 1 20.5 8.7v8A1.5 1.5 0 0 1 19 18.2H5a1.5 1.5 0 0 1-1.5-1.5z"/>'),
+  knobs: I('<path d="M6 4v6.5"/><circle cx="6" cy="13.5" r="2.6"/><path d="M12 4v2.5"/><circle cx="12" cy="9.5" r="2.6"/><path d="M18 4v10.5"/><circle cx="18" cy="17.5" r="2.6"/><path d="M6 20v-1M12 20v-4.5"/>'),
 };
 
 export const kindIcon = {
@@ -38,6 +39,7 @@ export const kindIcon = {
   mixer: ICON.flow,
   filter: ICON.filter,
   recorder: ICON.rec,
+  plugin: ICON.knobs,
   device: ICON.speaker,
 };
 

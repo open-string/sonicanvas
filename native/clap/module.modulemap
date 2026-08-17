@@ -1,0 +1,4 @@
+module CLAP {
+    header "include/clap/clap.h"
+    export *
+}

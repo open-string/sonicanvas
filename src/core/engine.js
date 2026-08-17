@@ -231,6 +231,20 @@ export class RoutingEngine extends EventEmitter {
     if (patch.freq !== undefined && node.kind === 'filter') {
       p.freq = Math.min(20000, Math.max(20, Number(patch.freq) || 20));
     }
+    if (patch.pluginParams !== undefined && node.kind === 'plugin') {
+      // 合并式更新：{paramId: value}（value 有限数；未知 id 由核侧按插件元数据忽略/钳制）
+      const next = { ...(p.pluginParams || {}) };
+      const entries = patch.pluginParams;
+      if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+        throw new Error('pluginParams must be an object of {paramId: number}');
+      }
+      for (const [k, v] of Object.entries(entries)) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) throw new Error(`pluginParams[${k}] must be a finite number`);
+        next[k] = n;
+      }
+      p.pluginParams = next;
+    }
     if (patch.x !== undefined) node.x = Math.round(Number(patch.x) || 0);
     if (patch.y !== undefined) node.y = Math.round(Number(patch.y) || 0);
     if (patch.channels !== undefined && node.kind !== 'mixer') {

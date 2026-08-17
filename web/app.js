@@ -34,6 +34,7 @@ const state = {
   recordings: [],
   levels: {},
   addTab: 'device',
+  plugins: null, // /api/plugins 扫描结果：{plugins: [...], error} | null=未加载
   perms: null, // /api/permissions：{available, mic, audioCapture}
 };
 
@@ -144,6 +145,7 @@ const METER_BUS = {
   mixer: 'out',
   filter: 'out',
   recorder: 'in',
+  plugin: 'out',
   device: 'in',
 };
 
@@ -222,7 +224,7 @@ function reportGuiError(err) {
 /* ---------------- data ---------------- */
 
 async function loadAll() {
-  const [snap, physical, apps, hardware, sysAudio, recs, perms, health] = await Promise.all([
+  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, plugins] = await Promise.all([
     api('GET', '/api/profiles'),
     api('GET', '/api/physical'),
     api('GET', '/api/apps'),
@@ -231,6 +233,7 @@ async function loadAll() {
     api('GET', '/api/record/status').catch(() => []),
     api('GET', '/api/permissions').catch(() => null),
     api('GET', '/api/health').catch(() => null),
+    api('GET', '/api/plugins').catch(() => null),
   ]);
   applySnapshot(snap);
   state.physical = physical;
@@ -240,6 +243,7 @@ async function loadAll() {
   state.recordings = recs || [];
   state.perms = perms;
   state.appVersion = health?.appVersion || null;
+  state.plugins = plugins;
   ensureSelection();
 }
 
@@ -793,6 +797,17 @@ function procNodeHtml(n) {
         <input type="range" min="20" max="20000" step="10" value="${n.params.freq ?? 1000}" data-action="filter-freq" data-node="${n.id}"
           style="--fill:${((Math.log10((n.params.freq ?? 1000) / 20)) / 3 * 100).toFixed(0)}%" aria-label="${t('filter.freq')}" />
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
+      </div>`;
+  } else if (n.kind === 'plugin') {
+    // 第三方 CLAP 插件：厂商/版本副标 + 参数面板入口；音量=后增益（与滤波器同位）
+    const meta = (state.plugins?.plugins || []).find((x) => x.path === n.ref?.path && x.id === n.ref?.pluginId);
+    sub = `${n.ref?.vendor ? esc(n.ref.vendor) + ' · ' : ''}${t('plugin.sub', { i: n.inChannels, o: n.channels })}`;
+    body = `
+      <div class="card-controls">
+        <button class="btn sm" data-action="plug-params" data-node="${n.id}" aria-label="${t('plugin.paramsBtn')}">
+          ${ICON.knobs} ${t('plugin.paramsBtn')}
+        </button>
+        ${meta ? '' : `<span class="pp-miss" title="${t('plugin.metaMissing')}">${ICON.warn}</span>`}
       </div>`;
   } else if (n.kind === 'recorder') {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
@@ -1853,6 +1868,60 @@ async function openAddPopover(selector, tab) {
   if (search) search.focus();
 }
 
+/** 插件节点参数面板：每个参数一条滑杆（min..max，步进参数取整），
+ *  当前值 = 节点 pluginParams 覆盖 ?? 扫描默认；去抖 PATCH。 */
+function openPluginParamsPopover(node, anchor) {
+  const scanned = (state.plugins?.plugins || []);
+  const meta = scanned.find((x) => x.path === node.ref?.path && x.id === node.ref?.pluginId);
+  const params = (meta?.params || []).filter((pp) => !(pp.flags & (1 << 3))).slice(0, 64); // READ_ONLY 隐藏
+  const el = openPopoverBase({
+    anchor, selector: `[data-action="plug-params"][data-node="${node.id}"]`, kind: 'plugparams',
+    ariaLabel: t('plugin.paramsTitle', { name: nodeLabel(node) }),
+    render: (el) => {
+      const vals = node.params.pluginParams || {};
+      const row = (pp) => {
+        const stepped = (pp.flags & 1) !== 0; // CLAP_PARAM_IS_STEPPED
+        const min = pp.min ?? 0;
+        const max = pp.max ?? 1;
+        const cur = vals?.[String(pp.id)] ?? pp.default ?? min;
+        const pctv = max > min ? ((cur - min) / (max - min) * 100).toFixed(1) : 0;
+        const label = stepped ? String(Math.round(cur)) : fmtParamVal(cur);
+        return `
+        <div class="pp-row">
+          <span class="pp-name" title="${esc(pp.module ? pp.module + '/' + pp.name : pp.name)}">${esc(pp.name)}</span>
+          <input type="range" min="${min}" max="${max}" step="${stepped ? 1 : (max - min) / 200}" value="${cur}"
+            data-action="plug-param" data-node="${node.id}" data-param="${pp.id}"
+            style="--fill:${pctv}%" aria-label="${esc(pp.name)}" />
+          <span class="pp-val">${esc(label)}</span>
+        </div>`;
+      };
+      el.innerHTML = `
+        <div class="pop-head">
+          <div class="pop-title">${ICON.knobs} ${esc(nodeLabel(node))}</div>
+          ${meta?.version ? `<div class="pp-ver">${esc(meta.vendor || '')}${meta.vendor && meta.version ? ' · ' : ''}${esc(meta.version || '')}${meta.latency ? ` · ${t('plugin.latency', { n: meta.latency })}` : ''}</div>` : ''}
+        </div>
+        <div class="pop-body pp-body">
+          ${params.length ? params.map(row).join('') : `<div class="pop-empty">${t('plugin.noParams')}</div>`}
+          ${(meta?.params || []).length > params.length ? `<div class="pop-hint">${t('plugin.moreParams', { n: (meta.params || []).length - params.length })}</div>` : ''}
+          ${!meta ? `<div class="pop-hint">${t('plugin.metaMissing')}</div>` : ''}
+        </div>`;
+      const first = $('input[type="range"]', el) || $('[role="button"]', el);
+      if (first) first.focus();
+    },
+  });
+  return el;
+}
+
+/** 插件参数值展示（位数自适应：整数不带小数）。 */
+function fmtParamVal(v) {
+  if (!Number.isFinite(v)) return '?';
+  const a = Math.abs(v);
+  if (a >= 1000) return String(Math.round(v));
+  if (a >= 100) return String(Math.round(v * 10) / 10);
+  if (a >= 1) return String(Math.round(v * 100) / 100);
+  return String(Math.round(v * 1000) / 1000);
+}
+
 function closePopover() {
   if (popover) {
     const a = $(popover.selector);
@@ -1921,8 +1990,33 @@ function addBodyHtml() {
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
     ].filter(([, , desc]) => desc.toLowerCase().includes(q));
-    return `${meta.map(([k, icon, desc, tint]) =>
-      popoverRow({ icon, tint, name: kindLabel(k), meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('')}`
+    // 第三方 CLAP 插件（~/Library/Audio/Plug-Ins/CLAP 等目录扫描；乐器无音频输入不可加）
+    const scanned = state.plugins;
+    const third = (scanned?.plugins || [])
+      .filter((x) => (x.inChannels ?? 0) > 0 && (x.outChannels ?? 0) > 0)
+      .filter((x) => `${x.name} ${x.vendor} ${x.id}`.toLowerCase().includes(q));
+    const instruments = (scanned?.plugins || []).length - third.length;
+    const clapHtml = () => {
+      if (!scanned) return `<div class="pop-group">${t('add.clapGroup')}</div><div class="pop-empty">${t('add.clapUnavailable')}</div>`;
+      let html = `<div class="pop-group"><span>${t('add.clapGroup')}</span>
+        <button class="btn icon sm" data-action="plugins-refresh" title="${t('add.clapRefresh')}" aria-label="${t('add.clapRefresh')}">${ICON.gear}</button></div>`;
+      if (scanned.error) return html + `<div class="pop-empty">${t('add.clapScanError', { msg: scanned.error })}</div>`;
+      if (!third.length) {
+        return html + `<div class="pop-empty">${t('add.clapEmpty')}
+          <div class="pop-hint">${t('add.clapDirHint')}</div></div>`;
+      }
+      html += third.map((x) => popoverRow({
+        icon: ICON.knobs, tint: 'var(--kind-plugin)', name: x.name,
+        meta: `${x.vendor ? esc(x.vendor) + ' · ' : ''}${x.inChannels}→${x.outChannels} · ${t('add.clapParams', { n: (x.params || []).length })}`,
+        state: 'plus',
+        data: { 'data-action': 'add-clap', 'data-path': esc(x.path), 'data-id': esc(x.id) },
+      })).join('');
+      if (instruments > 0) html += `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>`;
+      return html;
+    };
+    return `${meta.length ? meta.map(([k, icon, desc, tint]) =>
+      popoverRow({ icon, tint, name: kindLabel(k), meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('') : ''}
+      ${q && !third.length ? '' : clapHtml()}`
       || `<div class="pop-empty">${t('add.noPlugin')}</div>`;
   }
   if (state.addTab === 'app') {
@@ -2284,6 +2378,41 @@ document.addEventListener('click', async (e) => {
     });
     return;
   }
+  if (action === 'add-clap') {
+    closePopover();
+    await doAction(async () => {
+      const scanned = state.plugins?.plugins || [];
+      const meta = scanned.find((x) => x.path === el.dataset.path && x.id === el.dataset.id);
+      if (!meta) throw new Error(t('add.clapUnavailable'));
+      const idx = p.nodes.filter((n) => n.type === 'processor').length;
+      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
+      // 参数默认值取扫描元数据（插件工厂默认）
+      const defaults = Object.fromEntries((meta.params || []).map((pp) => [String(pp.id), pp.default]));
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, {
+        kind: 'plugin', plugin: meta, pluginParams: defaults, pinned: true, x: spot.x, y: spot.y,
+      });
+      toast(t('toast.addPlugin', { name: esc(meta.name) }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+    });
+    return;
+  }
+  if (action === 'plugins-refresh') {
+    e.stopPropagation();
+    await doAction(async () => {
+      state.plugins = null;
+      render();
+      state.plugins = await api('GET', '/api/plugins?refresh=1');
+      if (popover?.kind === 'add') refreshPopoverBody();
+      render();
+    });
+    return;
+  }
+  if (action === 'plug-params') {
+    const node = p?.nodes.find((n) => n.id === el.dataset.node);
+    if (node) openPluginParamsPopover(node, el);
+    return;
+  }
   if (popover && !e.target.closest('.popover')) closePopover();
 
   if (action === 'open-add') { await openAddPopover('[data-action="open-add"]'); return; }
@@ -2472,6 +2601,26 @@ document.addEventListener('input', (e) => {
     el._t = setTimeout(async () => {
       await doAction(() => api('POST', '/api/devices/control', { hwId, scope, volume: Number(el.value) / 100 }));
     }, 180);
+    return;
+  }
+  if (el.dataset.action === 'plug-param') {
+    // 插件参数滑杆：即时标签 + 去抖 PATCH（pluginParams 合并语义）
+    const row = el.closest('.pp-row');
+    const val = row && row.querySelector('.pp-val');
+    const raw = Number(el.value);
+    const stepped = Number(el.step) >= 1;
+    if (val) val.textContent = stepped ? String(Math.round(raw)) : fmtParamVal(raw);
+    const min = Number(el.min) || 0;
+    const max = Number(el.max) || 1;
+    el.style.setProperty('--fill', (max > min ? ((raw - min) / (max - min) * 100).toFixed(1) : 0) + '%');
+    clearTimeout(el._t);
+    el._t = setTimeout(async () => {
+      const p = selectedProfile();
+      if (!p) return;
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, {
+        pluginParams: { [el.dataset.param]: raw },
+      }));
+    }, 200);
     return;
   }
   if (el.dataset.action === 'mixgain') {

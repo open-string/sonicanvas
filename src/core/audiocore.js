@@ -491,6 +491,11 @@ export class AudioCore {
       } else if (node.kind === 'filter') {
         core.kind = 'filter';
         core.filter = { type: node.params.filterType || 'gain', freq: Math.round(node.params.freq || 1000) };
+      } else if (node.kind === 'plugin') {
+        // 第三方 CLAP 插件：核内 dlopen 实例化（按节点键采纳复用，参数 diff 事件递送）
+        core.kind = 'plugin';
+        core.plugin = { path: node.ref?.path, id: node.ref?.pluginId };
+        core.pluginParams = node.params.pluginParams || {};
       } else if (node.kind === 'recorder') {
         core.kind = 'recorder';
       } else {

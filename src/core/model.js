@@ -5,7 +5,7 @@ export const CONFIG_VERSION = 3;
 
 /** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）。 */
 export const SOURCE_KINDS = ['input', 'application', 'system'];
-export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder'];
+export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder', 'plugin'];
 export const OUTPUT_KINDS = ['device'];
 export const NODE_KINDS = [...SOURCE_KINDS, ...PROCESSOR_KINDS, ...OUTPUT_KINDS];
 
@@ -16,6 +16,7 @@ export const KIND_TYPE = {
   mixer: 'processor',
   filter: 'processor',
   recorder: 'processor',
+  plugin: 'processor',
   device: 'output',
 };
 
@@ -26,6 +27,7 @@ export const KIND_LABEL = {
   mixer: '混音器',
   filter: '滤波器',
   recorder: '录音机',
+  plugin: '音频插件',
   device: '输出设备',
 };
 
@@ -67,16 +69,23 @@ export function createNode(spec = {}) {
   const kind = spec.kind;
   if (!NODE_KINDS.includes(kind)) throw new Error(`node kind must be one of ${NODE_KINDS.join(', ')}`);
   const type = KIND_TYPE[kind];
+  const pluginSpec = kind === 'plugin' ? (spec.plugin || spec.ref) : null;
+  if (kind === 'plugin' && (!pluginSpec || !pluginSpec.path || !pluginSpec.id)) {
+    throw new Error('plugin node requires plugin {path, id}');
+  }
 
   // mixer：全部输入端口混到唯一输出端口（单声道总线）
   const ch = kind === 'mixer'
     ? (spec.channels === undefined || Number(spec.channels) === 1 ? 1 : null)
-    : channelsOk(spec.channels ?? 2);
+    : channelsOk(spec.channels ?? (kind === 'plugin' ? (pluginSpec.outChannels ?? 2) : 2));
   if (!ch) throw new Error(kind === 'mixer' ? 'mixer 输出端口恒为 1（全部输入混到单输出）' : `channels must be an integer between 1 and ${MAX_CHANNELS}`);
   let inChannels = 0;
   if (type === 'processor') {
-    // 滤波器按声道逐一处理，输入声道数固定等于输出声道数
-    inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? (kind === 'mixer' ? 4 : ch)));
+    if (kind === 'plugin' && Number(pluginSpec.inChannels) === 0) {
+      throw new Error('该插件没有音频输入端口（乐器插件需要 MIDI，暂不支持）');
+    }
+    // 滤波器按声道逐一处理，输入声道数固定等于输出声道数；插件端口数来自扫描元数据
+    inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? (kind === 'mixer' ? 4 : (kind === 'plugin' ? (pluginSpec.inChannels ?? ch) : ch))));
     if (!inChannels) throw new Error(`inChannels must be an integer between 1 and ${MAX_CHANNELS}`);
   } else if (kind === 'application') {
     // 应用节点常驻输入端口：连线进入 = 送音给正在录音的应用（经虚拟输入设备）
@@ -96,6 +105,17 @@ export function createNode(spec = {}) {
     if (spec.muteOriginal !== undefined) ref.muteOriginal = !!spec.muteOriginal;
   } else if (kind === 'system') {
     ref = spec.ref && spec.ref.id ? { ...spec.ref } : { id: 'system', name: '系统音频' };
+  } else if (kind === 'plugin') {
+    // 第三方 CLAP 插件：ref 记 path + pluginId（核内 dlopen 实例化）。
+    // 同一插件可放多个节点（身份不按 ref 唯一 —— 与 mixer 同规则）。
+    ref = {
+      id: `clap:${pluginSpec.path}#${pluginSpec.id}`,
+      name: spec.name || pluginSpec.name || pluginSpec.id,
+      path: pluginSpec.path,
+      pluginId: pluginSpec.id,
+      vendor: pluginSpec.vendor || '',
+      version: pluginSpec.version || '',
+    };
   }
 
   const params = {
@@ -111,8 +131,17 @@ export function createNode(spec = {}) {
     params.filterType = FILTER_TYPES.includes(spec.filterType) ? spec.filterType : 'gain';
     params.freq = clamp(spec.freq ?? 1000, 20, 20000);
   }
-  if (kind === 'mixer' || kind === 'filter' || kind === 'recorder') {
-    params.name = String(spec.name || KIND_LABEL[kind]).trim();
+  if (kind === 'mixer' || kind === 'filter' || kind === 'recorder' || kind === 'plugin') {
+    params.name = String(spec.name || (kind === 'plugin' ? ref.name : KIND_LABEL[kind])).trim();
+  }
+  if (kind === 'plugin') {
+    // 插件参数值表：{paramId(字符串): number}。默认值集合由 GUI 从扫描元数据带入。
+    params.pluginParams = {};
+    const src = spec.pluginParams || {};
+    for (const [k, v] of Object.entries(src)) {
+      const n = Number(v);
+      if (Number.isFinite(n)) params.pluginParams[k] = n;
+    }
   }
   if (kind === 'mixer') {
     // 每个输入端口一条音量（0..1）；长度不足自动补齐

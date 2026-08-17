@@ -19,7 +19,6 @@ func check(_ err: OSStatus, _ what: String) {
     if err != noErr { die("ww-audio: \(what) failed (OSStatus \(err))") }
 }
 
-signal(SIGPIPE, SIG_IGN)
 
 func makeFormat(channels: UInt32, rate: Float64) -> AudioStreamBasicDescription {
     return AudioStreamBasicDescription(
@@ -531,10 +530,10 @@ final class BiquadState {
     var z2: Float32 = 0
 }
 
-/// mix.set v2 图节点：源（拉取流）/ 处理（mixer·filter·virtual）/ 终端（sink·recorder）。
+/// mix.set v2 图节点：源（拉取流）/ 处理（mixer·filter·plugin）/ 终端（sink·recorder）。
 final class MixNode {
     let key: String
-    let kind: String // "source" | "mixer" | "filter" | "virtual" | "sink" | "recorder"
+    let kind: String // "source" | "mixer" | "filter" | "plugin" | "virtual" | "sink" | "recorder"
     let channels: Int
     let inChannels: Int
     var gain: Float32
@@ -547,6 +546,8 @@ final class MixNode {
     var inputGains: [Float32] = [] // mixer 每输入端口一条音量（缺省 1.0）
     var bq = (b0: Float32(1), b1: Float32(0), b2: Float32(0), a1: Float32(0), a2: Float32(0))
     var biquads: [BiquadState] = []
+    var pluginInst: ClapInstance? // plugin 节点：CLAP 实例（实例缓存所有权的强引用副本）
+    var pluginError: String? // 加载失败原因（节点降级直通）
     var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int)] = []
 
     init(key: String, kind: String, channels: Int, inChannels: Int, gain: Float32, muted: Bool, mono: Bool) {
@@ -784,7 +785,13 @@ final class CoreSession: @unchecked Sendable {
         case "mix.set":
             let g = parseGraph(params)
             lock.lock(); graph = g; lock.unlock()
-            respond(id, result: ["nodes": g.order.count])
+            let warnings = g.order.compactMap { node -> String? in
+                node.pluginError.map { "\(node.key): \($0)" }
+            }
+            respond(id, result: warnings.isEmpty ? ["nodes": g.order.count] : ["nodes": g.order.count, "warnings": warnings])
+            if !warnings.isEmpty {
+                emit(["event": "log", "data": ["msg": "plugin 降级直通: " + warnings.joined(separator: "; ")]])
+            }
         case "record.start":
             let key = params["key"] as? String ?? "rec"
             let device = params["device"] as? String ?? ""
@@ -857,6 +864,19 @@ final class CoreSession: @unchecked Sendable {
                 node.filterType = f["type"] as? String ?? "gain"
                 node.filterFreq = (f["freq"] as? NSNumber)?.doubleValue ?? 1000
             }
+            // plugin 节点：实例缓存按节点键采纳/新建（失败降级直通 + 记错，不阻塞整图）
+            if let pl = n["plugin"] as? [String: Any],
+               let path = pl["path"] as? String, let plid = pl["id"] as? String {
+                var params: [UInt32: Double] = [:]
+                if let pp = n["pluginParams"] as? [String: Any] {
+                    for (k, v) in pp { if let idNum = UInt32(k), let num = v as? NSNumber { params[idNum] = num.doubleValue } }
+                }
+                let inst = PluginInstanceCache.shared.acquire(nodeKey: key, path: path, pluginID: plid, params: params)
+                node.pluginInst = inst
+                if inst == nil {
+                    node.pluginError = "加载失败: \(path)"
+                }
+            }
             // RBJ biquad 系数（Q = 0.707；gain 类型为直通）
             let f0 = min(max(node.filterFreq, 20), 24000)
             let w0 = 2 * Double.pi * f0 / 48000.0
@@ -898,6 +918,7 @@ final class CoreSession: @unchecked Sendable {
             order.append(n)
         }
         for n in nodes { visit(n) }
+        PluginInstanceCache.shared.reconcile(activeKeys: Set(nodes.filter { $0.kind == "plugin" }.map { $0.key }))
         return MixGraph(order: order)
     }
 
@@ -1043,6 +1064,21 @@ final class CoreSession: @unchecked Sendable {
                         st.z2 = node.bq.b2 * x - node.bq.a2 * y
                         outBuf[f * D + c] = y
                     }
+                }
+                hasOut = true
+            } else if node.kind == "plugin" {
+                // CLAP 插件：交错 → 平面 → plugin.process → 交错（后增益；失败直通）
+                outBuf = [Float32](repeating: 0, count: frames * D)
+                if let inst = node.pluginInst {
+                    inBuf.withUnsafeBufferPointer { inPtr in
+                        outBuf.withUnsafeMutableBufferPointer { outPtr in
+                            inst.processBlock(inBuf: inCh > 0 ? inPtr.baseAddress : nil, inCh: inCh,
+                                              outBuf: outPtr.baseAddress!, outCh: D, frames: frames, gain: gain)
+                        }
+                    }
+                } else {
+                    let n = min(inCh, D)
+                    for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }
                 }
                 hasOut = true
             } else if node.kind == "mixer" {
@@ -1827,10 +1863,15 @@ func runGraphSelftest() {
         nodes[i]["source"] = key
     }
     params["nodes"] = nodes
+    if getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] applying graph\n".data(using: .utf8)!) }
     _ = session.applyGraphParams(params)
+    if getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] graph applied\n".data(using: .utf8)!) }
     let ticks = max(1, (obj["ticks"] as? NSNumber)?.intValue ?? 100)
     let frames = max(1, (obj["frames"] as? NSNumber)?.intValue ?? 480)
-    for _ in 0..<ticks { session.driveMix(frames: frames) }
+    for t in 0..<ticks {
+        session.driveMix(frames: frames)
+        if t == 0 && getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] first tick done\n".data(using: .utf8)!) }
+    }
     let snap = session.meterSnapshot()
     if let out = try? JSONSerialization.data(withJSONObject: snap) {
         FileHandle.standardOutput.write(out)
@@ -2326,194 +2367,209 @@ func runLoopbackTest(deviceID: AudioDeviceID) {
 
 /* -------------------------------- main -------------------------------- */
 
-let args = CommandLine.arguments
-guard args.count >= 2 else { die("usage: ww-audio <list|processes|perm-status|tap|tap-permission|capture|play|check|vol|fmt|default|loop> ...") }
-switch args[1] {
-case "list":
-    listDevices()
-case "capture":
-    guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
-        die("usage: ww-audio capture <deviceId> <channels> <rate>")
-    }
-    runCapture(deviceID: AudioDeviceID(id), channels: ch, rate: rate)
-case "request-av":
-    // Explicit TCC request via AVFoundation — always shows the prompt.
-    let sem = DispatchSemaphore(value: 0)
-    var granted = false
-    AVCaptureDevice.requestAccess(for: .audio) { ok in
-        granted = ok
-        sem.signal()
-    }
-    _ = sem.wait(timeout: .now() + 180)
-    FileHandle.standardError.write(granted ? "ww-audio: 麦克风权限已授予 ✓\n".data(using: .utf8)!
-                                          : "ww-audio: 麦克风权限被拒绝/超时\n".data(using: .utf8)!)
-    try? (granted ? "GRANTED\n" : "DENIED\n").write(toFile: "/tmp/ww-perm-result.txt", atomically: true, encoding: .utf8)
-    print(granted ? "GRANTED" : "DENIED")
-    exit(granted ? 0 : 1)
-case "request-permission":
-    // Keep trying to open the default input device until TCC grants access.
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    var defIn = AudioDeviceID(0)
-    var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
-    _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &defIn)
-    FileHandle.standardError.write("ww-audio: 等待麦克风权限（若见弹窗请点“允许”）…\n".data(using: .utf8)!)
-    for attempt in 0..<60 {
-        var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
-        guard let comp = AudioComponentFindNext(nil, &desc) else { die("no HALOutput") }
-        var unit: AudioUnit?
-        check(AudioComponentInstanceNew(comp, &unit), "instanceNew")
-        var enable: UInt32 = 1
-        _ = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enable, 4)
-        var dev = defIn
-        let e = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4)
-        AudioComponentInstanceDispose(unit!)
-        if e == noErr {
-            FileHandle.standardError.write("ww-audio: 麦克风权限已授予 ✓ (attempt \(attempt + 1))\n".data(using: .utf8)!)
-            print("GRANTED")
+@main
+enum WavwayCli {
+    static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        let args = CommandLine.arguments
+        guard args.count >= 2 else { die("usage: ww-audio <list|processes|perm-status|tap|tap-permission|capture|play|check|vol|fmt|default|loop> ...") }
+        switch args[1] {
+        case "list":
+            listDevices()
+        case "capture":
+            guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
+                die("usage: ww-audio capture <deviceId> <channels> <rate>")
+            }
+            runCapture(deviceID: AudioDeviceID(id), channels: ch, rate: rate)
+        case "request-av":
+            // Explicit TCC request via AVFoundation — always shows the prompt.
+            let sem = DispatchSemaphore(value: 0)
+            var granted = false
+            AVCaptureDevice.requestAccess(for: .audio) { ok in
+                granted = ok
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 180)
+            FileHandle.standardError.write(granted ? "ww-audio: 麦克风权限已授予 ✓\n".data(using: .utf8)!
+                                                  : "ww-audio: 麦克风权限被拒绝/超时\n".data(using: .utf8)!)
+            try? (granted ? "GRANTED\n" : "DENIED\n").write(toFile: "/tmp/ww-perm-result.txt", atomically: true, encoding: .utf8)
+            print(granted ? "GRANTED" : "DENIED")
+            exit(granted ? 0 : 1)
+        case "request-permission":
+            // Keep trying to open the default input device until TCC grants access.
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var defIn = AudioDeviceID(0)
+            var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+            _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &defIn)
+            FileHandle.standardError.write("ww-audio: 等待麦克风权限（若见弹窗请点“允许”）…\n".data(using: .utf8)!)
+            for attempt in 0..<60 {
+                var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+                guard let comp = AudioComponentFindNext(nil, &desc) else { die("no HALOutput") }
+                var unit: AudioUnit?
+                check(AudioComponentInstanceNew(comp, &unit), "instanceNew")
+                var enable: UInt32 = 1
+                _ = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enable, 4)
+                var dev = defIn
+                let e = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4)
+                AudioComponentInstanceDispose(unit!)
+                if e == noErr {
+                    FileHandle.standardError.write("ww-audio: 麦克风权限已授予 ✓ (attempt \(attempt + 1))\n".data(using: .utf8)!)
+                    print("GRANTED")
+                    exit(0)
+                }
+                Thread.sleep(forTimeInterval: 2.0)
+            }
+            FileHandle.standardError.write("ww-audio: 120 秒内未获得权限\n".data(using: .utf8)!)
+            print("DENIED")
+            exit(1)
+        case "perm-status":
+            // 权限状态查询（不弹窗）：麦克风（AVFoundation TCC）+ 系统音频录制（TCC SPI preflight）。
+            // 输出 JSON：{"mic":"authorized|denied|restricted|notDetermined","audioCapture":"authorized|denied|notDetermined|unknown"}
+            let micMap: [AVAuthorizationStatus: String] = [
+                .authorized: "authorized", .denied: "denied",
+                .restricted: "restricted", .notDetermined: "notDetermined",
+            ]
+            let tapStatus: String
+            switch tccPreflightAudioCapture() {
+            case 0: tapStatus = "authorized"
+            case 1: tapStatus = "denied"
+            default: tapStatus = "notDetermined" // TCC 未决（首次请求会弹窗）
+            }
+            let status: [String: String] = [
+                "mic": micMap[AVCaptureDevice.authorizationStatus(for: .audio)] ?? "unknown",
+                "audioCapture": tapStatus,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: status) {
+                FileHandle.standardOutput.write(data)
+            }
+            print()
             exit(0)
+        case "tap-permission":
+            // Check / request the System Audio Recording TCC permission.
+            // 请求 = 创建临时 process tap（唯一能触发系统弹窗的方式；TCCAccessRequest 对本服务静默无效）。
+            switch tccPreflightAudioCapture() {
+            case 0:
+                print("AUTHORIZED")
+                FileHandle.standardError.write("ww-audio: System Audio Recording 权限已授予 ✓\n".data(using: .utf8)!)
+                exit(0)
+            case 1:
+                print("DENIED")
+                FileHandle.standardError.write("ww-audio: System Audio Recording 权限已被拒绝 — 请到 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 打开开关\n".data(using: .utf8)!)
+                exit(1)
+            default:
+                break
+            }
+            let ok = requestTapPermissionViaTapCreation()
+            print(ok ? "GRANTED" : "DENIED")
+            FileHandle.standardError.write((ok ? "ww-audio: 已授权 ✓\n" : "ww-audio: 未授权 ✗（被拒绝或超时）\n").data(using: .utf8)!)
+            exit(ok ? 0 : 1)
+        case "processes":
+            let procList = collectAudioProcesses()
+            if let data = try? JSONSerialization.data(withJSONObject: procList) {
+                FileHandle.standardOutput.write(data)
+            }
+        case "core":
+            runCore()
+        case "graph-selftest":
+            runGraphSelftest()
+        case "plugin-scan":
+            // CLAP 插件目录扫描（子进程逐 bundle 探测，崩溃隔离）：JSON 到 stdout。
+            // usage: ww-audio plugin-scan [dir ...]（缺省标准 CLAP 目录 + ~/.wavway/plugins）
+            runPluginScan(dirs: Array(args.count > 2 ? args[2...] : []))
+        case "plugin-probe":
+            // 单 bundle 探测（被 plugin-scan spawn）：描述符/端口/参数/延迟。
+            guard args.count >= 3 else { die("usage: ww-audio plugin-probe <path.clap> [--params]") }
+            runPluginProbe(path: args[2], withParams: args.contains("--params"))
+        case "tap":
+            // Per-app audio capture via Core Audio Process Taps (macOS 14.2+).
+            // usage: ww-audio tap <pid> [channels] [targetRate] [muteSrc 0|1] — f32le at targetRate.
+            guard args.count >= 3, let pid = Int32(args[2]) else { die("usage: ww-audio tap <pid>") }
+            if args.count >= 5, let r = Float64(args[4]) { tapOutRate = r }
+            let muteSrc = args.count >= 6 ? (args[5] == "1" || args[5] == "true") : true
+            runProcessTap(pid: pid, muteOriginal: muteSrc)
+        case "vol":
+            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio vol <deviceId> [0..1]") }
+            let devid = AudioDeviceID(id)
+            var vol: Float32 = -1
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+            var sz = UInt32(MemoryLayout<Float32>.size)
+            let e1 = AudioObjectGetPropertyData(devid, &addr, 0, nil, &sz, &vol)
+            var volIn: Float32 = -1
+            addr.mScope = kAudioObjectPropertyScopeInput
+            let e2 = AudioObjectGetPropertyData(devid, &addr, 0, nil, &sz, &volIn)
+            var mute: UInt32 = 2
+            var maddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+            var msz = UInt32(MemoryLayout<UInt32>.size)
+            let e3 = AudioObjectGetPropertyData(devid, &maddr, 0, nil, &msz, &mute)
+            var muteIn: UInt32 = 2
+            maddr.mScope = kAudioObjectPropertyScopeInput
+            let e4 = AudioObjectGetPropertyData(devid, &maddr, 0, nil, &msz, &muteIn)
+            print("volume output=\(e1 == noErr ? String(vol) : "n/a (\(e1))") input=\(e2 == noErr ? String(volIn) : "n/a (\(e2))") mute(out)=\(e3 == noErr ? String(mute) : "n/a") mute(in)=\(e4 == noErr ? String(muteIn) : "n/a")")
+            if args.count >= 4 {
+                let v = Float32(args[3]) ?? 0.8
+                var value = v
+                addr.mScope = kAudioObjectPropertyScopeOutput
+                _ = AudioObjectSetPropertyData(devid, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
+                addr.mScope = kAudioObjectPropertyScopeInput
+                _ = AudioObjectSetPropertyData(devid, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
+                print("set to \(v)")
+            }
+        case "default-input":
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            if args.count >= 3, let id = UInt32(args[2]) {
+                var dev = AudioDeviceID(id)
+                check(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev), "set default input")
+                print("default input set to \(id)")
+            } else {
+                var dev = AudioDeviceID(0)
+                var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+                check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev), "get default input")
+                print("default input = \(dev)")
+            }
+        case "default":
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            if args.count >= 3, let id = UInt32(args[2]) {
+                var dev = AudioDeviceID(id)
+                check(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev), "set default output")
+                print("default output set to \(id)")
+            } else {
+                var dev = AudioDeviceID(0)
+                var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
+                check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev), "get default output")
+                print("default output = \(dev)")
+            }
+        case "fmt":
+            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio fmt <deviceId>") }
+            let devid = AudioDeviceID(id)
+            var rate: Float64 = 0
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var sz = UInt32(MemoryLayout<Float64>.size)
+            let e = AudioObjectGetPropertyData(devid, &addr, 0, nil, &sz, &rate)
+            print("nominalRate=\(e == noErr ? String(rate) : "err \(e)")")
+            for scopeName in [("input", kAudioObjectPropertyScopeInput), ("output", kAudioObjectPropertyScopeOutput)] {
+                var a2 = AudioObjectPropertyAddress(mSelector: kAudioStreamPropertyVirtualFormat, mScope: scopeName.1, mElement: kAudioObjectPropertyElementMain)
+                var fmt = AudioStreamBasicDescription()
+                var fsz = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+                let e2 = AudioObjectGetPropertyData(devid, &a2, 0, nil, &fsz, &fmt)
+                if e2 == noErr {
+                    let interleaved = (fmt.mFormatFlags & kLinearPCMFormatFlagIsNonInterleaved) == 0
+                    print("\(scopeName.0): rate=\(fmt.mSampleRate) ch=\(fmt.mChannelsPerFrame) bits=\(fmt.mBitsPerChannel) flags=0x\(String(fmt.mFormatFlags, radix: 16)) interleaved=\(interleaved)")
+                } else {
+                    print("\(scopeName.0): fmt err \(e2)")
+                }
+            }
+        case "loop":
+            // same-process duplex test: play a sine to the device and capture it back
+            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio loop <deviceId>") }
+            runLoopbackTest(deviceID: AudioDeviceID(id))
+        case "play":
+            guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
+                die("usage: ww-audio play <deviceId> <channels> <rate>")
+            }
+            runPlay(deviceID: AudioDeviceID(id), channels: ch, rate: rate)
+        default:
+            die("unknown mode: \(args[1])")
         }
-        Thread.sleep(forTimeInterval: 2.0)
+
     }
-    FileHandle.standardError.write("ww-audio: 120 秒内未获得权限\n".data(using: .utf8)!)
-    print("DENIED")
-    exit(1)
-case "perm-status":
-    // 权限状态查询（不弹窗）：麦克风（AVFoundation TCC）+ 系统音频录制（TCC SPI preflight）。
-    // 输出 JSON：{"mic":"authorized|denied|restricted|notDetermined","audioCapture":"authorized|denied|notDetermined|unknown"}
-    let micMap: [AVAuthorizationStatus: String] = [
-        .authorized: "authorized", .denied: "denied",
-        .restricted: "restricted", .notDetermined: "notDetermined",
-    ]
-    let tapStatus: String
-    switch tccPreflightAudioCapture() {
-    case 0: tapStatus = "authorized"
-    case 1: tapStatus = "denied"
-    default: tapStatus = "notDetermined" // TCC 未决（首次请求会弹窗）
-    }
-    let status: [String: String] = [
-        "mic": micMap[AVCaptureDevice.authorizationStatus(for: .audio)] ?? "unknown",
-        "audioCapture": tapStatus,
-    ]
-    if let data = try? JSONSerialization.data(withJSONObject: status) {
-        FileHandle.standardOutput.write(data)
-    }
-    print()
-    exit(0)
-case "tap-permission":
-    // Check / request the System Audio Recording TCC permission.
-    // 请求 = 创建临时 process tap（唯一能触发系统弹窗的方式；TCCAccessRequest 对本服务静默无效）。
-    switch tccPreflightAudioCapture() {
-    case 0:
-        print("AUTHORIZED")
-        FileHandle.standardError.write("ww-audio: System Audio Recording 权限已授予 ✓\n".data(using: .utf8)!)
-        exit(0)
-    case 1:
-        print("DENIED")
-        FileHandle.standardError.write("ww-audio: System Audio Recording 权限已被拒绝 — 请到 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 打开开关\n".data(using: .utf8)!)
-        exit(1)
-    default:
-        break
-    }
-    let ok = requestTapPermissionViaTapCreation()
-    print(ok ? "GRANTED" : "DENIED")
-    FileHandle.standardError.write((ok ? "ww-audio: 已授权 ✓\n" : "ww-audio: 未授权 ✗（被拒绝或超时）\n").data(using: .utf8)!)
-    exit(ok ? 0 : 1)
-case "processes":
-    let procList = collectAudioProcesses()
-    if let data = try? JSONSerialization.data(withJSONObject: procList) {
-        FileHandle.standardOutput.write(data)
-    }
-case "core":
-    runCore()
-case "graph-selftest":
-    runGraphSelftest()
-case "tap":
-    // Per-app audio capture via Core Audio Process Taps (macOS 14.2+).
-    // usage: ww-audio tap <pid> [channels] [targetRate] [muteSrc 0|1] — f32le at targetRate.
-    guard args.count >= 3, let pid = Int32(args[2]) else { die("usage: ww-audio tap <pid>") }
-    if args.count >= 5, let r = Float64(args[4]) { tapOutRate = r }
-    let muteSrc = args.count >= 6 ? (args[5] == "1" || args[5] == "true") : true
-    runProcessTap(pid: pid, muteOriginal: muteSrc)
-case "vol":
-    guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio vol <deviceId> [0..1]") }
-    let devid = AudioDeviceID(id)
-    var vol: Float32 = -1
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-    var sz = UInt32(MemoryLayout<Float32>.size)
-    let e1 = AudioObjectGetPropertyData(devid, &addr, 0, nil, &sz, &vol)
-    var volIn: Float32 = -1
-    addr.mScope = kAudioObjectPropertyScopeInput
-    let e2 = AudioObjectGetPropertyData(devid, &addr, 0, nil, &sz, &volIn)
-    var mute: UInt32 = 2
-    var maddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-    var msz = UInt32(MemoryLayout<UInt32>.size)
-    let e3 = AudioObjectGetPropertyData(devid, &maddr, 0, nil, &msz, &mute)
-    var muteIn: UInt32 = 2
-    maddr.mScope = kAudioObjectPropertyScopeInput
-    let e4 = AudioObjectGetPropertyData(devid, &maddr, 0, nil, &msz, &muteIn)
-    print("volume output=\(e1 == noErr ? String(vol) : "n/a (\(e1))") input=\(e2 == noErr ? String(volIn) : "n/a (\(e2))") mute(out)=\(e3 == noErr ? String(mute) : "n/a") mute(in)=\(e4 == noErr ? String(muteIn) : "n/a")")
-    if args.count >= 4 {
-        let v = Float32(args[3]) ?? 0.8
-        var value = v
-        addr.mScope = kAudioObjectPropertyScopeOutput
-        _ = AudioObjectSetPropertyData(devid, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
-        addr.mScope = kAudioObjectPropertyScopeInput
-        _ = AudioObjectSetPropertyData(devid, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
-        print("set to \(v)")
-    }
-case "default-input":
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    if args.count >= 3, let id = UInt32(args[2]) {
-        var dev = AudioDeviceID(id)
-        check(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev), "set default input")
-        print("default input set to \(id)")
-    } else {
-        var dev = AudioDeviceID(0)
-        var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
-        check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev), "get default input")
-        print("default input = \(dev)")
-    }
-case "default":
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    if args.count >= 3, let id = UInt32(args[2]) {
-        var dev = AudioDeviceID(id)
-        check(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dev), "set default output")
-        print("default output set to \(id)")
-    } else {
-        var dev = AudioDeviceID(0)
-        var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
-        check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &dev), "get default output")
-        print("default output = \(dev)")
-    }
-case "fmt":
-    guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio fmt <deviceId>") }
-    let devid = AudioDeviceID(id)
-    var rate: Float64 = 0
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    var sz = UInt32(MemoryLayout<Float64>.size)
-    let e = AudioObjectGetPropertyData(devid, &addr, 0, nil, &sz, &rate)
-    print("nominalRate=\(e == noErr ? String(rate) : "err \(e)")")
-    for scopeName in [("input", kAudioObjectPropertyScopeInput), ("output", kAudioObjectPropertyScopeOutput)] {
-        var a2 = AudioObjectPropertyAddress(mSelector: kAudioStreamPropertyVirtualFormat, mScope: scopeName.1, mElement: kAudioObjectPropertyElementMain)
-        var fmt = AudioStreamBasicDescription()
-        var fsz = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let e2 = AudioObjectGetPropertyData(devid, &a2, 0, nil, &fsz, &fmt)
-        if e2 == noErr {
-            let interleaved = (fmt.mFormatFlags & kLinearPCMFormatFlagIsNonInterleaved) == 0
-            print("\(scopeName.0): rate=\(fmt.mSampleRate) ch=\(fmt.mChannelsPerFrame) bits=\(fmt.mBitsPerChannel) flags=0x\(String(fmt.mFormatFlags, radix: 16)) interleaved=\(interleaved)")
-        } else {
-            print("\(scopeName.0): fmt err \(e2)")
-        }
-    }
-case "loop":
-    // same-process duplex test: play a sine to the device and capture it back
-    guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio loop <deviceId>") }
-    runLoopbackTest(deviceID: AudioDeviceID(id))
-case "play":
-    guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
-        die("usage: ww-audio play <deviceId> <channels> <rate>")
-    }
-    runPlay(deviceID: AudioDeviceID(id), channels: ch, rate: rate)
-default:
-    die("unknown mode: \(args[1])")
 }

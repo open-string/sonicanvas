@@ -8,13 +8,13 @@
   },
   "scripts": {
     "serve": "node bin/wavway.js serve",
-    "test": "node --test test/core.test.js test/dsp.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/autolife.test.js test/sysroute.test.js test/placement.test.js",
+    "test": "node --test test/core.test.js test/dsp.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/autolife.test.js test/sysroute.test.js test/placement.test.js test/plugin.test.js",
     "test:core": "node --test test/core.test.js",
     "test:dsp": "node --test test/dsp.test.js",
     "test:api": "node --test test/api.test.js",
     "test:cli": "node --test test/cli.test.js",
     "test:gui": "node scripts/gui-test.mjs",
-    "build:native": "swiftc -swift-version 5 -O -o bin/ww-audio native/ww-audio.swift && codesign -f -s - bin/ww-audio",
+    "build:native": "swiftc -swift-version 5 -O -I native/clap -o bin/ww-audio native/ww-audio.swift native/clap_host.swift && codesign -f -s - bin/ww-audio",
     "build:dmg": "scripts/build-dmg.sh"
   },
   "engines": {
