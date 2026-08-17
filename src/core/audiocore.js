@@ -24,6 +24,41 @@ export function defaultHelperCmd(root) {
  */
 const APP_RECONCILE_MS = 15000;
 
+/** WebKit 宿主（Safari 等）的音频 IO 不在浏览器主进程，而在每窗口一个的
+ *  com.apple.WebKit.GPU XPC 进程里 —— 主进程从不持有音频流。检测与 tap 捕获
+ *  都必须归因到 GPU 进程（tap 主进程将一无所获）。见 mergeWebkitProxyApps。 */
+const WEBKIT_GPU = 'com.apple.WebKit.GPU';
+const isWebkitGpu = (a) => (a?.name || '') === WEBKIT_GPU || (a?.bundleId || '') === WEBKIT_GPU;
+
+/** 把 WebKit GPU 进程的音频活动并入其宿主应用行（导出供单测）。
+ *  - 多 GPU 实例（多窗口）：标志取或；pid 取「有活动」的实例（无则取第一个），
+ *    同时有活动的多窗口只能 tap 其一（tap 语义本就按进程，多窗口共用主进程名）。
+ *  - 设备信息按 id 去重合并（红线去向/来源归因用）。
+ *  - 宿主主进程不在表里时原样返回（理论不发生，防御性保留）。 */
+export function mergeWebkitProxyApps(rawApps) {
+  const gpus = rawApps.filter(isWebkitGpu);
+  if (!gpus.length) return rawApps;
+  const host = rawApps.find((a) => !isWebkitGpu(a) && ((a?.bundleId || '') === 'com.apple.Safari' || (a?.name || '') === 'Safari'));
+  if (!host) return rawApps;
+  const dedupeById = (rows) => {
+    const seen = new Set();
+    return rows.filter((d) => (seen.has(d.id) ? false : (seen.add(d.id), true)));
+  };
+  const activeGpu = gpus.find((a) => a.playing || a.recording) || gpus[0];
+  const merged = {
+    ...host,
+    pid: host.playing || host.recording ? host.pid : activeGpu.pid,
+    playing: !!host.playing || gpus.some((a) => a.playing),
+    recording: !!host.recording || gpus.some((a) => a.recording),
+    audioActive: !!host.audioActive || gpus.some((a) => a.audioActive),
+    inputDevices: [...new Set([...(host.inputDevices || []), ...gpus.flatMap((g) => g.inputDevices || [])])],
+    outputDeviceInfo: dedupeById([...(host.outputDeviceInfo || []), ...gpus.flatMap((g) => g.outputDeviceInfo || [])]),
+    inputDeviceInfo: dedupeById([...(host.inputDeviceInfo || []), ...gpus.flatMap((g) => g.inputDeviceInfo || [])]),
+    proxied: true, // 音频来自 WebKit GPU 进程（GUI 不特别展示，调试用）
+  };
+  return rawApps.filter((a) => a !== host && !isWebkitGpu(a)).concat(merged);
+}
+
 export class AudioCore {
   constructor(engine, { helperCmd, logger = () => {} } = {}) {
     this.mode = 'core';
@@ -298,7 +333,9 @@ export class AudioCore {
    *  归因已统一走 inputDeviceInfo/outputDeviceInfo（含通道/采样率），此处不透传；
    *  仅 CLI graph 兼容路径可能引用，标 deprecated，勿在新代码中使用。 */
   applyApps(rawApps) {
-    const apps = rawApps.filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && a.name !== 'ww-audio' && !/^com\.apple\./.test(a.name || ''));
+    // Safari 的音频在 WebKit GPU 进程（见 mergeWebkitProxyApps）——先归并再过滤，
+    // 否则 /^com\.apple\./ 噪音过滤会把 GPU 行丢掉，Safari 播放不可见。
+    const apps = mergeWebkitProxyApps(rawApps).filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && a.name !== 'ww-audio' && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();
     const info = new Map(); // 应用名 -> {pid, playing, recording}（录音-only 应用无输出可 tap）
     for (const a of apps) {

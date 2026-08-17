@@ -450,3 +450,52 @@ test('engine: userHidden TTL —— 用户删除 60s 内阻止 AutoLife 重建�
   e.removeNode(p.id, n2.id, { source: 'auto' });
   assert.equal(e.isUserHidden(p.id, nodeKey(n2)), false, 'auto 回收不新增记忆');
 });
+
+/* ---------------- WebKit GPU 进程归因（Safari 播放检测） ---------------- */
+import { mergeWebkitProxyApps, AudioCore } from '../src/core/audiocore.js';
+
+const GPU_ROW = (pid, playing) => ({
+  pid, name: 'com.apple.WebKit.GPU', bundleId: 'com.apple.WebKit.GPU',
+  playing, recording: false, audioActive: playing,
+  inputDevices: [], outputDevices: [80],
+  inputDeviceInfo: [], outputDeviceInfo: [{ id: 80, name: 'Headphones', channels: 2, rate: 48000 }],
+});
+const SAFARI_ROW = (pid) => ({
+  pid, name: 'Safari', bundleId: 'com.apple.Safari',
+  playing: false, recording: false, audioActive: false,
+  inputDevices: [], outputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [],
+});
+
+test('mergeWebkitProxyApps：GPU 播放并入 Safari 行（标志取或 + 取活动实例 pid）', () => {
+  const out = mergeWebkitProxyApps([
+    GPU_ROW(1325, true), GPU_ROW(51068, false), SAFARI_ROW(1160),
+    { pid: 42, name: 'afplay', playing: true, recording: false, audioActive: true, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [] },
+  ]);
+  const safari = out.find((a) => a.name === 'Safari');
+  assert.equal(out.filter((a) => a.name === 'com.apple.WebKit.GPU').length, 0, 'GPU 行已并入');
+  assert.equal(safari.playing, true, 'Safari 继承 GPU 的播放标志');
+  assert.equal(safari.pid, 1325, 'pid 取播放中的 GPU 实例（tap 捕获目标）');
+  assert.equal(safari.proxied, true);
+  assert.deepEqual(safari.outputDeviceInfo.map((d) => d.id), [80], '去向设备并入（红线归因）');
+  assert.equal(out.some((a) => a.name === 'afplay'), true, '其他进程不受影响');
+});
+
+test('mergeWebkitProxyApps：全部 GPU 静默时取第一实例；无 GPU / 无宿主原样返回', () => {
+  const silent = mergeWebkitProxyApps([GPU_ROW(7, false), GPU_ROW(9, false), SAFARI_ROW(1160)]);
+  assert.equal(silent.find((a) => a.name === 'Safari').pid, 7, '静默时取第一个 GPU 实例');
+  assert.equal(mergeWebkitProxyApps([SAFARI_ROW(1)]).length, 1, '无 GPU 不变');
+  const noHost = [GPU_ROW(5, true)];
+  assert.equal(mergeWebkitProxyApps(noHost), noHost, '无宿主行返回原数组');
+});
+
+test('applyApps：GPU 归并先于 com.apple.* 噪音过滤（Safari 播放不再被丢弃）', () => {
+  const core = new AudioCore({ profiles: new Map() }, { helperCmd: null });
+  core.applyApps([
+    GPU_ROW(1325, true), SAFARI_ROW(1160),
+    { pid: 988, name: 'assistantd', bundleId: 'com.apple.assistantd', playing: false, recording: false, audioActive: false, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [] },
+  ]);
+  const safari = core.appList.find((a) => a.name === 'Safari');
+  assert.ok(safari && safari.playing, 'Safari 在应用表且 playing=true');
+  assert.equal(core.appPids.get('Safari'), 1325, 'tap 图编译按此 pid 挂载 GPU 进程');
+  assert.ok(!core.appList.some((a) => /^com\.apple\./.test(a.name)), '系统守护进程噪音过滤照常生效');
+});
