@@ -342,6 +342,9 @@ VST3（Dragonfly 混响 dry_level 经 IParameterChanges，未装则跳过）+ �
 - **权限引导独立弹层**（`#perms-layer`，z 高于设置）：首用时 `permsMissing() && autoOnboard` 自动弹出
   —— 盾牌图标 + 一句话说明 + 授权行 + 「稍后再说」，全部就绪自动收起（轮询检测）；单一目的、少干扰。
   从设置 chip 进入则先关设置（不叠层）。焦点陷阱/Esc 链（权限→设置→画布）与遮罩点击关闭复用通用 `trapFocusIn`。
+设置卡定高（min(560px, 视口−40)）—— 切 tab 尺寸不变，内容超出走滚动条。
+mic 授权双通道：request-av（AVFoundation）秒拒未落拒时回退 request-permission（CoreAudio 直开输入设备）；
+未授权行恒给「授权 + 系统设置」双按钮，秒拒场景 toast 引导直达系统设置。
 
 ### 5.1 原则
 

@@ -214,14 +214,19 @@ await page.waitForTimeout(500);
 ok('[交互] 切语言 → Add', (await page.locator('.fab').textContent())?.trim() === 'Add');
 await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
 
-/* ---- 设置：插件 tab（四格式开关）+ 权限引导独立弹层 ---- */
+/* ---- 设置：插件 tab（四格式开关）+ 定高（切 tab 尺寸不变）+ 权限引导独立弹层 ---- */
+const hGeneral = await page.$eval('.settings-card', (el) => el.offsetHeight);
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="plugins"]');
 await page.waitForTimeout(300);
+const hPlugins = await page.$eval('.settings-card', (el) => el.offsetHeight);
 ok('[设置] 插件 tab 四格式开关', (await page.locator('section#set-plugins [data-set^="plugin"]').count()) === 4);
+ok('[设置] 切 tab 弹层高度不变', hGeneral === hPlugins, `${hGeneral} vs ${hPlugins}`);
 await page.screenshot({ path: join(SHOT_DIR, 'settings-plugins.png') });
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="about"]');
 await page.waitForTimeout(300);
+const hAbout = await page.$eval('.settings-card', (el) => el.offsetHeight);
 ok('[设置] 关于 tab 版本行', (await page.locator('#set-about .st-kv').count()) >= 4);
+ok('[设置] 三 tab 高度全等（定高 + 滚动）', hGeneral === hPlugins && hPlugins === hAbout, `${hGeneral}/${hPlugins}/${hAbout}`);
 // 权限 chip → 独立引导弹层（设置关闭、单一目的）
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="general"]');
 await page.waitForTimeout(200);
@@ -232,6 +237,7 @@ ok('[权限] chip 打开独立引导弹层', (await page.locator('#perms-layer .
 ok('[权限] 引导文案 + 稍后再说 + 授权按钮', (await page.locator('#perms-layer .perms-lead').count()) === 1
   && /Later/.test(await page.locator('.perms-foot [data-action="close-perms"]').innerText())
   && (await page.locator('[data-action="ob-req"]').count()) >= 1);
+ok('[权限] 未决态双通道（授权 + 系统设置）', (await page.locator('#perms-layer [data-action="ob-settings"]').count()) >= 1);
 await page.screenshot({ path: join(SHOT_DIR, 'perms-dialog.png') });
 await page.click('#perms-layer .perms-foot [data-action="close-perms"]');
 await page.waitForTimeout(300);

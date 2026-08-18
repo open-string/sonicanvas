@@ -193,6 +193,7 @@ const zh = {
   'toast.settingsOpened': '已打开系统设置 — 开启对应开关后回到此处，状态会自动刷新',
   'toast.permsReady': '权限已就绪，开始使用吧',
   'toast.permGranted': '「{name}」已授权',
+  'toast.permNoPrompt': '系统未弹出「{name}」授权窗口（可能此前被拒）——请到 系统设置 → 隐私与安全性 手动开启 wavway/终端',
   'toast.permDenied': '未授权 — 弹窗未出现或被拒绝，可在系统设置中手动开启',
 
   'add.title': '添加节点',
@@ -495,6 +496,7 @@ const en = {
   'toast.settingsOpened': 'System Settings opened — turn on the switch and come back; the status refreshes automatically',
   'toast.permsReady': 'Permissions ready — enjoy!',
   'toast.permGranted': '"{name}" granted',
+  'toast.permNoPrompt': 'The system did not show the "{name}" prompt (possibly denied before) — enable wavway/Terminal manually in System Settings → Privacy & Security',
   'toast.permDenied': 'Not granted — the dialog didn\u2019t appear or was denied; enable it manually in System Settings',
 
   'add.title': 'Add a node',

@@ -3085,13 +3085,14 @@ function permRowsHtml() {
     const busy = permRequesting === P.kind;
     const granted = s === 'authorized';
     const denied = s === 'denied' || s === 'restricted';
+    // 未授权恒有两条路：请求 TCC 弹窗（未决态）+ 打开系统设置（被拒态主入口 / 未决态逃生口 ——
+    // 归责宿主曾被拒时系统会秒拒且不弹窗，用户需要能直达系统设置）
     const side = granted ? permBadgeHtml(s) : `
       ${permBadgeHtml(s)}
       ${busy
         ? `<button class="btn sm" disabled>${t('perm.waiting')}</button>`
-        : denied
-          ? `<button class="btn sm" data-action="ob-settings" data-kind="${P.kind}">${ICON.gear} ${t('perm.openSettings')}</button>`
-          : `<button class="btn sm primary" data-action="ob-req" data-kind="${P.kind}">${t('perm.grant')}</button>`}`;
+        : `${denied ? '' : `<button class="btn sm primary" data-action="ob-req" data-kind="${P.kind}">${t('perm.grant')}</button>`}
+           <button class="btn sm ${denied ? '' : 'ghost'}" data-action="ob-settings" data-kind="${P.kind}">${ICON.gear} ${t('perm.openSettings')}</button>`}`;
     return `
     <div class="perm-row ${granted ? 'granted' : ''}" data-kind="${P.kind}">
       <span class="perm-ico">${P.icon}</span>
@@ -3205,7 +3206,18 @@ async function requestPermission(kind) {
   try {
     const res = await api('POST', '/api/permissions/request', { kind });
     state.perms = { available: true, mic: res.mic, audioCapture: res.audioCapture };
-    toast(res.granted ? t('toast.permGranted', { name: permName(kind) }) : t('toast.permDenied'), { err: !res.granted });
+    if (res.granted) {
+      toast(t('toast.permGranted', { name: permName(kind) }));
+    } else {
+      const now = kind === 'mic' ? res.mic : res.audioCapture;
+      if (now !== 'denied' && now !== 'restricted') {
+        // 系统未弹授权窗（归责宿主的 mic 权限曾被拒 / ad-hoc 重签后 TCC 记录失配 —— 请求被秒拒）：
+        // 引导用户直接去系统设置手动开启（下方行内也有「系统设置」按钮）
+        toast(t('toast.permNoPrompt', { name: permName(kind) }), { err: true });
+      } else {
+        toast(t('toast.permDenied'), { err: true });
+      }
+    }
   } catch (err) {
     toast(esc(err.message), { err: true });
   }

@@ -72,15 +72,32 @@ export function createPerms(helperCmd) {
       }
     },
 
-    /** 发起授权请求（触发 TCC 弹窗，阻塞至用户应答/超时）：{granted, mic, audioCapture} */
+    /** 发起授权请求（触发 TCC 弹窗，阻塞至用户应答/超时）：{granted, mic, audioCapture}。
+     *  mic 双通道：AVFoundation（request-av，标准弹窗）失败且未落「拒绝」记录时 —— 归责宿主
+     *  （如 Terminal）曾被拒会导致系统秒拒且不弹窗 —— 回退 CoreAudio 直开输入设备
+     *  （request-permission，另一条 TCC 归责路径，实测可弹窗成功）。
+     *  helper 退出码≠0（被拒/超时）不抛错：返回 granted=false + 最新状态，让 GUI 走引导分支。 */
     async request(kind) {
       if (!available) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
       if (kind !== 'mic' && kind !== 'audioCapture') throw new Error('kind must be mic or audioCapture');
       if (inflight) return inflight;
       inflight = (async () => {
+        const tryHelper = async (args, timeoutMs) => {
+          try {
+            const out = await runHelper(helperCmd, args, timeoutMs);
+            return /GRANTED|AUTHORIZED/.test(out);
+          } catch {
+            return false; // helper 非零退出 = 未授予（含归责宿主秒拒、超时）
+          }
+        };
         try {
-          const out = await runHelper(helperCmd, kind === 'mic' ? ['request-av'] : ['tap-permission'], REQUEST_TIMEOUT_MS);
-          const granted = /GRANTED|AUTHORIZED/.test(out);
+          let granted = await tryHelper(kind === 'mic' ? ['request-av'] : ['tap-permission'], REQUEST_TIMEOUT_MS);
+          if (kind === 'mic' && !granted) {
+            const mid = await this.status();
+            if (mid.mic !== 'denied' && mid.mic !== 'restricted' && mid.mic !== 'authorized') {
+              granted = await tryHelper(['request-permission'], 200_000); // 120s 轮询 + 余量
+            }
+          }
           const status = await this.status();
           return { granted, ...status };
         } finally {

@@ -1,5 +1,21 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v12.3（麦克风授权修复 + 设置定高 · 2026-08-18）**：
+> - **用户报告「麦克风授权貌似有问题」定位**：三因叠加 ——
+>   1) AVFoundation 的 mic 状态按**归责进程链**解析：Terminal 子进程下 authorized、孤儿化 daemon
+>      下 notDetermined（agent-run 里 nohup 的 daemon 随 bash 退出被 reparent 到 launchd 即失锚）；
+>   2) 归责宿主无弹窗资格时 request-av **秒拒且不弹 TCC 窗**（用户点「授权」毫无反应）；
+>   3) helper 退出码≠0 被 runHelper 直接 reject —— 服务端回退分支从未执行，GUI 弹裸错误。
+> - **修复**：① perms.request 双通道 —— request-av 未授予且未落拒绝记录时回退 request-permission
+>   （CoreAudio 直开输入设备，另一条 TCC 归责路径，实测在 Terminal 上下文能弹窗并获授权）；
+>   ② helper 非零退出不再抛错（返回 granted:false + 最新状态，GUI 走引导分支）；
+>   ③ GUI 检测「秒拒未弹窗」（请求失败但状态仍 notDetermined）→ 专属 toast 引导系统设置；
+>   ④ 权限行未授权态恒给双按钮（授权 + 系统设置 —— 被拒前也有逃生口）。
+> - **设置 modal 定高**（用户要求「切 tab 大小不变，超出用滚动条」）：height: min(560px, 视口-40)
+>   + .st-body flex:1/min-height:0 —— 三 tab 高度全等（回归断言 560/560/560）。
+> - 回归：后端 115/115；GUI 78→81 断言 ALL PASS；真核 REST 实测 mic 请求优雅返回
+>   granted:true（已有授权 0.15s 短路；弹窗/引导两分支另证）。
+>
 > **v12.2（设置弹层重设计 · 2026-08-18）**：
 > - **分 tab**：设置弹层从「三 section 纵向长滚」改为 通用/插件/关于 三页签（复用 seg 分段控件视觉）；
 >   权限不再占主体 —— 头部常驻状态 chip（缺失=警示可点开引导，就绪=绿标）。
