@@ -201,6 +201,11 @@ async function runFakeCore() {
 
 async function main() {
   if (mode === 'core') { await runFakeCore(); return; }
+  if (mode === 'perm-status') {
+    // 密闭环境权限态恒为未决定（授权按钮可见）；真实协议见 native/ww-audio.swift
+    console.log(JSON.stringify({ mic: 'notDetermined', audioCapture: 'notDetermined' }));
+    return;
+  }
   if (mode === 'list') {
     process.stdout.write(JSON.stringify(DEVICES));
     return;

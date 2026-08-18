@@ -195,7 +195,9 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
 await openWith({ lang: 'zh', theme: 'dark' });
 await page.click('#settings-btn');
 await page.waitForTimeout(400);
-ok('[设置] 主题+语言分段控件', (await page.locator('.st-row .seg').count()) === 2);
+ok('[设置] 主题+语言分段控件（通用 tab 默认）', (await page.locator('.st-row .seg').count()) === 2);
+ok('[设置] 三页签（通用/插件/关于）', (await page.locator('.st-tabs [data-action="settings-tab"]').count()) === 3);
+ok('[设置] 权限状态 chip（未授权=警示态）', /missing/.test(await page.locator('.perm-chip').getAttribute('class')));
 await page.screenshot({ path: join(SHOT_DIR, 'settings-zh-dark.png') });
 await page.click('.st-row .seg [data-action="set-theme"][data-theme="light"]');
 await page.waitForTimeout(500);
@@ -211,6 +213,30 @@ await page.click('.st-row .seg [data-action="set-lang"][data-lang="en"]');
 await page.waitForTimeout(500);
 ok('[交互] 切语言 → Add', (await page.locator('.fab').textContent())?.trim() === 'Add');
 await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
+
+/* ---- 设置：插件 tab（四格式开关）+ 权限引导独立弹层 ---- */
+await page.click('.st-tabs [data-action="settings-tab"][data-tab="plugins"]');
+await page.waitForTimeout(300);
+ok('[设置] 插件 tab 四格式开关', (await page.locator('section#set-plugins [data-set^="plugin"]').count()) === 4);
+await page.screenshot({ path: join(SHOT_DIR, 'settings-plugins.png') });
+await page.click('.st-tabs [data-action="settings-tab"][data-tab="about"]');
+await page.waitForTimeout(300);
+ok('[设置] 关于 tab 版本行', (await page.locator('#set-about .st-kv').count()) >= 4);
+// 权限 chip → 独立引导弹层（设置关闭、单一目的）
+await page.click('.st-tabs [data-action="settings-tab"][data-tab="general"]');
+await page.waitForTimeout(200);
+await page.click('.perm-chip');
+await page.waitForTimeout(500);
+ok('[权限] chip 打开独立引导弹层', (await page.locator('#perms-layer .perms-card').count()) === 1
+  && (await page.locator('#settings-layer[aria-hidden="true"]').count()) === 1);
+ok('[权限] 引导文案 + 稍后再说 + 授权按钮', (await page.locator('#perms-layer .perms-lead').count()) === 1
+  && /Later/.test(await page.locator('.perms-foot [data-action="close-perms"]').innerText())
+  && (await page.locator('[data-action="ob-req"]').count()) >= 1);
+await page.screenshot({ path: join(SHOT_DIR, 'perms-dialog.png') });
+await page.click('#perms-layer .perms-foot [data-action="close-perms"]');
+await page.waitForTimeout(300);
+ok('[权限] 关闭引导（稍后再说）', (await page.locator('#perms-layer[aria-hidden="true"]').count()) === 1);
+await page.keyboard.press('Escape'); // 清理：关设置弹层
 
 /* ---- 添加弹层 ---- */
 await page.keyboard.press('Escape');

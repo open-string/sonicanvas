@@ -2156,6 +2156,10 @@ document.addEventListener('click', async (e) => {
   const stLayer = e.target.closest('#settings-layer');
   if (stLayer && e.target === stLayer) { closeSettings(); return; }
 
+  // 权限引导弹层：点击遮罩关闭
+  const plLayer = e.target.closest('#perms-layer');
+  if (plLayer && e.target === plLayer) { closePermsDialog(); return; }
+
   // sticky 端口模式：点击兼容端口完成连线；点击空白/不兼容端口取消
   const clickedPort = e.target.closest?.('.port');
   if (stickyPort) {
@@ -2239,6 +2243,13 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (action === 'close-settings') { closeSettings(); return; }
+  if (action === 'settings-tab') {
+    settingsTab = el.dataset.tab || 'general';
+    renderSettings();
+    return;
+  }
+  if (action === 'open-perms') { openPermsDialog(true); return; }
+  if (action === 'close-perms') { closePermsDialog(); return; }
   if (action === 'reload-gui') { location.reload(); return; }
   if (action === 'set-theme') {
     settings.theme = el.dataset.theme;
@@ -2726,6 +2737,8 @@ document.addEventListener('keydown', (e) => {
     if (connectDrag) { clearConnect(); connectDrag = null; return; }
     if (stickyPort) { cancelSticky(); return; }
     if (popover) closePopover();
+    const pl = $('#perms-layer');
+    if (pl && pl.getAttribute('aria-hidden') === 'false') { closePermsDialog(); return; }
     const ob = $('#settings-layer');
     if (ob && ob.getAttribute('aria-hidden') === 'false') { closeSettings(); return; }
     const layer = $('#modal-layer');
@@ -2932,15 +2945,12 @@ function permsMissing() {
   return !!(pm && pm.available && (pm.mic !== 'authorized' || pm.audioCapture !== 'authorized'));
 }
 
-let settingsTimer = null; // 打开期间 3s 轮询权限（用户可能在系统设置里开启）
+let settingsTimer = null; // 权限弹层/设置弹层打开期间 3s 轮询（用户可能在系统设置里开启）
 let permRequesting = null; // 正在等 TCC 弹窗应答的 kind
+let settingsTab = 'general'; // 设置弹层当前 tab（general | plugins | about）
 
-function openSettings(focusSection) {
-  const layer = $('#settings-layer');
-  if (!layer || layer.getAttribute('aria-hidden') === 'false') return;
-  layer.setAttribute('aria-hidden', 'false');
-  renderSettings();
-  // Tab 焦点陷阱（与 popover 同款）：弹层内循环，不落到背景画布
+/** 弹层 Tab 焦点陷阱（与 popover 同款）：弹层内循环，不落到背景画布。 */
+function trapFocusIn(layer) {
   layer.onkeydown = (e) => {
     if (e.key !== 'Tab') return;
     const focusables = $$('button, input, select, [tabindex]:not([tabindex="-1"])', layer)
@@ -2950,10 +2960,10 @@ function openSettings(focusSection) {
     e.preventDefault();
     focusables[(i + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length].focus();
   };
-  // 焦点移入弹层（否则停在画布，Tab 陷阱够不着，焦点会跑到背景连线）
-  const card = layer.querySelector('.settings-card');
-  if (card) { card.setAttribute('tabindex', '-1'); card.focus({ preventScroll: true }); }
-  if (focusSection) $(`#set-${focusSection}`, layer)?.scrollIntoView({ block: 'start' });
+}
+
+/** 权限轮询：两个弹层打开期间共用；状态变化时刷新对应 UI，全部就绪时提示。 */
+function startPermPolling() {
   clearInterval(settingsTimer);
   settingsTimer = setInterval(async () => {
     if (permRequesting) return;
@@ -2963,21 +2973,102 @@ function openSettings(focusSection) {
     const changed = JSON.stringify(pm) !== JSON.stringify(state.perms);
     state.perms = pm;
     renderSettingsBtn();
-    if (layer.getAttribute('aria-hidden') !== 'false') return;
-    // 权限状态无变化时不重渲染（避免周期性重建 DOM 打断用户点击）
-    if (changed) updatePermRows();
+    if (changed) updatePermUI();
     if (wasMissing && !permsMissing()) toast(t('toast.permsReady'));
   }, 3000);
 }
 
-function closeSettings() {
+function stopPermPolling() {
   clearInterval(settingsTimer);
   settingsTimer = null;
+}
+
+/** 权限状态变化后的定向刷新：设置弹层 chip + 权限弹层行（不重建无关 DOM）。 */
+function updatePermUI() {
+  const sl = $('#settings-layer');
+  if (sl?.getAttribute('aria-hidden') === 'false') renderSettings(); // chip/attention 态随权限变
+  const pl = $('#perms-layer');
+  if (pl?.getAttribute('aria-hidden') === 'false') {
+    const box = $('#perms-rows', pl);
+    if (box) box.innerHTML = permRowsHtml();
+    if (!permsMissing()) closePermsDialog(); // 全部就绪 → 引导完成自动收起
+  }
+}
+
+// 兼容旧入口（a11y 流程曾按 section 定位）
+function updatePermRows() { updatePermUI(); }
+
+function openSettings(focusSection) {
+  const layer = $('#settings-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'false') return;
+  if (focusSection === 'perms') { openPermsDialog(); return; } // 权限已独立成引导弹层
+  layer.setAttribute('aria-hidden', 'false');
+  renderSettings();
+  trapFocusIn(layer);
+  const card = layer.querySelector('.settings-card');
+  if (card) { card.setAttribute('tabindex', '-1'); card.focus({ preventScroll: true }); }
+  startPermPolling();
+}
+
+function closeSettings() {
+  stopPermPolling();
   const layer = $('#settings-layer');
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
   layer.onkeydown = null;
   $('#settings-btn')?.focus(); // 焦点回开启按钮（键盘流不断）
+}
+
+/* ---------------- 权限引导弹层（首用自动弹；独立于设置，单一目的减少干扰） ---------------- */
+
+function openPermsDialog(fromSettings = false) {
+  const layer = $('#perms-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'false') return;
+  if (fromSettings) closeSettings(); // 从设置进来：不叠两层
+  layer.setAttribute('aria-hidden', 'false');
+  renderPermsDialog();
+  trapFocusIn(layer);
+  const card = layer.querySelector('.perms-card');
+  if (card) { card.setAttribute('tabindex', '-1'); card.focus({ preventScroll: true }); }
+  startPermPolling();
+}
+
+function closePermsDialog() {
+  const layer = $('#perms-layer');
+  if (layer.getAttribute('aria-hidden') !== 'false') return;
+  layer.setAttribute('aria-hidden', 'true');
+  layer.innerHTML = '';
+  layer.onkeydown = null;
+  // 设置弹层还开着 → 轮询继续；否则引导收起即停
+  if ($('#settings-layer').getAttribute('aria-hidden') === 'false') return;
+  stopPermPolling();
+  $('#settings-btn')?.focus();
+}
+
+function renderPermsDialog() {
+  const layer = $('#perms-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'true') return;
+  const hw = state.hardware || {};
+  layer.innerHTML = `
+    <div class="perms-card" role="dialog" aria-modal="true" aria-label="${t('perms.title')}">
+      <div class="st-head">
+        <h2>${ICON.shield} ${t('perms.title')}</h2>
+        <button class="btn icon ghost" data-action="close-perms" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>
+      </div>
+      <div class="perms-hero">
+        <span class="big-ico">${tiny(ICON.shield, 22)}</span>
+        <h2>${t('perms.leadTitle')}</h2>
+      </div>
+      <p class="perms-lead">${t('perms.lead')}</p>
+      <div class="st-body">
+        <div class="perm-list" id="perms-rows">${permRowsHtml()}</div>
+        <p class="st-hint">${ICON.shield} ${t('settings.permsHint')}</p>
+      </div>
+      <div class="perms-foot">
+        <button class="btn sm" data-action="close-perms">${t('perms.later')}</button>
+        ${hw.available ? `<span class="st-desc">${t('perms.coreOk', { rate: hw.rate ?? '' })}</span>` : ''}
+      </div>
+    </div>`;
 }
 
 function permBadgeHtml(s) {
@@ -3042,15 +3133,28 @@ function renderSettings() {
   const layer = $('#settings-layer');
   if (!layer || layer.getAttribute('aria-hidden') === 'true') return;
   const hw = state.hardware || {};
+  const missing = permsMissing();
+  const tabs = [
+    ['general', t('settings.tabGeneral')],
+    ['plugins', t('settings.tabPlugins')],
+    ['about', t('settings.tabAbout')],
+  ];
   layer.innerHTML = `
     <div class="settings-card" role="dialog" aria-modal="true" aria-label="${t('settings.title')}">
       <div class="st-head">
         <h2>${ICON.gear} ${t('settings.title')}</h2>
+        <button class="perm-chip ${missing ? 'missing' : 'ok'}" data-action="open-perms"
+          title="${t('settings.permChipTitle')}" aria-label="${t('settings.permChipTitle')}">
+          ${missing ? `${ICON.warn} ${t('settings.permsMissing')}` : `${ICON.check} ${t('settings.permsReady')}`}
+        </button>
         <button class="btn icon ghost" data-action="close-settings" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>
       </div>
+      <div class="st-tabs" role="tablist" aria-label="${t('settings.title')}">
+        ${tabs.map(([k, label]) => `<button role="tab" aria-selected="${settingsTab === k}" class="${settingsTab === k ? 'active' : ''}" data-action="settings-tab" data-tab="${k}">${label}</button>`).join('')}
+      </div>
       <div class="st-body">
+      ${settingsTab === 'general' ? `
         <section id="set-general">
-          <h3>${t('settings.general')}</h3>
           ${segRowHtml({ nameKey: 'settings.theme', descKey: 'settings.themeDesc', ariaKey: 'settings.themeAria', action: 'set-theme', current: settings.theme, options: [['light', t('settings.light')], ['dark', t('settings.dark')], ['auto', t('settings.auto')]] })}
           ${segRowHtml({ nameKey: 'settings.language', descKey: 'settings.langDesc', ariaKey: 'settings.langAria', action: 'set-lang', current: settings.lang, options: [['zh', '中文'], ['en', 'English']] })}
           ${SETTINGS_TOGGLES.map(([key, nameKey, descKey]) => `
@@ -3058,18 +3162,18 @@ function renderSettings() {
             <span class="st-name">${t(nameKey)}<div class="st-desc">${t(descKey)}</div></span>
             <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
           </label>`).join('')}
-          <h3 style="margin-top:14px">${t('settings.plugins')}</h3>
+        </section>` : ''}
+      ${settingsTab === 'plugins' ? `
+        <section id="set-plugins">
+          <h3>${t('settings.plugins')}</h3>
           ${PLUGIN_FORMAT_TOGGLES.map(([key, nameKey]) => `
           <label class="st-row" title="${t('settings.pluginDesc')}">
             <span class="st-name">${t(nameKey)}<div class="st-desc">${t('settings.pluginDesc')}</div></span>
             <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
           </label>`).join('')}
-        </section>
-        <section id="set-perms" class="${permsMissing() ? 'attention' : ''}">
-          <h3>${t('settings.perms')} ${permsMissing() ? `<span class="perm-badge no">${t('settings.permsMissing')}</span>` : `<span class="perm-badge ok">${ICON.check} ${t('settings.permsReady')}</span>`}</h3>
-          <div class="perm-list" id="set-perm-rows">${permRowsHtml()}</div>
-          <p class="st-hint">${ICON.shield} ${t('settings.permsHint')}</p>
-        </section>
+          <p class="st-hint">${ICON.knobs} ${t('settings.pluginsHint')}</p>
+        </section>` : ''}
+      ${settingsTab === 'about' ? `
         <section id="set-about">
           <h3>${t('settings.about')}</h3>
           <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(state.appVersion || '—')}</code></div>
@@ -3078,22 +3182,12 @@ function renderSettings() {
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
-        </section>
+        </section>` : ''}
       </div>
     </div>`;
 }
 
-/** 只刷新权限行（轮询/请求返回后，不重建整个 modal）。 */
-function updatePermRows() {
-  const box = $('#set-perm-rows');
-  if (box) box.innerHTML = permRowsHtml();
-  const head = $('#set-perms h3 .perm-badge');
-  if (head) {
-    head.className = permsMissing() ? 'perm-badge no' : 'perm-badge ok';
-    head.innerHTML = permsMissing() ? t('settings.permsMissing') : `${ICON.check} ${t('settings.permsReady')}`;
-  }
-  $('#set-perms')?.classList.toggle('attention', permsMissing());
-}
+/** 权限行刷新统一走 updatePermUI（兼容旧名）。 */
 
 /** 发起授权请求。audioCapture 在 .app 内经壳进程消息桥请求（裸 helper 的 TCC 请求会被
  *  tccd 以无效签名身份拒绝弹窗）；其余/浏览器模式走 REST（由服务端 helper 触发）。 */
@@ -3158,7 +3252,7 @@ async function boot() {
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
-  if (permsMissing() && settings.autoOnboard) openSettings('perms');
+  if (permsMissing() && settings.autoOnboard) openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
 }
 
 boot();
