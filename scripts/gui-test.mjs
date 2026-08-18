@@ -216,8 +216,10 @@ await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
 
 /* ---- 设置：插件 tab（四格式开关）+ 定高（切 tab 尺寸不变）+ 权限引导独立弹层 ---- */
 const hGeneral = await page.$eval('.settings-card', (el) => el.offsetHeight);
+await page.$eval('.settings-card', (el) => el.setAttribute('data-shell', '1')); // 打标记：验证切 tab 不重建卡片壳
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="plugins"]');
 await page.waitForTimeout(300);
+ok('[设置] 切 tab 卡片壳不重建（同一 DOM 节点）', (await page.locator('.settings-card[data-shell="1"]').count()) === 1);
 const hPlugins = await page.$eval('.settings-card', (el) => el.offsetHeight);
 ok('[设置] 插件 tab 四格式开关', (await page.locator('section#set-plugins [data-set^="plugin"]').count()) === 4);
 ok('[设置] 切 tab 弹层高度不变', hGeneral === hPlugins, `${hGeneral} vs ${hPlugins}`);

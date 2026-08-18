@@ -67,8 +67,7 @@ function applyServerPrefs(prefs) {
     saveSettings();
     if (settings.meters) startMeters();
     render();
-    const stLayer = $('#settings-layer'); // 弹层开着时同步刷新开关状态
-    if (stLayer?.getAttribute('aria-hidden') === 'false') renderSettings();
+    updateSettingsDom(); // 弹层开着时同步刷新开关状态（局部，不重建卡片）
   }
 }
 
@@ -2245,7 +2244,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'close-settings') { closeSettings(); return; }
   if (action === 'settings-tab') {
     settingsTab = el.dataset.tab || 'general';
-    renderSettings();
+    updateSettingsDom(true); // 只换内容：卡片壳不动，动画不重播
     return;
   }
   if (action === 'open-perms') { openPermsDialog(true); return; }
@@ -2255,7 +2254,7 @@ document.addEventListener('click', async (e) => {
     settings.theme = el.dataset.theme;
     saveSettings();
     applyTheme();
-    renderSettings();
+    updateSettingsDom();
     return;
   }
   if (action === 'set-lang') {
@@ -2264,7 +2263,7 @@ document.addEventListener('click', async (e) => {
     setLang(settings.lang);
     applyLang();
     render();
-    renderSettings();
+    updateSettingsDom();
     return;
   }
   if (action === 'ob-req') { requestPermission(el.dataset.kind); return; }
@@ -2986,7 +2985,7 @@ function stopPermPolling() {
 /** 权限状态变化后的定向刷新：设置弹层 chip + 权限弹层行（不重建无关 DOM）。 */
 function updatePermUI() {
   const sl = $('#settings-layer');
-  if (sl?.getAttribute('aria-hidden') === 'false') renderSettings(); // chip/attention 态随权限变
+  updateSettingsDom(); // chip/attention 态随权限变（弹层开着时局部刷新）
   const pl = $('#perms-layer');
   if (pl?.getAttribute('aria-hidden') === 'false') {
     const box = $('#perms-rows', pl);
@@ -3130,41 +3129,31 @@ function segRowHtml({ nameKey, descKey, ariaKey, action, current, options }) {
   </div>`;
 }
 
-function renderSettings() {
-  const layer = $('#settings-layer');
-  if (!layer || layer.getAttribute('aria-hidden') === 'true') return;
-  const hw = state.hardware || {};
+function settingsHeadHtml() {
   const missing = permsMissing();
-  const tabs = [
-    ['general', t('settings.tabGeneral')],
-    ['plugins', t('settings.tabPlugins')],
-    ['about', t('settings.tabAbout')],
-  ];
-  layer.innerHTML = `
-    <div class="settings-card" role="dialog" aria-modal="true" aria-label="${t('settings.title')}">
-      <div class="st-head">
+  return `
         <h2>${ICON.gear} ${t('settings.title')}</h2>
         <button class="perm-chip ${missing ? 'missing' : 'ok'}" data-action="open-perms"
           title="${t('settings.permChipTitle')}" aria-label="${t('settings.permChipTitle')}">
           ${missing ? `${ICON.warn} ${t('settings.permsMissing')}` : `${ICON.check} ${t('settings.permsReady')}`}
         </button>
-        <button class="btn icon ghost" data-action="close-settings" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>
-      </div>
-      <div class="st-tabs" role="tablist" aria-label="${t('settings.title')}">
-        ${tabs.map(([k, label]) => `<button role="tab" aria-selected="${settingsTab === k}" class="${settingsTab === k ? 'active' : ''}" data-action="settings-tab" data-tab="${k}">${label}</button>`).join('')}
-      </div>
-      <div class="st-body">
-      ${settingsTab === 'general' ? `
-        <section id="set-general">
-          ${segRowHtml({ nameKey: 'settings.theme', descKey: 'settings.themeDesc', ariaKey: 'settings.themeAria', action: 'set-theme', current: settings.theme, options: [['light', t('settings.light')], ['dark', t('settings.dark')], ['auto', t('settings.auto')]] })}
-          ${segRowHtml({ nameKey: 'settings.language', descKey: 'settings.langDesc', ariaKey: 'settings.langAria', action: 'set-lang', current: settings.lang, options: [['zh', '中文'], ['en', 'English']] })}
-          ${SETTINGS_TOGGLES.map(([key, nameKey, descKey]) => `
-          <label class="st-row" title="${t(descKey)}">
-            <span class="st-name">${t(nameKey)}<div class="st-desc">${t(descKey)}</div></span>
-            <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
-          </label>`).join('')}
-        </section>` : ''}
-      ${settingsTab === 'plugins' ? `
+        <button class="btn icon ghost" data-action="close-settings" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>`;
+}
+
+function settingsTabsHtml() {
+  const tabs = [
+    ['general', t('settings.tabGeneral')],
+    ['plugins', t('settings.tabPlugins')],
+    ['about', t('settings.tabAbout')],
+  ];
+  return tabs.map(([k, label]) =>
+    `<button role="tab" aria-selected="${settingsTab === k}" class="${settingsTab === k ? 'active' : ''}" data-action="settings-tab" data-tab="${k}">${label}</button>`).join('');
+}
+
+function settingsBodyHtml() {
+  const hw = state.hardware || {};
+  if (settingsTab === 'plugins') {
+    return `
         <section id="set-plugins">
           <h3>${t('settings.plugins')}</h3>
           ${PLUGIN_FORMAT_TOGGLES.map(([key, nameKey]) => `
@@ -3173,8 +3162,10 @@ function renderSettings() {
             <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
           </label>`).join('')}
           <p class="st-hint">${ICON.knobs} ${t('settings.pluginsHint')}</p>
-        </section>` : ''}
-      ${settingsTab === 'about' ? `
+        </section>`;
+  }
+  if (settingsTab === 'about') {
+    return `
         <section id="set-about">
           <h3>${t('settings.about')}</h3>
           <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(state.appVersion || '—')}</code></div>
@@ -3183,9 +3174,44 @@ function renderSettings() {
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
-        </section>` : ''}
-      </div>
+        </section>`;
+  }
+  return `
+        <section id="set-general">
+          ${segRowHtml({ nameKey: 'settings.theme', descKey: 'settings.themeDesc', ariaKey: 'settings.themeAria', action: 'set-theme', current: settings.theme, options: [['light', t('settings.light')], ['dark', t('settings.dark')], ['auto', t('settings.auto')]] })}
+          ${segRowHtml({ nameKey: 'settings.language', descKey: 'settings.langDesc', ariaKey: 'settings.langAria', action: 'set-lang', current: settings.lang, options: [['zh', '中文'], ['en', 'English']] })}
+          ${SETTINGS_TOGGLES.map(([key, nameKey, descKey]) => `
+          <label class="st-row" title="${t(descKey)}">
+            <span class="st-name">${t(nameKey)}<div class="st-desc">${t(descKey)}</div></span>
+            <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
+          </label>`).join('')}
+        </section>`;
+}
+
+/** 整卡重建 —— 仅弹层打开时（带 pop-in 入场动画）。 */
+function renderSettings() {
+  const layer = $('#settings-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'true') return;
+  layer.innerHTML = `
+    <div class="settings-card" role="dialog" aria-modal="true" aria-label="${t('settings.title')}">
+      <div class="st-head">${settingsHeadHtml()}</div>
+      <div class="st-tabs" role="tablist" aria-label="${t('settings.title')}">${settingsTabsHtml()}</div>
+      <div class="st-body">${settingsBodyHtml()}</div>
     </div>`;
+}
+
+/** 局部刷新（头部 chip / 页签 / 主体）—— 卡片壳不动：切 tab 弹窗主体不变、
+ *  入场动画不重播（与添加弹层 refreshPopoverBody 同模式）。 */
+function updateSettingsDom(focusTab = false) {
+  const layer = $('#settings-layer');
+  if (!layer || layer.getAttribute('aria-hidden') === 'true') return;
+  const head = layer.querySelector('.st-head');
+  if (head) head.innerHTML = settingsHeadHtml();
+  const tabs = layer.querySelector('.st-tabs');
+  if (tabs) tabs.innerHTML = settingsTabsHtml();
+  const body = layer.querySelector('.st-body');
+  if (body) body.innerHTML = settingsBodyHtml();
+  if (focusTab) tabs?.querySelector('button.active')?.focus(); // 键盘流：焦点留在当前页签
 }
 
 /** 权限行刷新统一走 updatePermUI（兼容旧名）。 */
