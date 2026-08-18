@@ -93,8 +93,16 @@ const ROUTES = [
   ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.updateEdge(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
-  // CLAP 插件目录（扫描缓存；?refresh=1 强制重扫 —— 探测在子进程，插件崩溃不影响 daemon）
-  ['GET', /^\/api\/plugins$/, async (c) => ok(await c.plugins.list({ refresh: c.query.get('refresh') === '1' }))],
+  // 多格式插件目录（扫描缓存；?refresh=1 强制重扫 —— 探测在子进程，插件崩溃不影响 daemon）。
+  // 响应按偏好过滤：pluginClap/pluginAu/pluginLv2/pluginVst3（布尔，默认全开）
+  ['GET', /^\/api\/plugins$/, async (c) => {
+    const r = await c.plugins.list({ refresh: c.query.get('refresh') === '1' });
+    const prefs = c.engine.getPreferences();
+    const fmtPref = { clap: prefs.pluginClap, au: prefs.pluginAu, lv2: prefs.pluginLv2, vst3: prefs.pluginVst3 };
+    const enabled = Object.entries(fmtPref).filter(([, on]) => on !== false).map(([f]) => f);
+    if (enabled.length === 4) return ok(r); // 全开（缺省）—— 原样返回
+    return ok({ ...r, plugins: r.plugins.filter((p) => enabled.includes(p.format || 'clap')) });
+  }],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
   // 应用选择：body.path 直接解析（测试/CLI）；否则弹原生文件选择对话框（默认 /Applications）
   ['POST', /^\/api\/apps\/pick$/, async (c) => {

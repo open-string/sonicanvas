@@ -24,7 +24,7 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 | 概念 | 含义 |
 |---|---|
 | **Profile** | 配置集合：一张节点 + 声道级连线的路由图。**全局同一时刻只有一个 Profile 生效**（「生效」开关 / `profile on`），其余仅可编辑不参与路由 |
-| **节点分类** | 添加节点分三类：**设备**（输入 / 输出；双向设备如 BlackHole 拆为**输入 + 输出两个节点**）、**应用**（按进程捕获）、**插件**（内置混音器/滤波器/录音机 + **三种格式的第三方效果器：AU（系统自带 CoreAudio 组件）/ CLAP / LV2**——Apple 混响均衡延迟、Dragonfly 混响、Airwindows 等直接上画布，节点上开参数面板调节） |
+| **节点分类** | 添加节点分三类：**设备**（输入 / 输出；双向设备如 BlackHole 拆为**输入 + 输出两个节点**）、**应用**（按进程捕获）、**插件**（内置混音器/滤波器/录音机 + **四种格式的第三方效果器：AU（系统自带 CoreAudio 组件）/ CLAP / LV2 / VST3**——Apple 混响均衡延迟、Dragonfly 混响、Airwindows 等直接上画布，节点上开参数面板调节） |
 | **端口** | 每个声道一个端口。连线 = 输出端口 → 输入端口；**多条连线进入同一输入端口即混音（求和）**；成环被拒绝 |
 | **连线（统一显示规则）** | 三维正交：**颜色 = 类型**（绿 = 用户流 / 红 = 系统默认流）；**虚实 = 有无音频数据**（实线 = 有流，虚线 = 仅连接配置待命）；**深浅 = mute**（节点或连线静音 → 同色变浅，动画照常）。绿线可删（悬停「断开」/选中 Delete）、点击 = 静音；红线不可删、默认输出端口播放中自动连接（不支持手动），未播放时端口与连线隐藏 |
 | **混音器** | **唯一输出端口**，全部输入端口求和输出；每个输入端口一条独立音量；只有输出侧有能量条 |
@@ -40,15 +40,15 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 ## 快速开始
 
 ```bash
-npm test                          # 113 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点/多格式插件系统/tone 图构造）
+npm test                          # 115 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点/多格式插件系统/tone 图构造）
 npm run test:gui                  # GUI 回归（密闭 fake-helper daemon + Playwright 无头，需 playwright）
 node bin/wavway.js serve          # daemon + GUI: http://127.0.0.1:7788
-wavway plugins                    # 列出已安装的插件（AU 系统组件 + CLAP/LV2 目录）
+wavway plugins                    # 列出已安装的插件（AU 系统组件 + CLAP/LV2/VST3 目录）
 wavway dsp-test                   # Swift 核进程内 DSP 自检（混音/滤波/静音/输入增益，无需 CoreAudio）
 npm run build:dmg                 # 打包 Wavway.app → dist/Wavway_<ver>_<arch>.dmg（自包含，免装 Node）
 ```
 
-**第三方插件（AU / CLAP / LV2 三格式）**：AU 由系统组件管理器枚举（Apple 自带 20+ 效果器零安装可用）；CLAP 放入 `~/Library/Audio/Plug-Ins/CLAP`、LV2 放入 `~/Library/Audio/Plug-Ins/LV2`（或统一 `~/.wavway/plugins`），GUI「添加节点 → 插件」按格式分组展示，点击上画布（`wavway plugins` 查看）；参数在节点卡「参数」面板调节，实例在图重编译时复用（混响尾不中断）。扫描在隔离子进程执行——崩溃插件不影响 daemon；乐器插件（无音频输入）暂不支持。实测可用：Apple AU（AUMatrixReverb/AUGraphicEQ/AUDelay…）、[Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb)（CLAP/LV2）、[Airwindows Consolidated](https://github.com/baconpaul/airwin2rack)、carla.lv2（audiogain 等）等。
+**第三方插件（AU / CLAP / LV2 三格式）**：AU 由系统组件管理器枚举（Apple 自带 20+ 效果器零安装可用）；CLAP 放入 `~/Library/Audio/Plug-Ins/CLAP`、LV2 放入 `~/Library/Audio/Plug-Ins/LV2`VST3 放入 `~/Library/Audio/Plug-Ins/VST3`（或统一 `~/.wavway/plugins`），GUI「添加节点 → 插件」按格式分组展示，点击上画布（`wavway plugins` 查看）；参数在节点卡「参数」面板调节，实例在图重编译时复用（混响尾不中断）。扫描在隔离子进程执行——崩溃插件不影响 daemon；乐器插件（无音频输入）暂不支持。实测可用：Apple AU（AUMatrixReverb/AUGraphicEQ/AUDelay…）、[Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb)（CLAP/LV2/VST3）、[Airwindows Consolidated](https://github.com/baconpaul/airwin2rack)、carla.lv2（audiogain 等）等。设置弹层可按格式开关（默认全开）。
 
 **两种使用方式：**
 

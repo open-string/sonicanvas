@@ -19,6 +19,8 @@ export function defaultPluginDirs() {
     '/Library/Audio/Plug-Ins/CLAP',
     path.join(home, 'Library/Audio/Plug-Ins/LV2'),
     '/Library/Audio/Plug-Ins/LV2',
+    path.join(home, 'Library/Audio/Plug-Ins/VST3'),
+    '/Library/Audio/Plug-Ins/VST3',
     path.join(home, '.wavway/plugins'),
   ];
 }

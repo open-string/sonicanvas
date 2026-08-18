@@ -43,6 +43,19 @@ const FAKE_AU = {
   params: [{ id: 0, name: 'Cutoff Frequency', module: '', min: 10, max: 21829, default: 6900, flags: 0 }],
 };
 
+const FAKE_VST3 = {
+  path: '/fake/plugins/Reverb.vst3',
+  format: 'vst3',
+  id: '2046504473616c633172666400000000',
+  name: 'Fake VST3 Reverb',
+  vendor: 'Example',
+  version: '1.0.0',
+  inChannels: 2,
+  outChannels: 2,
+  latency: 0,
+  params: [{ id: 2, name: 'Dry Level', module: '', min: 0, max: 100, default: 80, flags: 0 }],
+};
+
 const FAKE_LV2 = {
   path: '/fake/plugins/Reverb.lv2',
   format: 'lv2',
@@ -96,6 +109,11 @@ test('createNode(plugin)：AU 无需 path，ref 记格式身份；未知格式�
   assert.equal(lv2.ref.id, `lv2:${FAKE_LV2.path}#${FAKE_LV2.id}`);
   // LV2 缺 path 拒绝（需要 bundle 路径）
   assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'lv2', id: 'urn:x' } }), /plugin \{path/);
+
+  const vst3 = createNode({ kind: 'plugin', plugin: FAKE_VST3 });
+  assert.equal(vst3.ref.format, 'vst3');
+  assert.equal(vst3.ref.id, `vst3:${FAKE_VST3.path}#${FAKE_VST3.id}`);
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'vst3', id: 'abc' } }), /plugin \{path/);
 
   // 未知格式回落 clap（存量兼容）
   const legacy = createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, format: undefined } });
@@ -210,7 +228,7 @@ before(async () => {
   // 注入假扫描（绕过子进程）：直接改内部缓存
   catalog._scan = async () => {
     refreshCount += 1;
-    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, { ...FAKE_PLUGIN, id: 'com.example.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
+    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, FAKE_VST3, { ...FAKE_PLUGIN, id: 'com.example.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
     catalog._cache = result;
     return result;
   };
@@ -237,13 +255,31 @@ test('GET /api/plugins：统一信封，含端口与参数元数据（多格式�
   const { status, json } = await api('GET', '/api/plugins');
   assert.equal(status, 200);
   assert.equal(json.ok, true);
-  assert.equal(json.data.plugins.length, 3);
+  assert.equal(json.data.plugins.length, 4);
   const gain = json.data.plugins.find((p) => p.id === 'com.example.gain');
   assert.equal(gain.inChannels, 2);
   assert.equal(gain.params.length, 2);
   const au = json.data.plugins.find((p) => p.id === 'aufx:lpas:appl');
   assert.equal(au.format, 'au');
   assert.equal(au.params.length, 1);
+  assert.ok(json.data.plugins.some((p) => p.format === 'vst3'), 'vst3 entry present');
+});
+
+test('GET /api/plugins：偏好关格式即过滤（默认全开）', async () => {
+  // 默认：四格式全在
+  const all = (await api('GET', '/api/plugins')).json.data.plugins;
+  const fmts = new Set(all.map((p) => p.format || 'clap'));
+  assert.deepEqual([...fmts].sort(), ['au', 'clap', 'lv2', 'vst3'].filter((f) => fmts.has(f)).sort());
+  assert.ok(fmts.has('vst3') && fmts.has('au'));
+  // 关 AU + VST3 → 只剩 clap
+  await api('PUT', '/api/preferences', { pluginAu: false, pluginVst3: false });
+  const filtered = (await api('GET', '/api/plugins')).json.data.plugins;
+  assert.ok(filtered.every((p) => (p.format || 'clap') === 'clap'), JSON.stringify(filtered.map((p) => p.format)));
+  assert.ok(filtered.some((p) => p.id === 'com.example.gain'));
+  // 恢复默认（全开）
+  await api('PUT', '/api/preferences', { pluginAu: true, pluginVst3: true });
+  const restored = (await api('GET', '/api/plugins')).json.data.plugins;
+  assert.ok(restored.some((p) => p.format === 'au') && restored.some((p) => p.format === 'vst3'));
 });
 
 test('POST node(plugin) + PATCH pluginParams 全链路（REST）', async () => {
@@ -335,6 +371,38 @@ realAuTest('真实 AU DSP：AULowpass 参数改变输出能量（tone→AU→sin
   const rmsLow = selftestRms(mk({ 0: 200 }));
   assert.ok(Number.isFinite(rmsLow) && rmsLow > 0.01 && rmsLow < rmsDefault / 2,
     `截止 200Hz 后 RMS=${rmsLow}（默认 ${rmsDefault}，应衰减过半）`);
+});
+
+/* 真实 VST3 DSP（Dragonfly VST3；从源码构建装入 ~/Library/Audio/Plug-Ins/VST3 时执行） */
+const HALL_VST3 = join(process.env.HOME || '', 'Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3');
+const realVst3Test = existsSync(HELPER) && existsSync(HALL_VST3) ? test : test.skip;
+
+realVst3Test('真实 VST3 DSP：Dragonfly 混响参数经 IParameterChanges 生效（tone→VST3→sink）', () => {
+  // 从探测拿真实类 cid（DPF 从插件 URI 生成，升级可能变化）
+  const probeOut = execFileSync(HELPER, ['plugin-probe', '--vst3', HALL_VST3], { encoding: 'utf8' });
+  const cid = JSON.parse(probeOut).plugins[0].id;
+  const mk = (pluginParams) => ({
+    nodes: [
+      { key: 'src', kind: 'source', channels: 2, tone: { freq: 440, amp: 0.5 } },
+      { key: 'plug', kind: 'plugin', channels: 2, inChannels: 2,
+        plugin: { format: 'vst3', path: HALL_VST3, id: cid }, pluginParams },
+      { key: 'out', kind: 'sink', channels: 2, inChannels: 2 },
+    ],
+    edges: [
+      { from: { node: 'src', ch: 0 }, to: { node: 'plug', ch: 0 } },
+      { from: { node: 'src', ch: 1 }, to: { node: 'plug', ch: 1 } },
+      { from: { node: 'plug', ch: 0 }, to: { node: 'out', ch: 0 } },
+      { from: { node: 'plug', ch: 1 }, to: { node: 'out', ch: 1 } },
+    ],
+    ticks: 200, frames: 480,
+  });
+  // 默认（dry 80%）：干湿混合 —— 与 LV2 版同算法，RMS 应同量级
+  const rmsDefault = selftestRms(mk(undefined));
+  assert.ok(Number.isFinite(rmsDefault) && rmsDefault > 0.01, `默认输出 RMS=${rmsDefault}`);
+  // Dry Level（param id 2）=0：纯湿 —— plain→normalized 换算 + 参数事件队列生效
+  const rmsWet = selftestRms(mk({ 2: 0 }));
+  assert.ok(Number.isFinite(rmsWet) && rmsWet > 0.005, `纯湿输出 RMS=${rmsWet}`);
+  assert.ok(Math.abs(rmsWet - rmsDefault) > 0.01, `参数未生效？wet=${rmsWet} default=${rmsDefault}`);
 });
 
 /* 真实 LV2 DSP（Dragonfly LV2；从源码构建装入 ~/Library/Audio/Plug-Ins/LV2 时执行） */

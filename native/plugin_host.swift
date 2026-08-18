@@ -97,6 +97,8 @@ final class PluginInstanceCache {
             return try? AuInstance(auID: pluginID, log: log)
         case "lv2":
             return try? Lv2Instance(bundlePath: path, uri: pluginID, log: log)
+        case "vst3":
+            return try? Vst3Instance(bundlePath: path, cidHexString: pluginID, log: log)
         default: // clap（含缺省）
             guard let lib = try? ClapLibrary.open(path: path),
                   let descs = try? lib.descriptors(),
@@ -121,6 +123,8 @@ func defaultPluginDirs() -> [String] {
         "/Library/Audio/Plug-Ins/CLAP",
         "\(home)/Library/Audio/Plug-Ins/LV2",
         "/Library/Audio/Plug-Ins/LV2",
+        "\(home)/Library/Audio/Plug-Ins/VST3",
+        "/Library/Audio/Plug-Ins/VST3",
         "\(home)/.wavway/plugins",
     ]
 }
@@ -136,17 +140,28 @@ func runPluginScan(dirs: [String]?) -> Never {
             let full = URL(fileURLWithPath: dir).appendingPathComponent(item).path
             let isClap = item.hasSuffix(".clap") || item.hasSuffix(".dylib")
             let isLv2 = item.hasSuffix(".lv2")
-            guard isClap || isLv2 else { continue }
+            let isVst3 = item.hasSuffix(".vst3")
+            guard isClap || isLv2 || isVst3 else { continue }
             let key = URL(fileURLWithPath: full).resolvingSymlinksInPath().path
             guard !seen.contains(key) else { continue }
             seen.insert(key)
             if isClap {
                 out.append(contentsOf: probeInSubprocess(args: [full, "--params"]))
-            } else {
+            } else if isLv2 {
                 // LV2：manifest 在本进程解析（纯文本）；逐插件子进程实例化验证
                 // （一个崩溃只损失该插件条目，不连坐同 bundle 其他插件）
                 for meta in parseLv2Bundle(path: full) {
                     out.append(contentsOf: probeInSubprocess(args: ["--lv2", full, meta.uri, "--params"]))
+                }
+            } else {
+                // VST3：工厂类枚举在扫描进程（轻量）；逐类子进程实例化探测（不连坐）
+                guard let lib = try? Vst3Library.open(bundlePath: full) else {
+                    out.append(["format": "vst3", "path": full, "error": "打开失败（非 VST3 或损坏）"])
+                    continue
+                }
+                for meta in vst3EnumerateClasses(factory: lib.factory) {
+                    let hex = meta.cid.map { String(format: "%02x", $0) }.joined()
+                    out.append(contentsOf: probeInSubprocess(args: ["--vst3", full, hex, "--params"]))
                 }
             }
         }
@@ -215,7 +230,8 @@ private func scanAudioUnits() -> [[String: Any]] {
 }
 
 /// plugin-probe：单插件原地探测（被 plugin-scan spawn；崩溃只影响本进程）。
-/// 用法：plugin-probe <path.clap> [--params] | --au <type> <subtype> <manuf> | --lv2 <bundle> [uri]
+/// 用法：plugin-probe <path.clap> [--params] | --au <type> <subtype> <manuf> |
+///       --lv2 <bundle> [uri] | --vst3 <bundle> [cid]
 func runPluginProbe(args: [String]) -> Never {
     let flags = args.filter { $0.hasPrefix("--") }
     let positional = args.filter { !$0.hasPrefix("--") }
@@ -225,6 +241,8 @@ func runPluginProbe(args: [String]) -> Never {
         plugins = AuProbe.probeComponent(type: positional[0], subType: positional[1], manufacturer: positional[2], withParams: withParams)
     } else if flags.contains("--lv2"), positional.count >= 1 {
         plugins = Lv2Probe.probeBundle(path: positional[0], uri: positional.count > 1 ? positional[1] : nil, withParams: withParams)
+    } else if flags.contains("--vst3"), positional.count >= 1 {
+        plugins = Vst3Probe.probeBundle(path: positional[0], cidHex: positional.count > 1 ? positional[1] : nil, withParams: withParams)
     } else if positional.count >= 1 {
         plugins = ClapProbe.probeBundle(path: positional[0], withParams: withParams)
     }

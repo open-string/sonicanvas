@@ -265,8 +265,8 @@ v11 落地 CLAP（MIT 头 vendor 于 `native/clap/`，纯 C ABI，dlopen 直载�
 | **CLAP** | ✅ v11 | MIT 头 vendor；`clap_entry` → factory → create/init/activate；参数=事件制（音频线程 sample-accurate，无 set_value API）；端口数≠声道数（DPF 坑） |
 | **AU (AUv2)** | ✅ v12 | 系统 AudioToolbox 零依赖；身份=组件三元组 `type:subtype:manuf`（4CC，重装稳定）；参数 `AudioUnitGet/SetParameter`（线程安全，最简）；渲染必须走 `SetRenderCallback` 供输入（直接塞 ioData 得 `kAudioUnitErr_NoConnection`，实测 Apple 效果器）；通道配置从 `SupportedNumChannels` 选最优（优先 2/2）；Apple 自带 20+ 效果器零成本可用 |
 | **LV2** | ✅ v12 | 无 vendor 头 —— `LV2_Descriptor` 等 ABI 结构以 Swift 直定义（全指针布局与 C 一致）；发现走 manifest.ttl（自研 Turtle 子集解析器，不实例化即可列目录）；宿主 features：urid map/unmap + options（sampleRate/blockLength，**feature data 直接指向 option 数组**、option 为 6 字段 32 字节项 —— 与想当然的包装结构不同，DPF 实测校准）+ worker（schedule_work 入队→宿主线程 work()→回包下拍递送，Dragonfly 加载 IR 必需）；参数=控制端口槽（paramId=端口 index）；atom 端口接清零 8KB、带 designation 的标准端口不进参数表；**macOS 无 LV2 分发约定**（Dragonfly 官方 pkg 不含），测试用包从源码构建 |
+| **VST3** | ✅ v12.1 | 无 SDK 链接 —— C++ COM 对象 ABI 上只是「vtable 指针 + 函数指针数组」，按 pluginterfaces 头文件声明顺序 Swift 直调 vtable 槽位（macOS IID 打包 = 4×uint32 各自大端，COM_COMPATIBLE=0 分支）；**macOS 模块必须先调 `bundleEntry()`**（DPF 在此初始化描述符，不调则 getClassInfo 空指针崩溃）；参数经 IEditController（plain↔normalized 换算 → GUI 显示真实值域）+ IParameterChanges 最小宿主实现（vtable 5 槽：count/getData/addData）；ParamID=uint32 与其余格式同键型；Dragonfly VST3 与其 LV2 版输出逐位一致（交叉验证） |
 | AUv3 | 不做 | 扩展进程模型，CLI daemon 内不可宿主 |
-| VST3 | 不做 | C++ COM 接口 Swift 无法 import，需自维护 C shim，成本最高 |
 
 ### 结构（四层，崩溃隔离是主线）
 
@@ -298,10 +298,15 @@ GUI 插件 tab ──GET /api/plugins── PluginCatalog（Node，TTL 缓存/�
   GUI 节点卡显示警示图标。
 - **乐器插件**（0 音频输入端口）建节点被拒（无 MIDI 源）；GUI 列表隐藏并提示计数。
 
+### 格式开关（偏好）
+
+四个布尔偏好 `pluginClap / pluginAu / pluginLv2 / pluginVst3`（默认全开，PUT /api/preferences，
+SSE 多端同步）：关格式 → /api/plugins 响应过滤该格式 + GUI 插件 tab 分组隐藏 + 设置弹层开关可视化。
+
 ### 数据面
 
 ```
-Node { kind: 'plugin', ref: { format: 'clap'|'au'|'lv2', id: '<fmt>:<path>#<pluginId>' | 'au:<t>:<s>:<m>',
+Node { kind: 'plugin', ref: { format: 'clap'|'au'|'lv2'|'vst3', id: '<fmt>:<path>#<pluginId>' | 'au:<t>:<s>:<m>',
        path, pluginId, name, vendor, version },   // AU 无 path（身份=组件三元组）
        channels, inChannels, params: { ..., pluginParams: { '<paramId>': number } } }  // 缺省=工厂默认
 mix.set node: { kind: 'plugin', plugin: {format, path, id}, pluginParams, channels, inChannels, gain, muted }
@@ -311,8 +316,9 @@ format 缺省 = clap（v11 存量图兼容，控制面与核内同规则）。�
 
 ### GUI
 
-- **插件 tab 四组**：内置（mixer/滤波器/录音机）+ 「AU 插件（系统）」+ 「CLAP 插件（第三方）」+ 「LV2 插件（第三方）」
-  （名称/厂商/端口/参数数，搜索过滤组级隐藏，重扫描按钮；乐器隐藏 + 计数提示；空态给安装指引）。
+- **插件 tab 五组**：内置（mixer/滤波器/录音机）+ 「AU 插件（系统）」+ 「CLAP 插件（第三方）」+ 「LV2 插件（第三方）」
+  + 「VST3 插件（第三方）」（名称/厂商/端口/参数数，搜索过滤组级隐藏，重扫描按钮；乐器隐藏 + 计数提示；
+  空态给安装指引；偏好关闭的格式整组隐藏）。
 - **插件节点卡**：`kind-plugin` 紫色系；头部=插件名（可重命名），副标=厂商 · N 进 M 出；参数按钮 + 音量行（后增益）；
   参数缺失警示角标（格式感知匹配：format+path+pluginId）。
 - **参数面板**（popover）：每参数一条滑杆（min..max，STEPPED 取整），当前值 = pluginParams 覆盖 ?? 扫描默认；
@@ -324,7 +330,8 @@ format 缺省 = clap（v11 存量图兼容，控制面与核内同规则）。�
 compileGraph（三格式编译出 format 分发）、PluginCatalog（假 helper 子进程扫描/缓存/find）、REST（/api/plugins + 建/改节点）。
 GUI 回归（gui-test）注入假目录断言：AU/CLAP/LV2 分组头/添加上画布/参数滑杆 PATCH 落库/乐器隐藏（70 断言全过）。
 真实 DSP：`graph-selftest` 带 plugin 节点跑 tone→插件→sink 的 RMS 验证 —— CLAP（Dragonfly 混响 dry/wet）、
-AU（AULowpass 截止 200Hz 衰减过半，系统自带恒可跑）、LV2（Dragonfly 混响 dry_level 端口，未装则跳过）。
+AU（AULowpass 截止 200Hz 衰减过半，系统自带恒可跑）、LV2（Dragonfly 混响 dry_level 端口，未装则跳过）、
+VST3（Dragonfly 混响 dry_level 经 IParameterChanges，未装则跳过）+ 偏好格式过滤用例。
 
 ## 5. UI 设计
 
@@ -433,5 +440,5 @@ body
 
 ## 8. 测试结构
 
-`npm test`（113 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
+`npm test`（115 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
 `test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。

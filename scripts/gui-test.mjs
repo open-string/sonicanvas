@@ -72,6 +72,18 @@ const FAKE_PLUGIN = {
     { id: 102, name: 'Mix', module: '', min: 0, max: 1, default: 0.5, flags: 0 },
   ],
 };
+const FAKE_VST3 = {
+  path: '/fake/plugins/Reverb.vst3',
+  format: 'vst3',
+  id: '2046504473616c633172666400000000',
+  name: 'Fake VST3 Reverb',
+  vendor: 'FakeLabs',
+  version: '1.0.0',
+  inChannels: 2,
+  outChannels: 2,
+  latency: 0,
+  params: [{ id: 2, name: 'Dry Level', module: '', min: 0, max: 100, default: 80, flags: 0 }],
+};
 const FAKE_AU = {
   path: '',
   format: 'au',
@@ -95,7 +107,7 @@ if (!daemonUrl) {
   // 密闭插件目录：注入假扫描（真实扫描要 spawn bin/ww-audio，密闭环境不走）
   const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
   catalog._scan = async () => {
-    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
+    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, FAKE_VST3, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
     catalog._cache = result;
     return result;
   };
@@ -221,6 +233,8 @@ const clapRow = page.locator('[data-action="add-3p"][data-format="clap"]');
 ok('[插件] 第三方插件行', (await clapRow.count()) === 1 && (await clapRow.innerText()).includes('Fake Gain'));
 const auRow = page.locator('[data-action="add-3p"][data-format="au"]');
 ok('[插件] AU 插件行', (await auRow.count()) === 1 && (await auRow.innerText()).includes('Fake AU Lowpass'));
+const vst3Row = page.locator('[data-action="add-3p"][data-format="vst3"]');
+ok('[插件] VST3 插件行', (await vst3Row.count()) === 1 && (await vst3Row.innerText()).includes('Fake VST3 Reverb'));
 ok('[插件] LV2 空组提示', /No LV2 plugins found/.test((await page.locator('.pop-empty').allTextContents()).join(' ')));
 ok('[插件] 乐器（0 输入）被隐藏', !(await page.locator('[data-action="add-3p"]').allTextContents()).join('').includes('Synth'));
 ok('[插件] 乐器隐藏计数提示', /1 instrument/.test((await page.locator('.pop-hint').allTextContents()).join(' ')));

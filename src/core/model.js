@@ -6,7 +6,7 @@ export const CONFIG_VERSION = 3;
 /** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）。 */
 export const SOURCE_KINDS = ['input', 'application', 'system'];
 export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder', 'plugin'];
-export const PLUGIN_FORMATS = ['clap', 'au', 'lv2'];
+export const PLUGIN_FORMATS = ['clap', 'au', 'lv2', 'vst3'];
 export const OUTPUT_KINDS = ['device'];
 export const NODE_KINDS = [...SOURCE_KINDS, ...PROCESSOR_KINDS, ...OUTPUT_KINDS];
 
@@ -119,8 +119,7 @@ export function createNode(spec = {}) {
       pluginId: pluginSpec.id,
       vendor: pluginSpec.vendor || '',
       version: pluginSpec.version || '',
-    };
-  }
+    };  }
 
   const params = {
     volume: clamp(spec.volume ?? 1, 0, 1),

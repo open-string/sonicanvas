@@ -1,5 +1,31 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v12.1（VST3 + 格式开关 · 2026-08-18）**：
+> - **VST3 落地**（用户目标「增加 VST3 插件的支持，并且在配置中可以选择启用某一类型插件，默认都启用」）：
+>   `native/vst3_host.swift` —— 不链接 SDK：C++ COM 对象 ABI 上就是「对象指针→vtable 指针→函数指针数组」，
+>   按 pluginterfaces 头文件的声明顺序用 Swift 直调 vtable 槽位（此前判断「Swift 无法 import C++ 接口」
+>   只对「import SDK 头」成立，vtable 直调绕开了整个问题）。
+> - **格式开关**：pluginClap/pluginAu/pluginLv2/pluginVst3 四布尔偏好（默认全开；PUT /api/preferences
+>   多端同步）—— 关格式 → /api/plugins 过滤 + GUI 分组隐藏 + 设置弹层开关（与 meters 等开关同 handler）。
+> - **实测要点（VST3 的坑，全部真机校准）**：
+>   1. **macOS 模块生命周期**：必须先 `bundleEntry()` 再 GetPluginFactory —— DPF 在 bundleEntry 里建
+>      插件描述符（sPlugin）并生成类 TUID，不调则 getClassInfo 内空指针 SIGSEGV（首崩根因；Windows=InitDll/
+>      Linux=ModuleEntry）。
+>   2. **IID 字节序**：macOS 分支 COM_COMPATIBLE=0，FUID 打包 = 4×uint32 **各自大端**（与 Windows GUID 不同）。
+>   3. **结构体字段顺序按官方头逐一核对**（想当然必错）：PClassInfo 的 name@52（不是 24）；
+>      BusInfo 的 name 在 busType **前**（name@12 占 256B、busType@268）；**ProcessData 有
+>      inputEvents/outputEvents 两个字段**（80 字节、ctx@72 —— 漏掉会越界读崩溃）；
+>      **IParameterChanges 有三个方法**（count/getData/addData，不是两个）。
+>   4. dlsym 函数符号与 LV2 同规则：返回值即函数地址，unsafeBitCast 直调。
+>   5. 参数换算：IEditController 的 normalizedParamToPlain/plainParamToNormalized 让 GUI 滑杆显示
+>      真实值域（0-100% 而非 0-1）；ParamID=uint32 与其余三格式同键型，零转换。
+> - **交叉验证**：Dragonfly Hall VST3 与其 LV2 版输出 RMS 逐位一致（0.2266/0.1325）—— 两套宿主互证。
+>   后端 113→115（+VST3 模型/偏好过滤密闭 + 真实 VST3 DSP）；GUI 回归 ALL PASS（+VST3 分组/行断言）；
+>   真核目录 56 插件（5 CLAP + 25 LV2 + 4 VST3 + 22 AU）；偏好关 AU+VST3 → 目录/分组即时收窄、恢复全开。
+> - **环境坑**：GitHub 直连 clone（expected packfile）/codeload tarball 被截断（14 条目）—— 经
+>   ghproxy 镜像取 tarball + vst3sdk 的 pluginterfaces 是独立子仓库（vst3_pluginterfaces）。
+>   IAB 浏览器点击 label 转发 checkbox 不触发（自动化限制，语义链密闭测试覆盖）。
+>
 > **v12.0（多格式插件系统 · 2026-08-18）**：
 > - **AU + LV2 双格式落地**（用户目标「再考虑添加 lv2、AU 插件的支持」→ 全做）：v11 的 CLAP 骨架上
 >   抽出 `GraphPluginInstance` 协议（`native/plugin_host.swift`：统一交错进出签名 + 格式身份实例缓存 +

@@ -44,7 +44,7 @@ const SETTINGS_KEY = 'wavway-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -55,7 +55,7 @@ function saveSettings() {
 /* ---------------- 偏好服务端同步（多端一致；localStorage 作离线缓存） ---------------- */
 
 /** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive'];
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
@@ -1998,12 +1998,14 @@ function addBodyHtml() {
       .filter((x) => `${x.name} ${x.vendor} ${x.id}`.toLowerCase().includes(q));
     const instruments = (scanned?.plugins || []).length - usable.length;
     const groupDefs = [
-      ['au', t('add.auGroup'), t('add.auEmpty')],
-      ['clap', t('add.clapGroup'), t('add.clapEmpty')],
-      ['lv2', t('add.lv2Group'), t('add.lv2Empty')],
+      ['au', t('add.auGroup'), t('add.auEmpty'), settings.pluginAu],
+      ['clap', t('add.clapGroup'), t('add.clapEmpty'), settings.pluginClap],
+      ['lv2', t('add.lv2Group'), t('add.lv2Empty'), settings.pluginLv2],
+      ['vst3', t('add.vst3Group'), t('add.vst3Empty'), settings.pluginVst3],
     ];
     let refreshPlaced = false;
-    const groupHtml = ([fmt, label, emptyText]) => {
+    const groupHtml = ([fmt, label, emptyText, enabled]) => {
+      if (!enabled) return ''; // 偏好关闭的格式整组隐藏
       const list = usable.filter((x) => fmtOf(x) === fmt);
       // 搜索中且本组无命中时整组隐藏（避免三组空态刷屏）
       if (q && !list.length) return '';
@@ -2689,6 +2691,12 @@ document.addEventListener('change', async (e) => {
     pushPreference(setEl.dataset.set, setEl.checked);
     if (setEl.dataset.set === 'meters' && settings.meters) startMeters();
     if (setEl.dataset.set === 'selfNode') render(); // 自身节点显隐即时生效
+    if (String(setEl.dataset.set).startsWith('plugin')) {
+      // 格式开关：目录经服务端偏好过滤 —— 重取并重渲染（分组即时显隐）
+      state.plugins = null;
+      render();
+      api('GET', '/api/plugins').then((r) => { state.plugins = r; render(); }).catch(() => {});
+    }
     return;
   }
   const el = e.target.closest('[data-action]');
@@ -3011,6 +3019,14 @@ const SETTINGS_TOGGLES = [
   ['autoOnboard', 'settings.autoOnboard', 'settings.autoOnboardDesc'],
 ];
 
+/** 插件格式开关（服务端同步偏好；目录响应按此过滤，分组按此隐藏）。 */
+const PLUGIN_FORMAT_TOGGLES = [
+  ['pluginAu', 'settings.pluginAu'],
+  ['pluginClap', 'settings.pluginClap'],
+  ['pluginLv2', 'settings.pluginLv2'],
+  ['pluginVst3', 'settings.pluginVst3'],
+];
+
 /** 分段选择行（主题 / 语言）：当前值高亮，点击即切换。 */
 function segRowHtml({ nameKey, descKey, ariaKey, action, current, options }) {
   return `
@@ -3040,6 +3056,12 @@ function renderSettings() {
           ${SETTINGS_TOGGLES.map(([key, nameKey, descKey]) => `
           <label class="st-row" title="${t(descKey)}">
             <span class="st-name">${t(nameKey)}<div class="st-desc">${t(descKey)}</div></span>
+            <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
+          </label>`).join('')}
+          <h3 style="margin-top:14px">${t('settings.plugins')}</h3>
+          ${PLUGIN_FORMAT_TOGGLES.map(([key, nameKey]) => `
+          <label class="st-row" title="${t('settings.pluginDesc')}">
+            <span class="st-name">${t(nameKey)}<div class="st-desc">${t('settings.pluginDesc')}</div></span>
             <span class="switch"><input type="checkbox" data-set="${key}" ${settings[key] ? 'checked' : ''} /><i></i></span>
           </label>`).join('')}
         </section>

@@ -14,7 +14,7 @@
     "test:api": "node --test test/api.test.js",
     "test:cli": "node --test test/cli.test.js",
     "test:gui": "node scripts/gui-test.mjs",
-    "build:native": "swiftc -swift-version 5 -O -I native/clap -o bin/ww-audio native/ww-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift && codesign -f -s - bin/ww-audio",
+    "build:native": "swiftc -swift-version 5 -O -I native/clap -o bin/ww-audio native/ww-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift && codesign -f -s - bin/ww-audio",
     "build:dmg": "scripts/build-dmg.sh"
   },
   "engines": {

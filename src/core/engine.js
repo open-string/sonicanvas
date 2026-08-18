@@ -109,9 +109,11 @@ export class RoutingEngine extends EventEmitter {
   /* ---------------- 用户偏好（多端同步；随 config.json 持久化） ---------------- */
 
   /** 服务端同步的偏好键（布尔）。主题/语言是客户端观感，不在此列。 */
-  static PREFERENCE_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive'];
+  static PREFERENCE_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive',
+    'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
   /** 偏好默认值 —— 必须与 GUI localStorage 默认一致，否则服务端空值会反向覆盖客户端。 */
-  static PREFERENCE_DEFAULTS = { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, allowDeleteActive: false };
+  static PREFERENCE_DEFAULTS = { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, allowDeleteActive: false,
+    pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true };
 
   getPreferences() {
     const stored = this.meta.preferences || {};
