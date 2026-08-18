@@ -239,6 +239,7 @@ final class ClapInstance: @unchecked Sendable {
     let lib: ClapLibrary
     let pluginID: String
     let pluginName: String
+    let identity: String // "clap|<path>#<id>"（跨 mix.set 采纳复用时比对）
     private var plugin: UnsafePointer<clap_plugin>?
     private let hostStorage: UnsafeMutablePointer<clap_host>
 
@@ -273,6 +274,7 @@ final class ClapInstance: @unchecked Sendable {
         self.lib = lib
         self.pluginID = descriptor.pointee.id.map { String(cString: $0) } ?? "?"
         self.pluginName = descriptor.pointee.name.map { String(cString: $0) } ?? pluginID
+        self.identity = "clap|\(lib.path)#\(self.pluginID)"
         try lib.ensureInit()
 
         let ctx = ClapHostCtx()
@@ -598,69 +600,9 @@ final class ClapInstance: @unchecked Sendable {
     }
 }
 
-// MARK: - 实例缓存（控制线程；mix.set 重编译时按节点键采纳/退役）
+// MARK: - 实例缓存 / 扫描聚合：见 plugin_host.swift（多格式公共层）
 
-final class PluginInstanceCache {
-    static let shared = PluginInstanceCache()
-    private let lock = NSLock()
-    private var byNode: [String: ClapInstance] = [:]
-    private var retired: [(inst: ClapInstance, at: Date)] = []
-    private var logSink: ((String) -> Void)?
-
-    func setLogSink(_ sink: @escaping (String) -> Void) {
-        lock.lock(); logSink = sink; lock.unlock()
-    }
-
-    /// parseGraph 调用（控制线程）：同键同插件 → 采纳复用并 diff 参数；否则新建。
-    /// 返回实例或 nil（失败——调用方降级直通）。
-    func acquire(nodeKey: String, path: String, pluginID: String, params: [UInt32: Double]) -> ClapInstance? {
-        lock.lock()
-        if let old = byNode[nodeKey], old.lib.path == path, old.pluginID == pluginID {
-            old.queueParams(params)
-            lock.unlock()
-            return old
-        }
-        if let old = byNode.removeValue(forKey: nodeKey) { retired.append((old, Date())) }
-        lock.unlock()
-
-        guard let lib = try? ClapLibrary.open(path: path) else { return nil }
-        guard let descs = try? lib.descriptors(),
-              let desc = descs.first(where: { $0.pointee.id.map { String(cString: $0) } == pluginID }) else {
-            return nil
-        }
-        guard let inst = try? ClapInstance(lib: lib, descriptor: desc, log: { [weak self] msg in self?.log(msg) }) else {
-            return nil
-        }
-        inst.queueParams(params)
-        lock.lock(); byNode[nodeKey] = inst; lock.unlock()
-        return inst
-    }
-
-    /// 图重编译后：未在图中出现的节点键退役；过期实例拆除（音频线程宽限 1s）。
-    func reconcile(activeKeys: Set<String>) {
-        lock.lock()
-        for (k, inst) in byNode where !activeKeys.contains(k) {
-            retired.append((inst, Date()))
-            byNode.removeValue(forKey: k)
-        }
-        let now = Date()
-        retired.removeAll { entry in
-            now.timeIntervalSince(entry.at) > 1.0 // ARC：driveMix 不再持有时释放 → deinit 拆除
-        }
-        lock.unlock()
-    }
-
-    /// 供诊断：当前活跃实例摘要。
-    func snapshot() -> [[String: Any]] {
-        lock.lock(); defer { lock.unlock() }
-        return byNode.map { (k, v) in ["node": k, "id": v.pluginID, "name": v.pluginName, "latency": v.latency] }
-    }
-
-    private func log(_ msg: String) {
-        lock.lock(); let sink = logSink; lock.unlock()
-        sink?(msg)
-    }
-}
+extension ClapInstance: GraphPluginInstance {}
 
 // MARK: - 扫描 / 探测（子进程执行）
 
@@ -674,6 +616,7 @@ enum ClapProbe {
             for d in descs {
                 let id = d.pointee.id.map { String(cString: $0) } ?? "?"
                 var entry: [String: Any] = [
+                    "format": "clap",
                     "path": lib.path,
                     "id": id,
                     "name": d.pointee.name.map { String(cString: $0) } ?? id,
@@ -732,87 +675,4 @@ extension ClapInstance {
     }
 }
 
-/// 默认扫描目录（标准 CLAP 安装位 + wavway 用户位；WAVWAY_PLUGIN_DIRS 可覆盖，冒号分隔）。
-func defaultPluginDirs() -> [String] {
-    if let env = ProcessInfo.processInfo.environment["WAVWAY_PLUGIN_DIRS"], !env.isEmpty {
-        return env.split(separator: ":").map(String.init).filter { !$0.isEmpty }
-    }
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
-    return [
-        "\(home)/Library/Audio/Plug-Ins/CLAP",
-        "/Library/Audio/Plug-Ins/CLAP",
-        "\(home)/.wavway/plugins",
-    ]
-}
-
-/// plugin-scan：目录枚举 + 逐 bundle 子进程探测（崩溃隔离），聚合 JSON 到 stdout。
-func runPluginScan(dirs: [String]?) -> Never {
-    let scanDirs = (dirs?.isEmpty == false ? dirs! : defaultPluginDirs())
-    var out: [[String: Any]] = []
-    var seen = Set<String>()
-    for dir in scanDirs {
-        guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
-        for item in items.sorted() {
-            let full = URL(fileURLWithPath: dir).appendingPathComponent(item).path
-            guard item.hasSuffix(".clap") || item.hasSuffix(".dylib") else { continue }
-            let key = URL(fileURLWithPath: full).resolvingSymlinksInPath().path
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-            out.append(contentsOf: probeInSubprocess(path: full))
-        }
-    }
-    if let data = try? JSONSerialization.data(withJSONObject: ["plugins": out]) {
-        FileHandle.standardOutput.write(data)
-    }
-    FileHandle.standardOutput.write("\n".data(using: .utf8)!)
-    exit(0)
-}
-
-/// 子进程探测：spawn 自身 `plugin-probe <path>`，崩溃/超时按错误记录。
-private func probeInSubprocess(path: String) -> [[String: Any]] {
-    let exe = CommandLine.arguments[0]
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: exe)
-    proc.arguments = ["plugin-probe", path, "--params"]
-    let pipe = Pipe()
-    proc.standardOutput = pipe
-    proc.standardError = Pipe()
-    do {
-        try proc.run()
-    } catch {
-        return [["path": path, "error": "spawn 失败: \(error.localizedDescription)"]]
-    }
-    let deadline = Date().addingTimeInterval(20) // 个别插件实例化极慢
-    while proc.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-    if proc.isRunning {
-        proc.terminate()
-        return [["path": path, "error": "探测超时（20s）"]]
-    }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let plugins = obj["plugins"] as? [[String: Any]] else {
-        return [["path": path, "error": "探测进程退出 code=\(proc.terminationStatus)（崩溃或不兼容）"]]
-    }
-    return plugins
-}
-
-/// plugin-probe：单 bundle 原地探测（被 plugin-scan spawn；崩溃只影响本进程）。
-func runPluginProbe(path: String, withParams: Bool) -> Never {
-    let plugins = ClapProbe.probeBundle(path: path, withParams: withParams)
-    if let data = try? JSONSerialization.data(withJSONObject: ["plugins": plugins]) {
-        FileHandle.standardOutput.write(data)
-    }
-    FileHandle.standardOutput.write("\n".data(using: .utf8)!)
-    exit(0)
-}
-
-// MARK: - CoreError（与 ww-audio.swift 共用的轻量错误）
-
-enum CoreError: Error, LocalizedError {
-    case plugin(String)
-    var errorDescription: String? {
-        switch self {
-        case .plugin(let msg): return "CLAP: \(msg)"
-        }
-    }
-}
+// plugin-scan / plugin-probe / 实例缓存：见 plugin_host.swift（多格式公共层）。

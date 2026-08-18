@@ -546,7 +546,7 @@ final class MixNode {
     var inputGains: [Float32] = [] // mixer 每输入端口一条音量（缺省 1.0）
     var bq = (b0: Float32(1), b1: Float32(0), b2: Float32(0), a1: Float32(0), a2: Float32(0))
     var biquads: [BiquadState] = []
-    var pluginInst: ClapInstance? // plugin 节点：CLAP 实例（实例缓存所有权的强引用副本）
+    var pluginInst: GraphPluginInstance? // plugin 节点：格式宿主实例（CLAP/AU/LV2；实例缓存所有权的强引用副本）
     var pluginError: String? // 加载失败原因（节点降级直通）
     var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int)] = []
 
@@ -865,16 +865,16 @@ final class CoreSession: @unchecked Sendable {
                 node.filterFreq = (f["freq"] as? NSNumber)?.doubleValue ?? 1000
             }
             // plugin 节点：实例缓存按节点键采纳/新建（失败降级直通 + 记错，不阻塞整图）
-            if let pl = n["plugin"] as? [String: Any],
-               let path = pl["path"] as? String, let plid = pl["id"] as? String {
+            if let pl = n["plugin"] as? [String: Any], let plid = pl["id"] as? String {
                 var params: [UInt32: Double] = [:]
                 if let pp = n["pluginParams"] as? [String: Any] {
                     for (k, v) in pp { if let idNum = UInt32(k), let num = v as? NSNumber { params[idNum] = num.doubleValue } }
                 }
-                let inst = PluginInstanceCache.shared.acquire(nodeKey: key, path: path, pluginID: plid, params: params)
+                let format = pl["format"] as? String ?? "clap" // 缺省 clap（v11 存量图兼容）
+                let inst = PluginInstanceCache.shared.acquire(nodeKey: key, format: format, path: pl["path"] as? String ?? "", pluginID: plid, params: params)
                 node.pluginInst = inst
                 if inst == nil {
-                    node.pluginError = "加载失败: \(path)"
+                    node.pluginError = "加载失败: \(plid)"
                 }
             }
             // RBJ biquad 系数（Q = 0.707；gain 类型为直通）
@@ -2473,13 +2473,16 @@ enum WavwayCli {
         case "graph-selftest":
             runGraphSelftest()
         case "plugin-scan":
-            // CLAP 插件目录扫描（子进程逐 bundle 探测，崩溃隔离）：JSON 到 stdout。
-            // usage: ww-audio plugin-scan [dir ...]（缺省标准 CLAP 目录 + ~/.wavway/plugins）
+            // 多格式插件目录扫描（CLAP/LV2 目录文件 + AU 系统组件；逐条子进程探测，崩溃隔离）：
+            // JSON 到 stdout。usage: ww-audio plugin-scan [dir ...]（缺省标准 CLAP/LV2 目录 + ~/.wavway/plugins）
             runPluginScan(dirs: Array(args.count > 2 ? args[2...] : []))
         case "plugin-probe":
-            // 单 bundle 探测（被 plugin-scan spawn）：描述符/端口/参数/延迟。
-            guard args.count >= 3 else { die("usage: ww-audio plugin-probe <path.clap> [--params]") }
-            runPluginProbe(path: args[2], withParams: args.contains("--params"))
+            // 单插件探测（被 plugin-scan spawn）：描述符/端口/参数/延迟。
+            // usage: ww-audio plugin-probe <path.clap> [--params]
+            //        ww-audio plugin-probe --au <type> <subtype> <manuf> [--params]
+            //        ww-audio plugin-probe --lv2 <bundle> [uri] [--params]
+            guard args.count >= 3 else { die("usage: ww-audio plugin-probe <path.clap> | --au <t> <s> <m> | --lv2 <bundle> [uri]") }
+            runPluginProbe(args: Array(args[2...]))
         case "tap":
             // Per-app audio capture via Core Audio Process Taps (macOS 14.2+).
             // usage: ww-audio tap <pid> [channels] [targetRate] [muteSrc 0|1] — f32le at targetRate.

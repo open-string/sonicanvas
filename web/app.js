@@ -799,8 +799,8 @@ function procNodeHtml(n) {
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
   } else if (n.kind === 'plugin') {
-    // 第三方 CLAP 插件：厂商/版本副标 + 参数面板入口；音量=后增益（与滤波器同位）
-    const meta = (state.plugins?.plugins || []).find((x) => x.path === n.ref?.path && x.id === n.ref?.pluginId);
+    // 第三方/系统插件（clap/au/lv2）：厂商/版本副标 + 参数面板入口；音量=后增益（与滤波器同位）
+    const meta = (state.plugins?.plugins || []).find((x) => (x.format || 'clap') === n.ref?.format && (x.path || '') === (n.ref?.path || '') && x.id === n.ref?.pluginId);
     sub = `${n.ref?.vendor ? esc(n.ref.vendor) + ' · ' : ''}${t('plugin.sub', { i: n.inChannels, o: n.channels })}`;
     body = `
       <div class="card-controls">
@@ -1872,7 +1872,7 @@ async function openAddPopover(selector, tab) {
  *  当前值 = 节点 pluginParams 覆盖 ?? 扫描默认；去抖 PATCH。 */
 function openPluginParamsPopover(node, anchor) {
   const scanned = (state.plugins?.plugins || []);
-  const meta = scanned.find((x) => x.path === node.ref?.path && x.id === node.ref?.pluginId);
+  const meta = scanned.find((x) => (x.format || 'clap') === node.ref?.format && (x.path || '') === (node.ref?.path || '') && x.id === node.ref?.pluginId);
   const params = (meta?.params || []).filter((pp) => !(pp.flags & (1 << 3))).slice(0, 64); // READ_ONLY 隐藏
   const el = openPopoverBase({
     anchor, selector: `[data-action="plug-params"][data-node="${node.id}"]`, kind: 'plugparams',
@@ -1990,34 +1990,48 @@ function addBodyHtml() {
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
     ].filter(([, , desc]) => desc.toLowerCase().includes(q));
-    // 第三方 CLAP 插件（~/Library/Audio/Plug-Ins/CLAP 等目录扫描；乐器无音频输入不可加）
+    // 第三方/系统插件（AU 系统组件 + CLAP/LV2 目录扫描；乐器无音频输入不可加）
     const scanned = state.plugins;
-    const third = (scanned?.plugins || [])
+    const fmtOf = (x) => x.format || 'clap';
+    const usable = (scanned?.plugins || [])
       .filter((x) => (x.inChannels ?? 0) > 0 && (x.outChannels ?? 0) > 0)
       .filter((x) => `${x.name} ${x.vendor} ${x.id}`.toLowerCase().includes(q));
-    const instruments = (scanned?.plugins || []).length - third.length;
-    const clapHtml = () => {
-      if (!scanned) return `<div class="pop-group">${t('add.clapGroup')}</div><div class="pop-empty">${t('add.clapUnavailable')}</div>`;
-      let html = `<div class="pop-group"><span>${t('add.clapGroup')}</span>
-        <button class="btn icon sm" data-action="plugins-refresh" title="${t('add.clapRefresh')}" aria-label="${t('add.clapRefresh')}">${ICON.gear}</button></div>`;
-      if (scanned.error) return html + `<div class="pop-empty">${t('add.clapScanError', { msg: scanned.error })}</div>`;
-      if (!third.length) {
-        return html + `<div class="pop-empty">${t('add.clapEmpty')}
-          <div class="pop-hint">${t('add.clapDirHint')}</div></div>`;
+    const instruments = (scanned?.plugins || []).length - usable.length;
+    const groupDefs = [
+      ['au', t('add.auGroup'), t('add.auEmpty')],
+      ['clap', t('add.clapGroup'), t('add.clapEmpty')],
+      ['lv2', t('add.lv2Group'), t('add.lv2Empty')],
+    ];
+    let refreshPlaced = false;
+    const groupHtml = ([fmt, label, emptyText]) => {
+      const list = usable.filter((x) => fmtOf(x) === fmt);
+      // 搜索中且本组无命中时整组隐藏（避免三组空态刷屏）
+      if (q && !list.length) return '';
+      let html = `<div class="pop-group"><span>${label}</span>`;
+      if (!refreshPlaced) {
+        refreshPlaced = true;
+        html += `<button class="btn icon sm" data-action="plugins-refresh" title="${t('add.clapRefresh')}" aria-label="${t('add.clapRefresh')}">${ICON.gear}</button>`;
       }
-      html += third.map((x) => popoverRow({
+      html += '</div>';
+      if (!scanned) return html + `<div class="pop-empty">${t('add.clapUnavailable')}</div>`;
+      if (scanned.error) return html + `<div class="pop-empty">${t('add.clapScanError', { msg: scanned.error })}</div>`;
+      if (!list.length) {
+        return html + `<div class="pop-empty">${emptyText}
+          <div class="pop-hint">${fmt === 'au' ? t('add.auDirHint') : t('add.clapDirHint')}</div></div>`;
+      }
+      return html + list.map((x) => popoverRow({
         icon: ICON.knobs, tint: 'var(--kind-plugin)', name: x.name,
         meta: `${x.vendor ? esc(x.vendor) + ' · ' : ''}${x.inChannels}→${x.outChannels} · ${t('add.clapParams', { n: (x.params || []).length })}`,
         state: 'plus',
-        data: { 'data-action': 'add-clap', 'data-path': esc(x.path), 'data-id': esc(x.id) },
+        data: { 'data-action': 'add-3p', 'data-format': fmt, 'data-path': esc(x.path || ''), 'data-id': esc(x.id) },
       })).join('');
-      if (instruments > 0) html += `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>`;
-      return html;
     };
+    const thirdHtml = groupDefs.map(groupHtml).join('');
     return `${meta.length ? meta.map(([k, icon, desc, tint]) =>
       popoverRow({ icon, tint, name: kindLabel(k), meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('') : ''}
-      ${q && !third.length ? '' : clapHtml()}`
-      || `<div class="pop-empty">${t('add.noPlugin')}</div>`;
+      ${q && !usable.length ? '' : thirdHtml}
+      ${instruments > 0 && !q ? `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>` : ''}
+      ${!meta.length && !thirdHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
   }
   if (state.addTab === 'app') {
     const apps = [...state.apps]
@@ -2378,11 +2392,12 @@ document.addEventListener('click', async (e) => {
     });
     return;
   }
-  if (action === 'add-clap') {
+  if (action === 'add-3p') {
     closePopover();
     await doAction(async () => {
+      const fmt = el.dataset.format || 'clap';
       const scanned = state.plugins?.plugins || [];
-      const meta = scanned.find((x) => x.path === el.dataset.path && x.id === el.dataset.id);
+      const meta = scanned.find((x) => (x.format || 'clap') === fmt && (x.path || '') === (el.dataset.path || '') && x.id === el.dataset.id);
       if (!meta) throw new Error(t('add.clapUnavailable'));
       const idx = p.nodes.filter((n) => n.type === 'processor').length;
       const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);

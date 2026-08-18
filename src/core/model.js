@@ -6,6 +6,7 @@ export const CONFIG_VERSION = 3;
 /** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）。 */
 export const SOURCE_KINDS = ['input', 'application', 'system'];
 export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder', 'plugin'];
+export const PLUGIN_FORMATS = ['clap', 'au', 'lv2'];
 export const OUTPUT_KINDS = ['device'];
 export const NODE_KINDS = [...SOURCE_KINDS, ...PROCESSOR_KINDS, ...OUTPUT_KINDS];
 
@@ -70,8 +71,9 @@ export function createNode(spec = {}) {
   if (!NODE_KINDS.includes(kind)) throw new Error(`node kind must be one of ${NODE_KINDS.join(', ')}`);
   const type = KIND_TYPE[kind];
   const pluginSpec = kind === 'plugin' ? (spec.plugin || spec.ref) : null;
-  if (kind === 'plugin' && (!pluginSpec || !pluginSpec.path || !pluginSpec.id)) {
-    throw new Error('plugin node requires plugin {path, id}');
+  const pluginFormat = kind === 'plugin' ? (PLUGIN_FORMATS.includes(pluginSpec?.format) ? pluginSpec.format : 'clap') : null;
+  if (kind === 'plugin' && (!pluginSpec || !pluginSpec.id || (pluginFormat !== 'au' && !pluginSpec.path))) {
+    throw new Error(`plugin node requires plugin {${pluginFormat === 'au' ? 'id' : 'path, id'}}`);
   }
 
   // mixer：全部输入端口混到唯一输出端口（单声道总线）
@@ -106,12 +108,14 @@ export function createNode(spec = {}) {
   } else if (kind === 'system') {
     ref = spec.ref && spec.ref.id ? { ...spec.ref } : { id: 'system', name: '系统音频' };
   } else if (kind === 'plugin') {
-    // 第三方 CLAP 插件：ref 记 path + pluginId（核内 dlopen 实例化）。
+    // 第三方插件（clap/au/lv2）：ref 记格式身份（核内按格式实例化）。
+    // AU 身份 = 组件描述三元组（无路径）；CLAP/LV2 = 路径 + 插件 id/URI。
     // 同一插件可放多个节点（身份不按 ref 唯一 —— 与 mixer 同规则）。
     ref = {
-      id: `clap:${pluginSpec.path}#${pluginSpec.id}`,
+      id: pluginFormat === 'au' ? `au:${pluginSpec.id}` : `${pluginFormat}:${pluginSpec.path}#${pluginSpec.id}`,
+      format: pluginFormat,
       name: spec.name || pluginSpec.name || pluginSpec.id,
-      path: pluginSpec.path,
+      path: pluginSpec.path || '',
       pluginId: pluginSpec.id,
       vendor: pluginSpec.vendor || '',
       version: pluginSpec.version || '',

@@ -10,12 +10,13 @@ import { AudioCore } from '../src/core/audiocore.js';
 import { PluginCatalog } from '../src/core/plugins.js';
 import { startServer } from '../src/api/server.js';
 
-/* CLAP 插件系统密闭测试：模型/引擎/编译/API/目录服务。
- * 不 dlopen 真实插件（那是 dsp 层真实二进制测试的职责）—— 本层只验证
- * 控制面语义：kind=plugin 节点、参数表、编译进 mix.set、REST 目录。 */
+/* CLAP/AU/LV2 多格式插件系统密闭测试：模型/引擎/编译/API/目录服务。
+ * 不加载真实插件（那是 dsp 层真实二进制测试的职责）—— 本层只验证
+ * 控制面语义：kind=plugin 节点、格式身份 ref、参数表、编译进 mix.set、REST 目录。 */
 
 const FAKE_PLUGIN = {
   path: '/fake/plugins/Gain.clap',
+  format: 'clap',
   id: 'com.example.gain',
   name: 'Fake Gain',
   vendor: 'Example',
@@ -27,6 +28,32 @@ const FAKE_PLUGIN = {
     { id: 101, name: 'Gain', module: '', min: 0, max: 2, default: 1, flags: 0 },
     { id: 102, name: 'Mix', module: '', min: 0, max: 1, default: 0.5, flags: 0 },
   ],
+};
+
+const FAKE_AU = {
+  path: '',
+  format: 'au',
+  id: 'aufx:lpas:appl',
+  name: 'Fake AU Lowpass',
+  vendor: 'Apple',
+  version: '',
+  inChannels: 2,
+  outChannels: 2,
+  latency: 0,
+  params: [{ id: 0, name: 'Cutoff Frequency', module: '', min: 10, max: 21829, default: 6900, flags: 0 }],
+};
+
+const FAKE_LV2 = {
+  path: '/fake/plugins/Reverb.lv2',
+  format: 'lv2',
+  id: 'https://example.org/plugins/reverb',
+  name: 'Fake LV2 Reverb',
+  vendor: 'Example',
+  version: '1',
+  inChannels: 2,
+  outChannels: 2,
+  latency: 0,
+  params: [{ id: 6, name: 'dry_level', module: '', min: 0, max: 100, default: 80, flags: 0 }],
 };
 
 /* ---------------- model ---------------- */
@@ -52,6 +79,27 @@ test('createNode(plugin)：缺 path/id 与乐器（0 输入）被拒绝', () => 
   assert.throws(() => createNode({ kind: 'plugin' }), /plugin \{path/);
   assert.throws(() => createNode({ kind: 'plugin', plugin: { path: '/x.clap' } }), /plugin \{path/);
   assert.throws(() => createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, inChannels: 0 } }), /乐器/);
+});
+
+test('createNode(plugin)：AU 无需 path，ref 记格式身份；未知格式回落 clap', () => {
+  const au = createNode({ kind: 'plugin', plugin: FAKE_AU });
+  assert.equal(au.ref.format, 'au');
+  assert.equal(au.ref.pluginId, 'aufx:lpas:appl');
+  assert.equal(au.ref.id, 'au:aufx:lpas:appl'); // AU 身份 = 组件三元组（无路径）
+  assert.equal(au.channels, 2);
+  assert.equal(au.inChannels, 2);
+  // AU 缺 id 仍拒绝
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'au', name: 'x', inChannels: 2, outChannels: 2 } }), /plugin \{id\}/);
+
+  const lv2 = createNode({ kind: 'plugin', plugin: FAKE_LV2 });
+  assert.equal(lv2.ref.format, 'lv2');
+  assert.equal(lv2.ref.id, `lv2:${FAKE_LV2.path}#${FAKE_LV2.id}`);
+  // LV2 缺 path 拒绝（需要 bundle 路径）
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'lv2', id: 'urn:x' } }), /plugin \{path/);
+
+  // 未知格式回落 clap（存量兼容）
+  const legacy = createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, format: undefined } });
+  assert.equal(legacy.ref.format, 'clap');
 });
 
 test('createNode(plugin)：pluginParams 非数值被过滤', () => {
@@ -90,19 +138,30 @@ test('engine：plugin 节点增删改 + pluginParams 合并校验', () => {
 
 /* ---------------- compileGraph ---------------- */
 
-test('compileGraph：plugin 节点编译出 kind=plugin + plugin/pluginParams', async () => {
+test('compileGraph：plugin 节点编译出 kind=plugin + plugin/pluginParams（含 format 分发）', async () => {
   const eng = new RoutingEngine();
   const p = eng.addProfile({ name: 'P' });
   eng.activate(p.id);
   const plug = eng.addNode(p.id, { kind: 'plugin', plugin: FAKE_PLUGIN, pluginParams: { 101: 1.25 } });
+  const au = eng.addNode(p.id, { kind: 'plugin', plugin: FAKE_AU, pluginParams: { 0: 300 } });
+  const lv2 = eng.addNode(p.id, { kind: 'plugin', plugin: FAKE_LV2, pluginParams: { 6: 0 } });
   const core = new AudioCore(eng, { helperCmd: null });
   const { graph } = core.compileGraph();
   const cn = graph.nodes.find((x) => x.key === plug.id);
   assert.ok(cn, 'plugin node compiled into mix.set graph');
   assert.equal(cn.kind, 'plugin');
+  assert.equal(cn.plugin.format, 'clap');
   assert.equal(cn.plugin.path, FAKE_PLUGIN.path);
   assert.equal(cn.plugin.id, FAKE_PLUGIN.id);
   assert.deepEqual(cn.pluginParams, { 101: 1.25 });
+  const cnAu = graph.nodes.find((x) => x.key === au.id);
+  assert.equal(cnAu.plugin.format, 'au');
+  assert.equal(cnAu.plugin.id, 'aufx:lpas:appl');
+  assert.deepEqual(cnAu.pluginParams, { 0: 300 });
+  const cnLv2 = graph.nodes.find((x) => x.key === lv2.id);
+  assert.equal(cnLv2.plugin.format, 'lv2');
+  assert.equal(cnLv2.plugin.path, FAKE_LV2.path);
+  assert.equal(cnLv2.plugin.id, FAKE_LV2.id);
   assert.equal(cn.channels, 2);
   assert.equal(cn.inChannels, 2);
 });
@@ -151,7 +210,7 @@ before(async () => {
   // 注入假扫描（绕过子进程）：直接改内部缓存
   catalog._scan = async () => {
     refreshCount += 1;
-    const result = { plugins: [FAKE_PLUGIN, { ...FAKE_PLUGIN, id: 'com.example.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
+    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, { ...FAKE_PLUGIN, id: 'com.example.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
     catalog._cache = result;
     return result;
   };
@@ -174,14 +233,17 @@ async function api(method, path, body) {
   return { status: res.status, json };
 }
 
-test('GET /api/plugins：统一信封，含端口与参数元数据', async () => {
+test('GET /api/plugins：统一信封，含端口与参数元数据（多格式）', async () => {
   const { status, json } = await api('GET', '/api/plugins');
   assert.equal(status, 200);
   assert.equal(json.ok, true);
-  assert.equal(json.data.plugins.length, 2);
+  assert.equal(json.data.plugins.length, 3);
   const gain = json.data.plugins.find((p) => p.id === 'com.example.gain');
   assert.equal(gain.inChannels, 2);
   assert.equal(gain.params.length, 2);
+  const au = json.data.plugins.find((p) => p.id === 'aufx:lpas:appl');
+  assert.equal(au.format, 'au');
+  assert.equal(au.params.length, 1);
 });
 
 test('POST node(plugin) + PATCH pluginParams 全链路（REST）', async () => {
@@ -204,13 +266,15 @@ test('POST node(plugin) + PATCH pluginParams 全链路（REST）', async () => {
   assert.equal(add2.status, 201);
 });
 
-/* ---------------- 真实插件 DSP 集成（本机装有 .clap 时执行；否则跳过） ---------------- */
+/* ---------------- 真实插件 DSP 集成（本机装有对应插件时执行；否则跳过） ---------------- */
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 const HELPER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ww-audio');
 const HALL = join(process.env.HOME || '', 'Library/Audio/Plug-Ins/CLAP/DragonflyHallReverb.clap');
+const HALL_LV2 = join(process.env.HOME || '', 'Library/Audio/Plug-Ins/LV2/DragonflyHallReverb.lv2');
+const AU_LOWPASS = 'aufx:lpas:appl'; // Apple AULowpass（macOS 系统自带，恒存在）
 
 function selftestRms(graph) {
   const out = execFileSync(HELPER, ['graph-selftest'], { input: JSON.stringify(graph), encoding: 'utf8' });
@@ -241,6 +305,62 @@ realPluginTest('真实插件 DSP：Dragonfly 混响在图内处理音频（tone�
   assert.ok(Number.isFinite(rmsDefault) && rmsDefault > 0.01, `默认输出 RMS=${rmsDefault}`);
   // Dry Level(id 0)=0：纯湿信号 —— 参数事件经 process() in_events 递送，输出能量必须变化
   const rmsWet = selftestRms(mk({ 0: 0 }));
+  assert.ok(Number.isFinite(rmsWet) && rmsWet > 0.005, `纯湿输出 RMS=${rmsWet}`);
+  assert.ok(Math.abs(rmsWet - rmsDefault) > 0.01, `参数未生效？wet=${rmsWet} default=${rmsDefault}`);
+});
+
+/* 真实 AU DSP（Apple AULowpass 系统自带）：440Hz 音 → 低通截止 200Hz → 强衰减 */
+const realAuTest = existsSync(HELPER) ? test : test.skip;
+
+realAuTest('真实 AU DSP：AULowpass 参数改变输出能量（tone→AU→sink）', () => {
+  const mk = (pluginParams) => ({
+    nodes: [
+      { key: 'src', kind: 'source', channels: 2, tone: { freq: 440, amp: 0.5 } },
+      { key: 'plug', kind: 'plugin', channels: 2, inChannels: 2,
+        plugin: { format: 'au', id: AU_LOWPASS }, pluginParams },
+      { key: 'out', kind: 'sink', channels: 2, inChannels: 2 },
+    ],
+    edges: [
+      { from: { node: 'src', ch: 0 }, to: { node: 'plug', ch: 0 } },
+      { from: { node: 'src', ch: 1 }, to: { node: 'plug', ch: 1 } },
+      { from: { node: 'plug', ch: 0 }, to: { node: 'out', ch: 0 } },
+      { from: { node: 'plug', ch: 1 }, to: { node: 'out', ch: 1 } },
+    ],
+    ticks: 200, frames: 480,
+  });
+  // 默认截止 6900Hz：440Hz 近全通（≈ tone RMS 0.354）
+  const rmsDefault = selftestRms(mk(undefined));
+  assert.ok(Number.isFinite(rmsDefault) && rmsDefault > 0.3, `默认输出 RMS=${rmsDefault}`);
+  // 截止 200Hz（param id 0）：二阶低通对 440Hz 衰减 >6dB —— AudioUnitSetParameter 生效
+  const rmsLow = selftestRms(mk({ 0: 200 }));
+  assert.ok(Number.isFinite(rmsLow) && rmsLow > 0.01 && rmsLow < rmsDefault / 2,
+    `截止 200Hz 后 RMS=${rmsLow}（默认 ${rmsDefault}，应衰减过半）`);
+});
+
+/* 真实 LV2 DSP（Dragonfly LV2；从源码构建装入 ~/Library/Audio/Plug-Ins/LV2 时执行） */
+const realLv2Test = existsSync(HELPER) && existsSync(HALL_LV2) ? test : test.skip;
+
+realLv2Test('真实 LV2 DSP：Dragonfly 混响控制端口参数生效（tone→LV2→sink）', () => {
+  const mk = (pluginParams) => ({
+    nodes: [
+      { key: 'src', kind: 'source', channels: 2, tone: { freq: 440, amp: 0.5 } },
+      { key: 'plug', kind: 'plugin', channels: 2, inChannels: 2,
+        plugin: { format: 'lv2', path: HALL_LV2, id: 'https://github.com/michaelwillis/dragonfly-reverb' }, pluginParams },
+      { key: 'out', kind: 'sink', channels: 2, inChannels: 2 },
+    ],
+    edges: [
+      { from: { node: 'src', ch: 0 }, to: { node: 'plug', ch: 0 } },
+      { from: { node: 'src', ch: 1 }, to: { node: 'plug', ch: 1 } },
+      { from: { node: 'plug', ch: 0 }, to: { node: 'out', ch: 0 } },
+      { from: { node: 'plug', ch: 1 }, to: { node: 'out', ch: 1 } },
+    ],
+    ticks: 200, frames: 480,
+  });
+  // 默认（dry 80%）：干湿混合输出非零
+  const rmsDefault = selftestRms(mk(undefined));
+  assert.ok(Number.isFinite(rmsDefault) && rmsDefault > 0.01, `默认输出 RMS=${rmsDefault}`);
+  // dry_level（端口 index 6）=0：纯湿 —— 控制端口槽写入生效，输出能量必须变化
+  const rmsWet = selftestRms(mk({ 6: 0 }));
   assert.ok(Number.isFinite(rmsWet) && rmsWet > 0.005, `纯湿输出 RMS=${rmsWet}`);
   assert.ok(Math.abs(rmsWet - rmsDefault) > 0.01, `参数未生效？wet=${rmsWet} default=${rmsDefault}`);
 });

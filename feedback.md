@@ -1,5 +1,39 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v12.0（多格式插件系统 · 2026-08-18）**：
+> - **AU + LV2 双格式落地**（用户目标「再考虑添加 lv2、AU 插件的支持」→ 全做）：v11 的 CLAP 骨架上
+>   抽出 `GraphPluginInstance` 协议（`native/plugin_host.swift`：统一交错进出签名 + 格式身份实例缓存 +
+>   扫描聚合），三格式差异收敛在各自宿主文件（clap_host / au_host / lv2_host）。
+>   AU：系统 AudioToolbox 零 vendor；身份=组件三元组 4CC；参数 Get/SetParameter（最简）。
+>   LV2：**无 vendor 头** —— LV2_Descriptor 等 ABI 结构 Swift 直定义（全指针布局）+ 自研 Turtle
+>   子集解析器读 manifest（不实例化即可列目录）+ urid/options/worker 三 features + 控制端口参数。
+> - **实测要点（三格式的坑）**：
+>   1. AU `AudioUnitRender` 直接往 ioData 塞输入 → `-10876 kAudioUnitErr_NoConnection`：
+>   Apple 效果器要求有输入供给——`kAudioUnitProperty_SetRenderCallback`（注意是 SetRender**Callback**
+>   非 SetInputCallback，后者是 AUNode 图 API）在 input scope element 0 回调喂数，ioData 只承载输出。
+>   2. LV2 `lv2_descriptor` 是**函数**：dlsym 返回值即函数地址，必须 `unsafeBitCast` 到
+>   `@convention(c)` 类型直接调用——不能像 clap_entry（结构体变量）那样 assumingMemoryBound 解引用
+>   （把指令字节当指针跳转 = SIGSEGV，本次 LV2 首崩根因）。
+>   3. LV2 options feature：**data 直接指向 option 数组**（非包装结构），option 是 6 字段
+>   （ctx/subject/key/size/type/value）32 字节/项——与"想当然"的 {context, options*} 包装完全不同，
+>   按 DPF vendored options.h 手工写字节布局后 DPF 才认（key 是经宿主 urid map 的 ID）。
+>   4. DPF 系（Dragonfly）必需 features：urid map + **options（sampleRate/blockLength）+ worker
+>   schedule**（混响 IR 异步加载）——worker 要宿主线程跑 work()、回包下拍 run 后递送 work_response。
+>   5. carla.lv2 在第三方宿主内实例化 SIGSEGV（audiofile 等）—— LV2 探测**逐 URI spawn 子进程**
+>   实例化验证，崩溃只损失该插件条目不连坐；乐器/超限插件带 error 被 GUI 隐藏。
+>   6. macOS 无 LV2 分发约定（Dragonfly 官方 pkg 只装 AU/VST3/CLAP）—— 测试用 LV2 从源码构建
+>   （git clone --recursive + make，DPF 出全套 .lv2）装入 ~/Library/Audio/Plug-Ins/LV2。
+> - **真实 DSP 三格式验证**（plugin.test.js）：CLAP Dragonfly dry/wet、AU AULowpass 截止 200Hz
+>   衰减过半（Apple 系统自带恒可跑）、LV2 Dragonfly dry_level 端口。后端 110→113；GUI 回归 66/67→
+>   **70 断言 ALL PASS（两次复跑稳定）**；模拟用户评估（真核 daemon + 浏览器黑盒）：三格式分组
+>   （22 AU + 5 CLAP + 13 LV2）/添加 AUDelay 上画布（ref.format=au 落库）/参数面板 4 滑杆/
+>   滑杆 PATCH 落库（50→60）全过，真核日志无插件报错。
+> - **遗留 zoom 拖拽用例修复**：根因 = 长流程把首卡推到内容 y≈1413（视口外），测试「回滚顶部即
+>   目标在顶端」的假设失效（elementFromPoint=null，拖拽从未启动）—— 改 `scrollIntoViewIfNeeded` +
+>   有界重试（防 renderMain 重建清滚动的竞态）。功能本体自始无回归。
+> - **评估环境备注**：IAB 浏览器自动化对高频 SSE 重渲染页面 Playwright 点击会卡 actionability
+>   （元素 churn），走 dom_cua 节点路径/坐标点击稳定 —— 真实用户不受影响（gui-test 无头全绿）。
+>
 > **v11.0（CLAP 插件系统 · 2026-08-18）**：
 > - **通用音频插件落地（CLAP）**：Swift 核内宿主（`native/clap_host.swift`，vendor MIT 头于 `native/clap/`）
 >   —— dlopen(.clap 内层二进制) → factory → create/init/activate → 图内 `process()`（平面缓冲 +

@@ -56,9 +56,10 @@ async function loadPlaywright() {
 let daemonUrl = process.env.BASE || null;
 let cleanupServer = null;
 
-/** 假 CLAP 插件元数据（GUI 插件 tab / 参数面板断言用）。 */
+/** 假插件元数据（GUI 插件 tab / 参数面板断言用；clap/au/lv2 三格式）。 */
 const FAKE_PLUGIN = {
   path: '/fake/plugins/Gain.clap',
+  format: 'clap',
   id: 'com.fake.gain',
   name: 'Fake Gain',
   vendor: 'FakeLabs',
@@ -71,6 +72,20 @@ const FAKE_PLUGIN = {
     { id: 102, name: 'Mix', module: '', min: 0, max: 1, default: 0.5, flags: 0 },
   ],
 };
+const FAKE_AU = {
+  path: '',
+  format: 'au',
+  id: 'aufx:lpas:appl',
+  name: 'Fake AU Lowpass',
+  vendor: 'Apple',
+  version: '',
+  inChannels: 2,
+  outChannels: 2,
+  latency: 0,
+  params: [
+    { id: 0, name: 'Cutoff Frequency', module: '', min: 10, max: 21829, default: 6900, flags: 0 },
+  ],
+};
 
 if (!daemonUrl) {
   const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
@@ -80,7 +95,7 @@ if (!daemonUrl) {
   // 密闭插件目录：注入假扫描（真实扫描要 spawn bin/ww-audio，密闭环境不走）
   const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
   catalog._scan = async () => {
-    const result = { plugins: [FAKE_PLUGIN, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
+    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
     catalog._cache = result;
     return result;
   };
@@ -198,12 +213,16 @@ const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
 ok('[弹层] 插件列表', pluginNames.join(',').includes('Mixer'), pluginNames.join(','));
 await page.screenshot({ path: join(SHOT_DIR, 'add-plugins-en-light.png' )});
 
-/* ---- 插件（CLAP 第三方）：分组 + 乐器隐藏 + 添加上画布 + 参数面板 ---- */
-const clapGroup = await page.locator('.pop-group').innerText();
-ok('[插件] CLAP 分组头', /CLAP/i.test(clapGroup), clapGroup);
-const clapRow = page.locator('[data-action="add-clap"]');
+/* ---- 插件（多格式）：AU/CLAP 分组 + 乐器隐藏 + 添加上画布 + 参数面板 ---- */
+const groupTexts = (await page.locator('.pop-group').allTextContents()).join(' | ');
+ok('[插件] AU 分组头', /AU plugins \(system\)/i.test(groupTexts), groupTexts);
+ok('[插件] CLAP 分组头', /CLAP/i.test(groupTexts), groupTexts);
+const clapRow = page.locator('[data-action="add-3p"][data-format="clap"]');
 ok('[插件] 第三方插件行', (await clapRow.count()) === 1 && (await clapRow.innerText()).includes('Fake Gain'));
-ok('[插件] 乐器（0 输入）被隐藏', !(await page.locator('[data-action="add-clap"]').allTextContents()).join('').includes('Synth'));
+const auRow = page.locator('[data-action="add-3p"][data-format="au"]');
+ok('[插件] AU 插件行', (await auRow.count()) === 1 && (await auRow.innerText()).includes('Fake AU Lowpass'));
+ok('[插件] LV2 空组提示', /No LV2 plugins found/.test((await page.locator('.pop-empty').allTextContents()).join(' ')));
+ok('[插件] 乐器（0 输入）被隐藏', !(await page.locator('[data-action="add-3p"]').allTextContents()).join('').includes('Synth'));
 ok('[插件] 乐器隐藏计数提示', /1 instrument/.test((await page.locator('.pop-hint').allTextContents()).join(' ')));
 await clapRow.click();
 await page.waitForTimeout(900);
@@ -416,23 +435,34 @@ await page.keyboard.press('Escape');
   let zl = (await page.textContent('#zoom-level')).trim();
   let tf = await page.$eval('#field', el => el.style.transform);
   ok('[缩放] 放大到 110%', zl === '110%' && tf === 'scale(1.1)', `${zl} ${tf}`);
-  // 70% 下拖拽：内容位移 = 视口位移 / 0.7（拖拽前回滚顶部 —— 目标卡在画布顶端，滚动残留会拖出视口）
+  // 70% 下拖拽：内容位移 = 视口位移 / 0.7。长流程会把节点推到画布深处（此前的
+  // 「回滚顶部」假设目标卡在顶端已被挤开用例污染）—— 改为把目标卡滚入视口再拖，
+  // 渲染竞态（renderMain 重建清掉滚动位置）用有界重试兜住。
   await page.click('#zoom-out'); await page.click('#zoom-out'); await page.click('#zoom-out');
   await page.waitForTimeout(300);
-  await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 0; });
-  await page.waitForTimeout(200);
-  await page.keyboard.press('Escape'); // 清掉长流程可能残留的选中/弹层状态（pan 本体经最小复现验证无回归）
+  await page.keyboard.press('Escape'); // 清掉长流程可能残留的选中/弹层状态
   await page.waitForTimeout(150);
-  const card = page.locator('.card, .pnode').first();
-  const box0 = await card.boundingBox();
-  const before = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
-  await page.mouse.move(box0.x + 40, box0.y + 10);
-  await page.mouse.down();
-  await page.mouse.move(box0.x + 110, box0.y + 45, { steps: 6 }); // 视口位移 (70,35)
-  await page.mouse.up();
-  await page.waitForTimeout(400);
-  const after = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
-  const dX = after.l - before.l, dY = after.t - before.t;
+  let dX = 0, dY = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const card = page.locator('.card, .pnode').first();
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(120);
+    const box0 = await card.boundingBox();
+    const hit = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y);
+      return el ? !!el.closest('[data-drag]') : false;
+    }, { x: box0.x + 40, y: box0.y + 10 });
+    if (!hit) continue; // 渲染竞态：滚动被重建清掉 → 重滚
+    const before = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
+    await page.mouse.move(box0.x + 40, box0.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(box0.x + 110, box0.y + 45, { steps: 6 }); // 视口位移 (70,35)
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const after = await card.evaluate(el => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top) }));
+    dX = after.l - before.l; dY = after.t - before.t;
+    if (dX !== 0 || dY !== 0) break; // 拖拽已生效（值是否精确=zoom 由下方断言判）
+  }
   ok('[缩放] 拖拽跟手（内容位移=视口/zoom）', Math.abs(dX - 100) < 14 && Math.abs(dY - 50) < 14, `dx=${dX.toFixed(0)}(≈100) dy=${dY.toFixed(0)}(≈50)`);
   await page.click('#zoom-level'); // 重置
   await page.waitForTimeout(300);

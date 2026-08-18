@@ -7,7 +7,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** ww-audio 二进制：仓库内 bin/ww-audio（.app 打包保留同目录结构）。 */
 const DEFAULT_HELPER = path.resolve(__dirname, '../../bin/ww-audio');
 
-/** 默认扫描目录（与核内 defaultPluginDirs 一致；WAVWAY_PLUGIN_DIRS 冒号分隔可覆盖）。 */
+/** 默认扫描目录（与核内 defaultPluginDirs 一致；WAVWAY_PLUGIN_DIRS 冒号分隔可覆盖）。
+ * AU 无目录概念（系统组件枚举），不在此列。 */
 export function defaultPluginDirs() {
   if (process.env.WAVWAY_PLUGIN_DIRS) {
     return process.env.WAVWAY_PLUGIN_DIRS.split(':').filter(Boolean);
@@ -16,6 +17,8 @@ export function defaultPluginDirs() {
   return [
     path.join(home, 'Library/Audio/Plug-Ins/CLAP'),
     '/Library/Audio/Plug-Ins/CLAP',
+    path.join(home, 'Library/Audio/Plug-Ins/LV2'),
+    '/Library/Audio/Plug-Ins/LV2',
     path.join(home, '.wavway/plugins'),
   ];
 }
