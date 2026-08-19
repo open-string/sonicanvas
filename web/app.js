@@ -3108,6 +3108,10 @@ function connectSSE() {
   es.addEventListener('ambient', () => {
     onAmbientChange();
   });
+  // TCC 权限变化推送（服务端监视 tccd 落库）→ 红点/chip/引导层即时自愈
+  es.addEventListener('perms', (ev) => {
+    try { applyPermsPayload(JSON.parse(ev.data)); } catch { /* 瞬态 */ }
+  });
   es.onerror = () => {
     hadError = true;
     state.connected = false;
@@ -3185,10 +3189,9 @@ function stopPermPolling() {
   settingsTimer = null;
 }
 
-/* 后台权限监视：弹层全关时 state.perms 会永远停留在打开时的快照 —— 授权完成
- * （延迟点掉的弹窗/系统设置里勾选）后红点与 chip 不再自愈。仅在权限缺失期间
- * 低频轮询（端点每次 spawn 子进程，不能常驻高频）；窗口重新聚焦立即刷一次。 */
-let permsWatchTimer = null;
+/* 后台权限更新改为事件驱动：服务端监视 TCC 库 mtime（fs.watch / vnode 事件源被
+ * macOS 隐私保护拒绝，唯一免费信号是 stat），变更时经 SSE 'perms' 事件推送 ——
+ * GUI 零轮询；权限查询在常驻核内完成，零子进程 spawn。 */
 async function refreshPermsOnce({ quiet = false } = {}) {
   if (permRequesting) return;
   const pm = await api('GET', '/api/permissions').catch(() => null);
@@ -3202,14 +3205,15 @@ async function refreshPermsOnce({ quiet = false } = {}) {
   }
 }
 function startPermsWatch() {
-  clearInterval(permsWatchTimer);
-  permsWatchTimer = setInterval(() => {
-    if (settingsTimer || document.hidden || !permsMissing()) return; // 弹层内 3s 轮询/后台/已就绪
-    refreshPermsOnce();
-  }, 10000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && permsMissing() && !settingsTimer) refreshPermsOnce();
-  });
+  // 兼容占位：loadAll 调用点保留；实际更新走 connectEvents 的 SSE 'perms' 监听
+}
+function applyPermsPayload(pm) {
+  if (!pm || JSON.stringify(pm) === JSON.stringify(state.perms)) return;
+  const wasMissing = permsMissing();
+  state.perms = pm;
+  renderSettingsBtn();
+  updatePermUI();
+  if (wasMissing && !permsMissing()) toast(t('toast.permsReady'));
 }
 
 /** 权限状态变化后的定向刷新：设置弹层 chip + 权限弹层行（不重建无关 DOM）。 */

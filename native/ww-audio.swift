@@ -984,6 +984,9 @@ final class CoreSession: @unchecked Sendable {
             guard vaDriverApply(["action": "remove", "uid": uid]) else { respond(id, result: [:], error: "driver rejected remove"); return }
             guard waitForVADevice(uid: uid, gone: true) != nil else { respond(id, result: [:], error: "device did not disappear"); return }
             respond(id, result: ["uid": uid])
+        case "core.perms":
+            // TCC 权限状态进程内查询（daemon 经由常驻核零子进程获取；CLI perm-status 同源）
+            respond(id, result: permStatusDict())
         case "meters.rate":
             respond(id, result: ["ms": 100])
         case "core.shutdown":
@@ -2123,6 +2126,25 @@ func tccPreflightAudioCapture() -> Int {
    唯一能触发系统弹窗的方式是实际创建一个 process tap（Apple 的设计，WWDC23 Core Audio taps）。
    流程：把自己变成 HAL 客户端（输出单元 initialize，无需 IO）→ tap 自身进程 → 轮询 preflight
    等用户应答（弹窗由系统弹出）→ 销毁 tap。 */
+/// TCC 权限状态（不弹窗）：麦克风（AVFoundation）+ 系统音频录制（TCC SPI preflight）。
+/// CLI `perm-status` 与常驻核 `core.perms` 共用 —— 核内查询零子进程。
+func permStatusDict() -> [String: String] {
+    let micMap: [AVAuthorizationStatus: String] = [
+        .authorized: "authorized", .denied: "denied",
+        .restricted: "restricted", .notDetermined: "notDetermined",
+    ]
+    let tapStatus: String
+    switch tccPreflightAudioCapture() {
+    case 0: tapStatus = "authorized"
+    case 1: tapStatus = "denied"
+    default: tapStatus = "notDetermined" // TCC 未决（首次请求会弹窗）
+    }
+    return [
+        "mic": micMap[AVCaptureDevice.authorizationStatus(for: .audio)] ?? "unknown",
+        "audioCapture": tapStatus,
+    ]
+}
+
 func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
     guard #available(macOS 14.2, *) else {
         FileHandle.standardError.write("ww-audio: process taps require macOS 14.2+\n".data(using: .utf8)!)
@@ -2675,21 +2697,7 @@ enum WavwayCli {
         case "perm-status":
             // 权限状态查询（不弹窗）：麦克风（AVFoundation TCC）+ 系统音频录制（TCC SPI preflight）。
             // 输出 JSON：{"mic":"authorized|denied|restricted|notDetermined","audioCapture":"authorized|denied|notDetermined|unknown"}
-            let micMap: [AVAuthorizationStatus: String] = [
-                .authorized: "authorized", .denied: "denied",
-                .restricted: "restricted", .notDetermined: "notDetermined",
-            ]
-            let tapStatus: String
-            switch tccPreflightAudioCapture() {
-            case 0: tapStatus = "authorized"
-            case 1: tapStatus = "denied"
-            default: tapStatus = "notDetermined" // TCC 未决（首次请求会弹窗）
-            }
-            let status: [String: String] = [
-                "mic": micMap[AVCaptureDevice.authorizationStatus(for: .audio)] ?? "unknown",
-                "audioCapture": tapStatus,
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: status) {
+            if let data = try? JSONSerialization.data(withJSONObject: permStatusDict()) {
                 FileHandle.standardOutput.write(data)
             }
             print()

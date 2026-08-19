@@ -203,6 +203,9 @@ async function runFakeCore() {
         respond(id, { uid: params.uid });
         break;
       }
+      case 'core.perms':
+        respond(id, { mic: 'notDetermined', audioCapture: 'notDetermined' });
+        break;
       case 'record.start':
         records.set(params.key, { file: params.file, channels: params.channels || 2, startedAt: Date.now() });
         respond(id, { key: params.key });

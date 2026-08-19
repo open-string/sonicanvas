@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 /**
  * 权限（TCC）查询与请求 —— 一次性 `ww-audio` 子进程，不依赖常驻核生命周期。
@@ -50,15 +51,43 @@ function runHelper(helperCmd, args, timeoutMs) {
 
 const UNKNOWN = { available: false, mic: 'unknown', audioCapture: 'unknown' };
 
-export function createPerms(helperCmd) {
+/* TCC 数据库（授权落库时 tccd 会写）。fs.watch / O_EVTONLY vnode 事件源均被 macOS
+ * 隐私保护拒绝（实测 EPERM，需全盘访问），Apple 也无公开的 TCC 变更通知 —— 唯一
+ * 免费信号是 stat() mtime（纯 syscall）。监视器每 2s 两个 stat，只在 mtime 真实
+ * 变化时才做一次状态查询（核在线 = 核内 core.perms，零子进程）。 */
+const TCC_DB_PATHS = [
+  '/Library/Application Support/com.apple.TCC/TCC.db',
+  `${homedir()}/Library/Application Support/com.apple.TCC/TCC.db`,
+];
+
+function tccDbMtimes() {
+  const out = [];
+  for (const p of TCC_DB_PATHS) {
+    try { out.push(statSync(p).mtimeMs); } catch { out.push(0); }
+  }
+  return out.join(',');
+}
+
+/**
+ * @param getCore () => AudioCore|null —— 常驻核访问器（在线时 status 走核内查询，零 spawn）
+ */
+export function createPerms(helperCmd, getCore = () => null) {
   const available = !!(helperCmd && existsSync(helperCmd[0]));
   let inflight = null; // 请求互斥：避免重复点击堆积 helper 子进程
   return {
     available,
 
-    /** 无弹窗状态查询：{available, mic, audioCapture} ∈ authorized|denied|restricted|notDetermined */
+    /** 无弹窗状态查询：{available, mic, audioCapture} ∈ authorized|denied|restricted|notDetermined。
+     *  常驻核在线 → core.perms 进程内查询（零子进程）；否则回退一次性 helper。 */
     async status() {
       if (!available) return { ...UNKNOWN };
+      const core = getCore && getCore();
+      if (core && core.ready) {
+        try {
+          const s = await core.call('core.perms', {}, 3000);
+          return { available: true, mic: s.mic || 'unknown', audioCapture: s.audioCapture || 'unknown' };
+        } catch { /* 核忙/刚重启 —— 回退 helper */ }
+      }
       try {
         const out = await runHelper(helperCmd, ['perm-status'], 4000);
         const s = JSON.parse(out.split('\n').pop());
@@ -70,6 +99,24 @@ export function createPerms(helperCmd) {
       } catch {
         return { available: true, mic: 'unknown', audioCapture: 'unknown' };
       }
+    },
+
+    /** TCC 库 mtime 监视（准事件）：变更（防抖 1s）→ onChange。返回停止函数。 */
+    watch(onChange, intervalMs = 2000) {
+      let last = tccDbMtimes();
+      let timer = null;
+      const tick = () => {
+        const now = tccDbMtimes();
+        if (now !== last) {
+          last = now;
+          clearTimeout(timer);
+          timer = setTimeout(onChange, 1000); // tccd 落库防抖
+          timer.unref?.();
+        }
+      };
+      const iv = setInterval(tick, intervalMs);
+      iv.unref?.();
+      return () => { clearInterval(iv); clearTimeout(timer); };
     },
 
     /** 发起授权请求（触发 TCC 弹窗，阻塞至用户应答/超时）：{granted, mic, audioCapture}。

@@ -440,6 +440,20 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plu
   // 音频系统事件（应用播放/录音状态、设备/默认设备变化）→ GUI 即时刷新
   engine.on('apps', (apps) => broadcast('apps', apps));
   engine.on('ambient', (info) => broadcast('ambient', info));
+  // TCC 权限变化（tccd 落库 → mtime 监视 → 重查）→ GUI 红点/chip 事件化更新，零轮询
+  engine.on('perms', (pm) => broadcast('perms', pm));
+  if (perms?.watch) {
+    let lastSent = null;
+    perms.watch(async () => {
+      try {
+        const pm = await perms.status();
+        if (JSON.stringify(pm) !== JSON.stringify(lastSent)) {
+          lastSent = pm;
+          engine.emit('perms', pm);
+        }
+      } catch { /* 瞬态 */ }
+    });
+  }
 
   function broadcast(event, data) {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -571,7 +585,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
       core.stop();
     }
   }
-  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd), plugins });
+  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins });
   // 虚拟声卡归一化：设备表就绪/变化时，把拆分形态的虚拟双向设备节点合并为 soundcard 节点
   if (hardware) {
     const syncCards = () => {

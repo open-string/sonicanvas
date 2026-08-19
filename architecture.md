@@ -454,7 +454,7 @@ body
 | 屏幕与系统音频录制 (`kTCCServiceAudioCapture`) | Process Tap | 授权引导 → `ww-audio tap-permission`（系统设置 → 隐私与安全性 → 屏幕与系统音频录制） |
 | 输入静音（设备级） | 红色录音连线点击 | 无需额外权限（`kAudioDevicePropertyMute`） |
 
-- **授权引导（onboarding）**：GUI 启动即查 `GET /api/permissions`（`ww-audio perm-status`，无弹窗：AVFoundation 查麦克风 + TCC SPI preflight 查系统音频录制），缺权限自动弹引导；未决项「授权」→ `POST /api/permissions/request`（阻塞至用户应答）；已拒绝项「打开系统设置」→ 白名单深链；打开期间 3s 轮询，授权齐备自动关闭。header 的「授权引导」chip 可随时重进。
+- **授权引导（onboarding）**：GUI 启动即查 `GET /api/permissions`（常驻核在线走 `core.perms` 进程内查询零子进程；无核回退一次性 `ww-audio perm-status`：AVFoundation 查麦克风 + TCC SPI preflight 查系统音频录制），缺权限自动弹引导；未决项「授权」→ `POST /api/permissions/request`（阻塞至用户应答）；已拒绝项「打开系统设置」→ 白名单深链。**变更推送**：tccd 授权落库会写 TCC.db —— fs.watch/vnode 事件源被 macOS 隐私保护拒绝（实测 EPERM），daemon 以 stat mtime 监视（每 2s 两个纯 syscall），真实变更时核内重查并经 SSE `perms` 事件直达 GUI（红点/chip 零轮询自愈）；设置/引导弹层打开期间另有 3s 轮询兜底。
 - **系统音频录制弹窗的三个坑（实测 macOS 15，缺一不可）**：
   1. **Info.plist 必须有 `NSAudioCaptureUsageDescription`**（Xcode 下拉列表里没有的隐藏键，AudioCap README 记载）——缺它 TCC 无法构建弹窗，请求被静默吞掉；
   2. **请求进程必须是有效签名身份**：`kTCCServiceAudioCapture` 的弹窗策略校验请求者（tccd 对裸二进制 helper 记为 `InvalidCode`，直接拒绝弹窗、静默无回应；麦克风服务无此门槛，故 helper 可弹）。因此 .app 内的授权按钮经 **WKWebView 消息桥**（`wavwayShell` handler）转由壳进程（com.wavway.app 本体）调用 `TCCAccessRequest`；终端开发模式下 helper 归责 Terminal（有效身份）可直接用 REST；
