@@ -21,6 +21,7 @@ const DEVICES = [
   { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true, runningInput: false, runningOutput: true, inputMuted: false, outMuted: false, inVolume: null, outVolume: 0.8 },
   { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1 },
   { id: 53, name: 'WavwayVA Fake Card', inputs: 6, outputs: 6, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'WavwayVA_FAKEUID0001_UID' },
+  { id: 54, name: 'Loopback Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'FakeLoopback_UID' }, // 非托管虚拟卡（无 WavwayVA uid → 不可删）
 ];
 const PROCESSES = [
   { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music' },

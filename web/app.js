@@ -2044,6 +2044,7 @@ function renderPopover() {
   const { el } = popover;
   const tabs = [
     ['device', `${ICON.speaker} ${t('add.tabDevice')}`],
+    ['vcard', `${ICON.wave} ${t('add.tabVCard')}`],
     ['app', `${ICON.app} ${t('add.tabApp')}`],
     ['plugin', `${ICON.flow} ${t('add.tabPlugin')}`],
   ];
@@ -2148,10 +2149,54 @@ function addBodyHtml() {
     }).join('')}
     ${apps.length ? '' : `<div class="pop-empty">${t('add.noApp')}</div>`}`;
   }
-  // 设备 tab：声卡（虚拟双向设备，合一节点）/ 输出 / 输入分行列出
+  // 虚拟声卡 tab：创建表单 + 全部虚拟双向设备（wavway 管理的可删）—— 与物理设备分家
+  if (state.addTab === 'vcard') {
+    const cards = (state.physical.cards || []).filter((x) => x.name.toLowerCase().includes(q));
+    const devNode = (c) => d.nodes.find((n) => n.kind === 'soundcard' && ((n.ref?.uid && c.uid && n.ref.uid === c.uid) || n.ref?.id === c.id));
+    const devState = (nodes) => {
+      if (!nodes.every(Boolean)) return { state: 'add', nodes: nodes.filter(Boolean) };
+      return nodes.every((n) => n.params?.pinned)
+        ? { state: 'unpin', nodes }
+        : { state: 'pin', nodes };
+    };
+    const items = [];
+    const vd = state.vdevices || { driver: false, devices: [] };
+    if (vd.driver) {
+      items.push(`
+      <div class="vd-create">
+        <div class="vd-form">
+          <input class="vd-name" type="text" maxlength="48" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
+          <select class="vd-ch" aria-label="${t('sc.channels')}">
+            ${[2, 4, 6, 8, 16, 32, 64].map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
+          </select>
+          <button class="btn sm" data-action="vdev-create">${ICON.plus} ${t('sc.create')}</button>
+        </div>
+        <div class="pop-hint">${t('sc.createHint')}</div>
+      </div>`);
+    } else if (!q) {
+      items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);
+    }
+    for (const c of cards) {
+      const { state: st, nodes } = devState([devNode(c)]);
+      items.push(popoverRow({
+        icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))', name: c.name,
+        meta: t('sc.rowMeta', { n: c.channels }) + (c.managed ? ` · ${t('sc.managed')}` : '') + (c.default ? ` · ${t('add.metaDefault')}` : ''),
+        state: st,
+        data: st === 'add'
+          ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
+          : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
+        // wavway 管理的卡：行内直接删（创建/删除对称集中在添加弹层 —— 卡不在画布上
+        // 时节点 × 不可达，否则设备没有任何删除入口）；非托管卡（BlackHole 等）不可删
+        extra: c.managed ? `
+          <button class="btn icon sm danger ghost pi-extra" data-action="vdev-del-row" data-uid="${esc(c.uid || '')}" data-name="${esc(c.name)}"
+            title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>` : '',
+      }));
+    }
+    return items.join('') || `<div class="pop-empty">${t('sc.tabEmpty')}</div>`;
+  }
+  // 设备 tab：物理输出 / 输入分行列出（虚拟声卡在独立 tab）
   const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q));
   const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q));
-  const cards = (state.physical.cards || []).filter((x) => x.name.toLowerCase().includes(q));
   const devNode = (refId) => d.nodes.find((n) => (n.kind === 'device' || n.kind === 'input') && n.ref?.id === refId);
   const devState = (nodes) => {
     if (!nodes.every(Boolean)) return { state: 'add', nodes: nodes.filter(Boolean) };
@@ -2160,40 +2205,6 @@ function addBodyHtml() {
       : { state: 'pin', nodes };
   };
   const items = [];
-  // wavway 虚拟声卡创建入口（驱动在才显示；否则给安装提示）
-  const vd = state.vdevices || { driver: false, devices: [] };
-  if (vd.driver) {
-    items.push(`
-    <div class="vd-create">
-      <div class="vd-form">
-        <input class="vd-name" type="text" maxlength="48" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
-        <select class="vd-ch" aria-label="${t('sc.channels')}">
-          ${[2, 4, 6, 8, 16, 32, 64].map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
-        </select>
-        <button class="btn sm" data-action="vdev-create">${ICON.plus} ${t('sc.create')}</button>
-      </div>
-      <div class="pop-hint">${t('sc.createHint')}</div>
-    </div>`);
-  } else if (!q) {
-    items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);
-  }
-  for (const c of cards) {
-    const node = d.nodes.find((n) => n.kind === 'soundcard' && ((n.ref?.uid && c.uid && n.ref.uid === c.uid) || n.ref?.id === c.id));
-    const { state: st, nodes } = devState([node]);
-    items.push(popoverRow({
-      icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))', name: c.name,
-      meta: t('sc.rowMeta', { n: c.channels }) + (c.managed ? ` · ${t('sc.managed')}` : '') + (c.default ? ` · ${t('add.metaDefault')}` : ''),
-      state: st,
-      data: st === 'add'
-        ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
-        : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
-      // wavway 管理的卡：行内直接删（创建/删除对称集中在添加弹层 —— 卡不在画布上
-      // 时节点 × 不可达，否则设备没有任何删除入口）；非托管卡（BlackHole 等）不可删
-      extra: c.managed ? `
-        <button class="btn icon sm danger ghost pi-extra" data-action="vdev-del-row" data-uid="${esc(c.uid || '')}" data-name="${esc(c.name)}"
-          title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>` : '',
-    }));
-  }
   for (const o of outs) {
     const { state: st, nodes } = devState([devNode(o.id)]);
     items.push(popoverRow({

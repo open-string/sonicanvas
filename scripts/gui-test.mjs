@@ -252,7 +252,7 @@ await page.waitForTimeout(300);
 await page.click('.fab');
 await page.waitForTimeout(400);
 const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
-ok('[弹层] 三分类页签', tabs.length === 3 && tabs.join().includes('Devices'), tabs.join('|'));
+ok('[弹层] 四分类页签（设备/虚拟声卡/应用/插件）', tabs.length === 4 && tabs.join().includes('Devices') && tabs.join().includes('Sound Cards'), tabs.join('|'));
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(300);
 const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
@@ -333,9 +333,9 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 await page.click('.fab');
 await page.waitForTimeout(400);
-await page.click('.seg [data-action="add-tab"][data-tab="device"]');
+await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
 await page.waitForTimeout(400);
-ok('[声卡] 创建表单（fake 驱动在）', (await page.locator('.vd-form').count()) === 1);
+ok('[声卡] 独立 tab：创建表单（fake 驱动在）', (await page.locator('.vd-form').count()) === 1);
 ok('[声卡] 已有卡单行（soundcard 形态，不拆两行）', (await page.locator('[data-action="add-card"]').count()) >= 1,
   (await page.locator('[data-action="add-card"] .pi-name').allTextContents()).join(','));
 // 管理卡行内删除钮（创建/删除对称）；非托管卡（BlackHole 等）不可删
@@ -502,11 +502,17 @@ const inView = await page.evaluate(() => {
   return { inside: b.top >= r.top - 4 && b.bottom <= r.bottom + 4 && b.left >= r.left - 4 && b.right <= r.right + 4, name: el.dataset.node, top: Math.round(b.top), viewTop: Math.round(r.top), viewBottom: Math.round(r.bottom) };
 });
 ok('[落位] 新增节点出现在当前可视区', inView.inside, JSON.stringify(inView));
-// Shift 点线加选 → 选中态加粗到 4px
+// Shift 点线加选 → 选中 = 强调蓝 + 4px（与静音变淡彻底区分；静音+选中保持半透明蓝）
 await page.locator('.flow-g[data-flow-type="user"] .flow-hit').first().click({ modifiers: ['Shift'] });
 await page.waitForTimeout(300);
-const selW = await page.$eval('.flow-g.selected .flow-path', (el) => getComputedStyle(el).strokeWidth);
-ok('[选中] 连线选中加粗明显', parseFloat(selW) >= 4, selW);
+const selInfo = await page.$eval('.flow-g.selected', (g) => {
+  const el = g.querySelector('.flow-path');
+  const cs = getComputedStyle(el);
+  return { w: cs.strokeWidth, stroke: cs.stroke, op: cs.opacity, mutedSel: g.classList.contains('line-muted') };
+});
+ok('[选中] 连线选中加粗明显', parseFloat(selInfo.w) >= 4, selInfo.w);
+ok('[选中] 选中线变强调蓝（与普通绿线一眼区分）', selInfo.stroke === 'rgb(76, 141, 255)', selInfo.stroke);
+ok('[选中] 静音+选中保持半透明（两个状态同时可读）', selInfo.mutedSel ? parseFloat(selInfo.op) < 1 : true, JSON.stringify(selInfo));
 await page.keyboard.press('Escape');
 
 /* ---- v10.5：录音机「最近录音」弹层（recordings 目录列表 + Finder 定位入口） ---- */

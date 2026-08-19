@@ -421,8 +421,12 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 /* 拖放挤开动画（程序化移动时短暂启用；正常拖拽不受影响） */
 .card.nudge, .pnode.nudge { transition: left 220ms cubic-bezier(0.2, 0.8, 0.3, 1), top 220ms cubic-bezier(0.2, 0.8, 0.3, 1); z-index: 12; }
 /* 选中反馈：加粗到 4px、解除静音变浅、辉光拉满 —— 选中态一眼可辨（置于 mute 规则之后覆盖） */
-.flow-g.selected .flow-path { stroke-width: 4; opacity: 1 !important; }
-.flow-g.selected .flow-glow { opacity: 0.5 !important; stroke-width: 10; }
+/* 选中 = 强调蓝 + 加粗 + 辉光（与类型色/静音态彻底区分）；
+   静音+选中 = 蓝色但保持半透明 —— 选中态和静音态同时可读（此前 opacity:1 把
+   静音线恢复成原色加粗，与普通连线无法区分） */
+.flow-g.selected .flow-path { stroke: var(--accent) !important; stroke-width: 4; opacity: 1; }
+.flow-g.selected .flow-glow { stroke: var(--accent) !important; opacity: 0.55 !important; stroke-width: 10; }
+.flow-g.selected.line-muted .flow-path { opacity: 0.5; }
 /* 选中态只加粗可见线条 —— 不给 .flow-hit 上色（14px 宽的命中区会显示成大矩形框） */
 .card, .pnode { cursor: default; }
 
