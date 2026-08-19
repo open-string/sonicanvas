@@ -941,3 +941,8 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 }
 .vd-form .vd-name:focus { border-color: var(--accent); }
 .vd-form .vd-ch { padding: 5px 4px; font-size: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2, var(--surface)); color: var(--text-1); }
+
+/* 添加弹层行内第二操作位（wavway 虚拟声卡删除） */
+.pop-item .pi-extra { flex: none; margin-left: auto; }
+.pop-item .pi-extra svg { opacity: 0.75; }
+.pop-item .pi-extra:hover svg { opacity: 1; }

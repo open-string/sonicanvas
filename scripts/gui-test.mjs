@@ -338,6 +338,14 @@ await page.waitForTimeout(400);
 ok('[声卡] 创建表单（fake 驱动在）', (await page.locator('.vd-form').count()) === 1);
 ok('[声卡] 已有卡单行（soundcard 形态，不拆两行）', (await page.locator('[data-action="add-card"]').count()) >= 1,
   (await page.locator('[data-action="add-card"] .pi-name').allTextContents()).join(','));
+// 管理卡行内删除钮（创建/删除对称）；非托管卡（BlackHole 等）不可删
+ok('[声卡] 管理卡行内删除钮', (await page.locator('[data-action="vdev-del-row"]').count()) >= 1,
+  `rows=${await page.locator('[data-action="vdev-del-row"]').count()}`);
+{
+  const nonManaged = await page.$$eval('[data-action="add-card"], [data-action="pin-row"]', (els) =>
+    els.filter((e) => !e.querySelector('.pi-extra')).map((e) => e.querySelector('.pi-name')?.textContent?.trim()));
+  ok('[声卡] 非托管卡无删除钮', nonManaged.length > 0, nonManaged.slice(0, 3).join(','));
+}
 await page.screenshot({ path: join(SHOT_DIR, 'add-vdevices-en-light.png') });
 await page.locator('.vd-name').fill('GUI Test Card');
 await page.locator('.vd-ch').selectOption('4');

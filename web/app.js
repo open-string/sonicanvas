@@ -2187,6 +2187,11 @@ function addBodyHtml() {
       data: st === 'add'
         ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
         : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
+      // wavway 管理的卡：行内直接删（创建/删除对称集中在添加弹层 —— 卡不在画布上
+      // 时节点 × 不可达，否则设备没有任何删除入口）；非托管卡（BlackHole 等）不可删
+      extra: c.managed ? `
+        <button class="btn icon sm danger ghost pi-extra" data-action="vdev-del-row" data-uid="${esc(c.uid || '')}" data-name="${esc(c.name)}"
+          title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>` : '',
     }));
   }
   for (const o of outs) {
@@ -2214,7 +2219,7 @@ function addBodyHtml() {
 
 /** 统一行模板：图标 + 名称/说明 + 右侧操作位（随 state 变化）。
  *  state ∈ add（固定到画布）| pin（已显示未固定 → 固定）| unpin（已固定 → 取消）| plus（插件添加） */
-function popoverRow({ icon, tint, name, meta, state, data }) {
+function popoverRow({ icon, tint, name, meta, state, data, extra = '' }) {
   const attrs = Object.entries(data).map(([k, v]) => `${k}="${v}"`).join(' ');
   const right = {
     add: `<span class="pi-act">${tiny(ICON.pin, 13)}<i>${t('add.actPin')}</i></span>`,
@@ -2233,6 +2238,7 @@ function popoverRow({ icon, tint, name, meta, state, data }) {
     <span class="pi-icon" ${tint ? `style="color:${tint}"` : ''}>${icon}</span>
     <span class="pi-name">${esc(name)}</span>
     <span class="pi-meta">${meta}</span>
+    ${extra}
     ${right}
   </div>`;
 }
@@ -2500,6 +2506,20 @@ document.addEventListener('click', async (e) => {
       await refreshProfiles();
       await onAmbientChange();
     });
+    return;
+  }
+  if (action === 'vdev-del-row') {
+    const uid = el.dataset.uid;
+    const name = el.dataset.name || '';
+    const okDel = await confirmModal({ title: t('sc.deleteDevice'), body: t('sc.deleteConfirm', { name: esc(name) }), confirmText: t('common.delete') });
+    if (!okDel) return;
+    await doAction(async () => {
+      await api('DELETE', `/api/vdevices/${encodeURIComponent(uid)}`);
+      toast(t('toast.vdevDeleted'));
+      await refreshProfiles();
+      await onAmbientChange();
+    });
+    refreshPopoverBody();
     return;
   }
   if (action === 'vdev-del') {
