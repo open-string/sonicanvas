@@ -243,6 +243,7 @@ async function loadAll() {
   state.sysAudio = sysAudio;
   state.recordings = recs || [];
   state.perms = perms;
+  startPermsWatch();
   state.vdevices = vdevices || { driver: false, devices: [] };
   state.appVersion = health?.appVersion || null;
   state.plugins = plugins;
@@ -3182,6 +3183,33 @@ function startPermPolling() {
 function stopPermPolling() {
   clearInterval(settingsTimer);
   settingsTimer = null;
+}
+
+/* 后台权限监视：弹层全关时 state.perms 会永远停留在打开时的快照 —— 授权完成
+ * （延迟点掉的弹窗/系统设置里勾选）后红点与 chip 不再自愈。仅在权限缺失期间
+ * 低频轮询（端点每次 spawn 子进程，不能常驻高频）；窗口重新聚焦立即刷一次。 */
+let permsWatchTimer = null;
+async function refreshPermsOnce({ quiet = false } = {}) {
+  if (permRequesting) return;
+  const pm = await api('GET', '/api/permissions').catch(() => null);
+  if (!pm || JSON.stringify(pm) === JSON.stringify(state.perms)) return;
+  const wasMissing = permsMissing();
+  state.perms = pm;
+  renderSettingsBtn();
+  if (wasMissing && !permsMissing()) {
+    if (!quiet) toast(t('toast.permsReady'));
+    updatePermUI();
+  }
+}
+function startPermsWatch() {
+  clearInterval(permsWatchTimer);
+  permsWatchTimer = setInterval(() => {
+    if (settingsTimer || document.hidden || !permsMissing()) return; // 弹层内 3s 轮询/后台/已就绪
+    refreshPermsOnce();
+  }, 10000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && permsMissing() && !settingsTimer) refreshPermsOnce();
+  });
 }
 
 /** 权限状态变化后的定向刷新：设置弹层 chip + 权限弹层行（不重建无关 DOM）。 */
