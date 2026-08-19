@@ -218,7 +218,7 @@ const zh = {
 
   'add.title': '添加节点',
   'add.searchAria': '搜索',
-  'add.tabDevice': '设备',
+  'add.tabDevice': '物理设备',
   'add.tabApp': '应用',
   'add.tabPlugin': '插件',
   'add.needProfile': '先创建或选择一个配置',
@@ -373,7 +373,7 @@ const en = {
   'kind.plugin': 'Audio plugin',
   'kind.device': 'Output device',
   'kind.soundcard': 'Sound card',
-  'add.tabVCard': 'Sound Cards',
+  'add.tabVCard': 'Virtual',
   'sc.tabEmpty': 'No virtual sound cards',
   'sc.channels': 'Channels',
   'sc.chUnit': 'ch',
@@ -541,7 +541,7 @@ const en = {
 
   'add.title': 'Add a node',
   'add.searchAria': 'Search',
-  'add.tabDevice': 'Devices',
+  'add.tabDevice': 'Physical',
   'add.tabApp': 'Apps',
   'add.tabPlugin': 'Plugins',
   'add.needProfile': 'Create or select a profile first',

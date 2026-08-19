@@ -252,7 +252,7 @@ await page.waitForTimeout(300);
 await page.click('.fab');
 await page.waitForTimeout(400);
 const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
-ok('[弹层] 四分类页签（设备/虚拟声卡/应用/插件）', tabs.length === 4 && tabs.join().includes('Devices') && tabs.join().includes('Sound Cards'), tabs.join('|'));
+ok('[弹层] 四分类页签（物理设备/虚拟声卡/应用/插件）', tabs.length === 4 && tabs.join().includes('Physical') && tabs.join().includes('Virtual'), tabs.join('|'));
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(300);
 const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
