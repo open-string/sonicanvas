@@ -56,6 +56,19 @@ wavway/
 ├── native/lv2_host.swift      # LV2 宿主：Swift 直定义 ABI 结构（无 vendor 头）+ Turtle 子集
 │                              #   manifest 解析 + urid/options/worker features + 控制端口参数
 ├── native/clap/               # CLAP 1.2.3 C 头文件（MIT；module.modulemap → import CLAP）
+├── native/virtual-audio.c     # WavwayVirtualAudio HAL 驱动（AudioServerPlugIn，方案 A 重构）：
+│                              #   单 bundle 运行时 N 设备（≤16）× 任意通道（≤64）、自定义属性 'wvcg'
+│                              #   控制（add/remove/update）、配置持久化 coreaudiod storage、
+│                              #   通道数变更走 RequestDeviceConfigurationChange；构建 scripts/build-driver.sh；
+│                              #   真机校准的四条硬经验 —— ① 自定义属性必须经插件对象的
+│                              #   kAudioObjectPropertyCustomPropertyInfoList('cust') 声明数据类型
+│                              #   （CFPropertyList）HAL 才会跨 XPC 序列化；② 流必须实现
+│                              #   Available(Virtual|Physical)Formats('sfma'/'pfta')，缺失即设备
+│                              #   构造中断；③ 设备音量控件 class='vlme'(Volume)/base='levl'(Level)
+│                              #   —— 泛 Level 类 HAL 不聚合进设备 VolumeScalar；④ 设备重配置/
+│                              #   删除前先静默停端点（quiesceDevice），带活跃 IOProc 重配会卡死
+│                              #   HAL 客户端侧锁。另：无 TCC 麦克风权限的进程开输入流会数字静音
+│                              #   且偶发 HAL 锁死 —— 端到端音频验证需在有授权的宿主（终端）跑
 ├── native/wavway-app.swift    # Wavway.app 壳（AppKit+WKWebView，约 300 行）：
 │                              #   拉起内嵌 Node daemon / 加载 GUI / 退出清理；
 │                              #   自管道模式捕获 SIGTERM/SIGHUP 走正常退出流程
@@ -71,7 +84,9 @@ wavway/
 │   │   │                 #   端点并发同步、事件翻译、遗留默认输入恢复、设备控制转发
 │   │   ├── physical.js   # 设备/应用表：核内存(core.devices/processes)优先，
 │   │   │                 #   否则一次性 helper；无核=空表（仅配置模式，无假设备）
-│   │   ├── plugins.js    # PluginCatalog：CLAP 目录服务（spawn plugin-scan 子进程、
+│   │   ├── soundcards.js # 声卡归一化：虚拟双向设备拆分节点(input+device) → soundcard 合一节点
+│   │                 #   （依据真实设备表 transport=virtual；边重挂/幂等）+ 按 uid 删节点
+│   ├── plugins.js    # PluginCatalog：CLAP 目录服务（spawn plugin-scan 子进程、
 │   │   │                 #   TTL 缓存/并发去重/90s 看门狗；WAVWAY_PLUGIN_DIRS 覆盖目录）
 │   │   ├── perms.js      # TCC 权限查询/请求/系统设置深链（一次性 ww-audio 子进程）
 │   │   ├── util.js / wav.js
@@ -145,9 +160,11 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | processor | `recorder` | in 入 / 无出 | 录制输入总线为 WAV |
 | processor | `plugin` | inChannels 入 / channels 出 | `ref = {format:'clap'\|'au'\|'lv2', id, path?, pluginId, name, vendor}`（AU 身份=组件三元组无 path；format 缺省 clap 兼容存量）；`params.pluginParams {id→value}`（缺省=插件工厂默认）；同插件可多实例 |
 | output | `device` | channels 入 | `ref` 指输出侧；音量/静音=系统输出控制 |
+| soundcard | `soundcard` | channels 入 + channels 出 | 虚拟双向设备合一节点：入=播放侧（output.start 扇出）/ 出=采集侧（capture.start 拉流）；`ref={id:hw_<slug>, name, uid?, virtual:true}`（wavway 管理的卡带稳定 uid）；音量=系统输出侧；两侧独立电平条；managed 卡卡上可改通道数/删设备 |
 
 **v3 关键变化**：
 - 双向设备（BlackHole 等）拆为 **input + device 两个节点**（不同 ref，各自唯一）；`virtual` 处理节点与 `device.params.capture` 已移除。
+  **v13 起：虚拟双向设备（transport=virtual 且双向）归一为单个 soundcard 节点**（soundcards.js 在设备表就绪/变化时合并拆分节点）。
 - `params.origin: manual|auto`：auto 节点由 AutoLife 管理；用户在其上连线即「采纳」（engine.addEdge 置 `pinned`）。
 - 同 ref（设备 id / 应用名）在 profile 内**唯一**——多客户端并发不会重复建节点。
 - `edge.muted`：点击绿线静音；编译期跳过（等效音量归零），不参与环判定。
@@ -170,6 +187,10 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | `mix.set` | nodes+edges | **原子替换**执行图（见 3.4） |
 | `record.start` / `record.stop` | key,file,channels | 核内录音→WAV（**流式写盘**：启动即建文件+占位头，音频线程只入小缓冲、writer 队列异步转 Int16 落盘，停止回填 RIFF/data 长度；创建失败启动即报错；无时长上限） |
 | `device.control` | hwId,scope,volume?,mute? | 系统设备音量/静音统一入口（scope=input 的 mute = 声卡输入静音） |
+| `va.list` | — | WavwayVirtualAudio 驱动设备表（驱动不在 → error） |
+| `va.create` | name,channels | 建卡（uid 核内生成；等 HAL 出现设备后返回 {uid,id,channels}；失败自动回收） |
+| `va.update` | uid,channels?,name? | 改通道数/名字（通道变更等 HAL 重配置完成才返回） |
+| `va.remove` | uid | 删卡（等设备消失） |
 
 事件（`{event, data}` 主动推送）：
 
@@ -211,6 +232,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
+| `GET/POST /api/vdevices`、`PATCH/DELETE /api/vdevices/:uid` | wavway 虚拟声卡 CRUD：创建（name+channels）成功后**自动把 soundcard 节点加到生效（或唯一）Profile 画布**；PATCH 通道数同步节点端口；DELETE 连带移除全部 Profile 内同 uid 节点 |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile） |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |
 | `GET /api/record/files`、`POST /api/record/reveal` `{file}` | 最近录音：recordings 目录新→旧 20 条（名称/大小/mtime）；reveal 在 Finder 定位（仅目录内 .wav，防路径穿越）—— GUI 录音机节点「最近录音」弹层入口 |
@@ -393,6 +415,9 @@ body
                 │                          //   mixer: 每输入端口音量行 + 唯一出端口 + 输出能量条
                 │                          //   recorder: 录音按钮+计时
                 ├── .card.kind-device      // 输出设备卡：入端口 / 头 / 音量行（「系统」徽标）/ 电平
+                ├── .card.kind-soundcard   // 声卡合一卡（虚拟双向设备）：左入端口（播放）/
+                │                          //   右出端口（采集）/ 头 /（managed: 通道数 select +
+                │                          //   删除设备钮）/ 系统音量行 / 播放·采集双电平条
                 └── .canvas-empty          // 空画布引导
 浮层：
 ├── #settings-layer > .settings-card       // 设置 modal：通用（主题 浅色/深色/自动 + 语言 中文/English
@@ -451,5 +476,5 @@ body
 
 ## 8. 测试结构
 
-`npm test`（115 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
+`npm test`（124 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`soundcard`（声卡合一节点：模型端口/归一化合并/编译双端点/vdevices CRUD+自动上画布/uid 解析 9 项）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
 `test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。

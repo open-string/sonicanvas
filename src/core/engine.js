@@ -193,7 +193,7 @@ export class RoutingEngine extends EventEmitter {
   /** 同 ref 唯一：同一设备（id）/ 应用（名）在本 profile 内不能重复建节点。
    *  仅约束 ref 承载身份的源/输出节点 —— 处理节点（mixer 等）可并存多个。 */
   _assertNodeUnique(profile, node) {
-    if (!['input', 'device', 'application'].includes(node.kind)) return;
+    if (!['input', 'device', 'application', 'soundcard'].includes(node.kind)) return;
     const key = nodeKey(node);
     for (const other of profile.nodes) {
       if (other.id !== node.id && other.kind === node.kind && nodeKey(other) === key) {
@@ -253,6 +253,7 @@ export class RoutingEngine extends EventEmitter {
       const ch = Math.round(Number(patch.channels));
       if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('channels must be an integer between 1 and 64');
       node.channels = ch;
+      if (node.kind === 'soundcard') node.inChannels = ch; // 声卡两侧端口数恒一致
     }
     if (patch.inChannels !== undefined && node.type === 'processor') {
       const ch = Math.round(Number(patch.inChannels));

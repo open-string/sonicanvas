@@ -411,7 +411,7 @@ export class AudioCore {
   }
 
   static slug(name) {
-    return 'hw_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return 'hw_' + String(name).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
   }
 
   findInput(refId, refName) {
@@ -431,11 +431,84 @@ export class AudioCore {
 
   findLoopbackDevice() {
     return (
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) ||
       this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /blackhole/i.test(d.name || '')) ||
       this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /loopback|wavway/i.test(d.name || '')) ||
       this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /virtual/i.test(d.name || '')) ||
       null
     );
+  }
+
+  /** 声卡节点 → 双向设备（wavway 虚拟声卡按稳定 uid 优先，其次名字 slug）。 */
+  findCard(refId, refName, refUid) {
+    if (refUid) {
+      const byUid = this.devices.find((d) => d.uid && d.uid === refUid && d.inputs > 0 && d.outputs > 0);
+      if (byUid) return byUid;
+    }
+    return (
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && AudioCore.slug(d.name) === refId) ||
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && AudioCore.slug(d.name) === AudioCore.slug(refName || '')) ||
+      null
+    );
+  }
+
+  /* ---------------- 虚拟声卡驱动（WavwayVirtualAudio HAL 插件） ---------------- */
+
+  /** 驱动是否在（core.va.list 能通 = 插件已加载）。 */
+  async vaAvailable() {
+    if (!this.ready) return false;
+    try { await this.call('va.list', {}, 5000); return true; } catch { return false; }
+  }
+
+  async vaList() {
+    if (!this.ready) throw new Error('audio core not running');
+    const res = await this.call('va.list', {}, 8000);
+    return res.devices || [];
+  }
+
+  async vaCreate({ name, channels }) {
+    if (!this.ready) throw new Error('audio core not running');
+    return this.call('va.create', { name, channels }, 15000);
+  }
+
+  async vaUpdate(uid, { channels, name } = {}) {
+    if (!this.ready) throw new Error('audio core not running');
+    return this.call('va.update', { uid, channels, name }, 15000);
+  }
+
+  async vaRemove(uid) {
+    if (!this.ready) throw new Error('audio core not running');
+    return this.call('va.remove', { uid }, 15000);
+  }
+
+  /** 设备端点静默停止（不触发重编译）。resync=true 时随后按当前图重建。
+   *  虚拟声卡重配置（改通道数）前必须先停端点：带活跃 IOProc 重配会触发
+   *  HAL 客户端侧死锁（AudioDeviceCreateIOProcID 卡 HALB_Mutex，实测采样定位）。 */
+  stopDeviceEndpoints(hwId, { resync = false } = {}) {
+    for (const [key, spec] of [...this.coreSources]) {
+      if (Number(spec.params?.hwId) === Number(hwId)) {
+        this.coreSources.delete(key);
+        this.call('source.stop', { key }).catch(() => {});
+      }
+    }
+    for (const [key, spec] of [...this.coreOutputs]) {
+      if (Number(spec.hwId) === Number(hwId)) {
+        this.coreOutputs.delete(key);
+        this.call('output.stop', { key }).catch(() => {});
+      }
+    }
+    if (resync) this.scheduleSync();
+  }
+
+  /** 设备重配置后强制重建其端点（通道数变化会打断已建立的 IOProc）。 */
+  restartDeviceEndpoints(hwId) {
+    this.stopDeviceEndpoints(hwId, { resync: true });
+  }
+
+  /** 静默停端点并等待拆除完成（HAL 端点拆除异步 —— 立即重配仍可能竞态）。 */
+  async quiesceDevice(hwId) {
+    this.stopDeviceEndpoints(hwId);
+    await new Promise((r) => setTimeout(r, 350));
   }
 
   /**
@@ -499,8 +572,23 @@ export class AudioCore {
         core.pluginParams = node.params.pluginParams || {};
       } else if (node.kind === 'recorder') {
         core.kind = 'recorder';
+      } else if (node.kind === 'soundcard') {
+        // 双向声卡：采集端点（capture.start，出侧拉流）+ 播放端点（hw:<id>，入侧扇出）
+        core.kind = 'soundcard';
+        core.source = node.id;
+        core.mono = false;
+        const hw = this.findCard(node.ref?.id, node.ref?.name, node.ref?.uid);
+        if (hw) {
+          needSources.set(node.id, { method: 'capture.start', params: { key: node.id, hwId: hw.id, channels: Math.min(node.channels, hw.inputs || node.channels) } });
+          const ok = `hw:${hw.id}`;
+          if (!needOutputs.has(ok)) needOutputs.set(ok, { hwId: hw.id, channels: node.channels });
+          core.target = ok;
+        }
       } else {
         core.kind = 'sink'; // 输出设备节点（v3：双向设备已拆分为独立 input 节点，这里只有播放侧）
+        // 透传总线 = 输入通道数。此前误用 outPortCount(=0) → 核内钳到 1，
+        // pushToOutput 只送声道 0 —— 图路由到输出设备时右声道恒静音（存量 bug）
+        core.channels = inPortCount(node);
         const hw = this.findOutput(node.ref?.id, node.ref?.name);
         if (hw) {
           const ok = `hw:${hw.id}`;
@@ -525,7 +613,7 @@ export class AudioCore {
     // 默认输入占用（上次进程送音未正常关闭时从持久化 meta 恢复原设备）
     await this._manageDefaultInput(false).catch((err) => this.log(`default-input manage: ${err.message}`));
 
-    // 停掉不再需要的源；tap 的 mute 策略/pid 变化需重启端点。
+    // 停掉不再需要的源；tap 的 mute 策略/pid 变化、capture 通道数变化需重启端点。
     // tap 重建必须给 coreaudiod 留拆除缓冲（旧 aggregate/tap 销毁是异步的）：立即重建
     // 实测偶发进入持续静音态 —— 应用照常发声、tap 流全 0，直到下一次重建。
     const restartTaps = new Set();
@@ -535,7 +623,8 @@ export class AudioCore {
       const have = this.coreSources.get(key);
       const muteChanged = want && have && want.params.mute !== have.params.mute;
       const pidChanged = want && have && want.params.pid !== undefined && want.params.pid !== have.params.pid;
-      if (!want || muteChanged || pidChanged) {
+      const chChanged = want && have && want.params.channels !== undefined && want.params.channels !== have.params.channels;
+      if (!want || muteChanged || pidChanged || chChanged) {
         this.coreSources.delete(key);
         this.call('source.stop', { key }).catch(() => {});
         if (want?.method === 'tap.start') restartTaps.add(key);
@@ -553,7 +642,10 @@ export class AudioCore {
       }
     }));
     for (const key of [...this.coreOutputs.keys()]) {
-      if (!needOutputs.has(key)) {
+      const have = this.coreOutputs.get(key);
+      const want = needOutputs.get(key);
+      const chChanged = want && have && want.channels !== have.channels;
+      if (!want || chChanged) {
         this.coreOutputs.delete(key);
         this.call('output.stop', { key }).catch(() => {});
       }

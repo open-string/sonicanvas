@@ -38,7 +38,7 @@ echo "==> wavway $VERSION ($ARCH) — Node $NODE_VER"
 
 # ---------- 1. 编译 ----------
 echo "==> 编译 ww-audio（音频核）"
-swiftc -swift-version 5 -O -o "$DIST/ww-audio" native/ww-audio.swift
+swiftc -swift-version 5 -O -I native/clap -o "$DIST/ww-audio" native/ww-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift
 echo "==> 编译 Wavway 壳（native/wavway-app.swift）"
 swiftc -swift-version 5 -O -o "$DIST/Wavway" native/wavway-app.swift
 

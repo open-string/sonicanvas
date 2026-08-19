@@ -115,29 +115,154 @@ func deviceListFull() -> [[String: Any]] {
         let outVol = d.outputs > 0 ? deviceVolume(d.id, kAudioObjectPropertyScopeOutput) : nil
         let inMute = d.inputs > 0 ? deviceMuted(d.id, kAudioObjectPropertyScopeInput) : nil
         let outMute = d.outputs > 0 ? deviceMuted(d.id, kAudioObjectPropertyScopeOutput) : nil
+        var entry: [String: Any] = [:]
+        entry["id"] = Int(d.id)
+        entry["name"] = d.name
+        entry["uid"] = deviceUIDString(d.id)
+        entry["manufacturer"] = deviceStringProp(d.id, kAudioObjectPropertyManufacturer)
+        entry["model"] = deviceStringProp(d.id, kAudioDevicePropertyModelUID)
+        entry["inputs"] = d.inputs
+        entry["outputs"] = d.outputs
+        entry["defaultInput"] = (d.id == defIn) as NSNumber
+        entry["defaultOutput"] = (d.id == defOut) as NSNumber
+        entry["runningInput"] = (d.inputs > 0 && deviceRunningSomewhere(d.id, kAudioObjectPropertyScopeInput)) as NSNumber
+        entry["runningOutput"] = (d.outputs > 0 && deviceRunningSomewhere(d.id, kAudioObjectPropertyScopeOutput)) as NSNumber
+        entry["inputMuted"] = inMute ?? false
+        entry["outMuted"] = outMute ?? false
+        entry["inVolume"] = inVol.map { Double($0) } ?? NSNull()
+        entry["outVolume"] = outVol.map { Double($0) } ?? NSNull()
+        entry["hasInVolume"] = (inVol != nil) as NSNumber
+        entry["hasOutVolume"] = (outVol != nil) as NSNumber
+        var tAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var tv: UInt32 = 0
+        var tsz = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(d.id, &tAddr, 0, nil, &tsz, &tv) == noErr {
+            entry["virtual"] = (tv == kAudioDeviceTransportTypeVirtual) as NSNumber
+        }
+        out.append(entry)
+    }
+    return out
+}
+
+
+// ===================== Wavway 虚拟声卡驱动控制（HAL 插件自定义属性 'wvcg'） =====================
+
+let kVAPluginBundleID = "audio.wavway.virtualaudio"
+let kVAConfigSelector: AudioObjectPropertySelector = 0x77766367 // 'wvcg'
+let kVAUIDPrefix = "WavwayVA_"
+
+func deviceStringProp(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String {
+    var a = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var cf: CFString = "" as CFString
+    var sz = UInt32(MemoryLayout<CFString>.size)
+    guard AudioObjectGetPropertyData(id, &a, 0, nil, &sz, &cf) == noErr else { return "" }
+    return cf as String
+}
+
+func deviceUIDString(_ id: AudioDeviceID) -> String {
+    var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var cf: CFString = "" as CFString
+    var sz = UInt32(MemoryLayout<CFString>.size)
+    guard AudioObjectGetPropertyData(id, &a, 0, nil, &sz, &cf) == noErr else { return "" }
+    return cf as String
+}
+
+/// 找到 WavwayVirtualAudio 插件对象（按 bundle id 匹配）。找不到 = 驱动未安装。
+func findVAPluginObjectID() -> AudioObjectID? {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyPlugInList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr, size > 0 else { return nil }
+    let count = Int(size) / MemoryLayout<AudioObjectID>.size
+    var plugins = [AudioObjectID](repeating: 0, count: count)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &plugins) == noErr else { return nil }
+    for pid in plugins {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioPlugInPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var cf: CFString = "" as CFString
+        var sz = UInt32(MemoryLayout<CFString>.size)
+        if AudioObjectGetPropertyData(pid, &a, 0, nil, &sz, &cf) == noErr, (cf as String) == kVAPluginBundleID {
+            return pid
+        }
+    }
+    return nil
+}
+
+/// 读取驱动设备表：[{uid, name, channels}]；驱动不在 → nil。
+func vaDriverDevices() -> [[String: Any]]? {
+    guard let plugin = findVAPluginObjectID() else { return nil }
+    var addr = AudioObjectPropertyAddress(mSelector: kVAConfigSelector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var cf: CFTypeRef?
+    var sz = UInt32(MemoryLayout<CFTypeRef>.size)
+    guard AudioObjectGetPropertyData(plugin, &addr, 0, nil, &sz, &cf) == noErr else { return nil }
+    guard let arr = cf as? [Any] else { return nil }
+    var out: [[String: Any]] = []
+    for item in arr {
+        guard let d = item as? [String: Any] else { continue }
         out.append([
-            "id": Int(d.id),
-            "name": d.name,
-            "inputs": d.inputs,
-            "outputs": d.outputs,
-            "defaultInput": d.id == defIn,
-            "defaultOutput": d.id == defOut,
-            "runningInput": d.inputs > 0 && deviceRunningSomewhere(d.id, kAudioObjectPropertyScopeInput),
-            "runningOutput": d.outputs > 0 && deviceRunningSomewhere(d.id, kAudioObjectPropertyScopeOutput),
-            "inputMuted": inMute ?? false,
-            "outMuted": outMute ?? false,
-            "inVolume": inVol.map { Double($0) } ?? NSNull(),
-            "outVolume": outVol.map { Double($0) } ?? NSNull(),
-            "hasInVolume": inVol != nil,
-            "hasOutVolume": outVol != nil,
+            "uid": d["uid"] as? String ?? "",
+            "name": d["name"] as? String ?? "",
+            "channels": d["channels"] as? Int ?? 0,
         ])
     }
     return out
 }
 
+/// 向驱动下发一条配置命令（add/remove/update）。返回 false = 驱动不在或被拒。
+@discardableResult
+func vaDriverApply(_ cmd: [String: Any]) -> Bool {
+    guard let plugin = findVAPluginObjectID() else { return false }
+    let dict = cmd as CFDictionary
+    var addr = AudioObjectPropertyAddress(mSelector: kVAConfigSelector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var d = dict
+    let ok = withUnsafePointer(to: &d) { ptr in
+        AudioObjectSetPropertyData(plugin, &addr, 0, nil, UInt32(MemoryLayout<CFDictionary>.size), UnsafeRawPointer(ptr))
+    }
+    return ok == noErr
+}
+
+/// 等待 HAL 反映驱动配置（按 uid 找设备；channels 非 nil 时还需通道数一致）。
+func waitForVADevice(uid: String, channels: Int? = nil, gone: Bool = false, timeout: TimeInterval = 3.0) -> (id: AudioDeviceID, inputs: Int, outputs: Int)? {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        let hit = enumerateDeviceIds().first { deviceUIDString($0.id) == uid }
+        if gone {
+            if hit == nil { return (0, 0, 0) }
+        } else if let h = hit {
+            if let want = channels {
+                if h.inputs == want && h.outputs == want { return (h.id, h.inputs, h.outputs) }
+            } else {
+                return (h.id, h.inputs, h.outputs)
+            }
+        }
+        usleep(60_000)
+    }
+    return nil
+}
+
+/// 虚拟设备表（驱动配置 × HAL 实际设备合并，含 HAL id）。
+func vaDeviceListFull() -> [[String: Any]] {
+    guard let table = vaDriverDevices() else { return [] }
+    let ids = enumerateDeviceIds()
+    var out: [[String: Any]] = []
+    for d in table {
+        let uid = d["uid"] as? String ?? ""
+        var entry: [String: Any] = [
+            "uid": uid,
+            "name": d["name"] ?? "",
+            "channels": d["channels"] ?? 0,
+            "id": NSNull(),
+        ]
+        if let hit = ids.first(where: { deviceUIDString($0.id) == uid }) {
+            entry["id"] = Int(hit.id)
+            entry["inputs"] = hit.inputs
+            entry["outputs"] = hit.outputs
+        }
+        out.append(entry)
+    }
+    return out
+}
+
 /// 设备输入静音（kAudioDevicePropertyMute 按查询的 scope）—— nil = 不支持。
-func deviceMuted(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Bool? {
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+func deviceMuted(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Bool? {    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     var v: UInt32 = 0
     var sz = UInt32(MemoryLayout<UInt32>.size)
     guard AudioObjectGetPropertyData(id, &addr, 0, nil, &sz, &v) == noErr else { return nil }
@@ -820,6 +945,45 @@ final class CoreSession: @unchecked Sendable {
             lock.unlock()
             let done = rec.finish() // 流式落盘收尾：排空 + 回填头长度
             respond(id, result: ["file": rec.file, "frames": done.frames, "ms": done.ms, "error": done.error ?? ""])
+        case "va.list":
+            guard vaDriverDevices() != nil else { respond(id, result: [:], error: "driver not installed"); return }
+            respond(id, result: ["devices": vaDeviceListFull()])
+        case "va.create":
+            guard vaDriverDevices() != nil else { respond(id, result: [:], error: "driver not installed"); return }
+            let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !name.isEmpty, name.count <= 96 else { respond(id, result: [:], error: "invalid name"); return }
+            let ch = (params["channels"] as? NSNumber)?.intValue ?? 2
+            guard ch >= 1, ch <= 64 else { respond(id, result: [:], error: "channels must be 1..64"); return }
+            let uid = kVAUIDPrefix + UUID().uuidString + "_UID"
+            guard vaDriverApply(["action": "add", "uid": uid, "name": name, "channels": ch]) else {
+                respond(id, result: [:], error: "driver rejected create (limit reached?)"); return
+            }
+            guard let found = waitForVADevice(uid: uid, channels: ch) else {
+                _ = vaDriverApply(["action": "remove", "uid": uid])
+                respond(id, result: [:], error: "device did not appear in HAL"); return
+            }
+            respond(id, result: ["uid": uid, "name": name, "channels": ch, "id": Int(found.id)])
+        case "va.update":
+            guard vaDriverDevices() != nil else { respond(id, result: [:], error: "driver not installed"); return }
+            guard let uid = params["uid"] as? String else { respond(id, result: [:], error: "uid required"); return }
+            var cmd: [String: Any] = ["action": "update", "uid": uid]
+            if let ch = (params["channels"] as? NSNumber)?.intValue { cmd["channels"] = ch }
+            if let nm = (params["name"] as? String)?.trimmingCharacters(in: .whitespaces), !nm.isEmpty { cmd["name"] = nm }
+            guard vaDriverApply(cmd) else { respond(id, result: [:], error: "driver rejected update"); return }
+            let wantCh = (params["channels"] as? NSNumber)?.intValue
+            if wantCh != nil {
+                guard waitForVADevice(uid: uid, channels: wantCh) != nil else {
+                    respond(id, result: [:], error: "device did not reconfigure in time"); return
+                }
+            }
+            let entry = vaDeviceListFull().first { $0["uid"] as? String == uid } ?? [:]
+            respond(id, result: entry)
+        case "va.remove":
+            guard vaDriverDevices() != nil else { respond(id, result: [:], error: "driver not installed"); return }
+            guard let uid = params["uid"] as? String else { respond(id, result: [:], error: "uid required"); return }
+            guard vaDriverApply(["action": "remove", "uid": uid]) else { respond(id, result: [:], error: "driver rejected remove"); return }
+            guard waitForVADevice(uid: uid, gone: true) != nil else { respond(id, result: [:], error: "device did not disappear"); return }
+            respond(id, result: ["uid": uid])
         case "meters.rate":
             respond(id, result: ["ms": 100])
         case "core.shutdown":
@@ -955,6 +1119,50 @@ final class CoreSession: @unchecked Sendable {
     /// 按拓扑序执行节点图：源拉流 → 连线求和（多线进同一输入端口即混音）
     /// → 节点处理（gain/biquad）→ 终端扇出（硬件输出/录音）。
     /// Called from the primary output IOProc (audio thread) or the fallback thread.
+    /// 源拉流（source / soundcard 出侧共用）：ring/tone 取 frames 帧 → D 声道交错缓冲。
+    /// 计量点在 gain/mono 之前（pull 缓冲）：节点静音只哑化输出，电平条仍反映源信号。
+    private func pullSourceBuffer(node: MixNode, src: CoreSource, srcKey: String, frames: Int, D: Int, gain: Float32) -> [Float32] {
+        var outBuf = [Float32](repeating: 0, count: frames * D)
+        let inSC = src.channels
+        if scratchPull.count < frames * inSC { scratchPull = [Float32](repeating: 0, count: frames * inSC) }
+        var pull = scratchPull
+        pull.withUnsafeMutableBufferPointer { bp in
+            if src.kind == "tone" {
+                for f in 0..<frames {
+                    src.tonePhase += 2 * Double.pi * src.toneFreq / 48000.0
+                    let v = Float32(sin(src.tonePhase)) * src.toneAmp
+                    for c in 0..<inSC { bp[f * inSC + c] = v }
+                }
+            } else {
+                src.ring.pop(into: bp.baseAddress!, frames: frames)
+            }
+        }
+        if node.mono {
+            for f in 0..<frames {
+                var s: Float32 = 0
+                for c in 0..<inSC { s += pull[f * inSC + c] }
+                s = s / Float32(inSC) * gain
+                for c in 0..<D { outBuf[f * D + c] = s }
+            }
+        } else {
+            let n = min(inSC, D)
+            for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = pull[f * inSC + c] * gain } }
+        }
+        var prevS = meterSources[srcKey] ?? ([], 0)
+        while prevS.sums.count < D { prevS.sums.append(0) }
+        let mch = min(inSC, D)
+        var cnt = 0.0
+        for c in 0..<D {
+            var s = 0.0
+            if c < mch {
+                for f in 0..<frames { let v = Double(pull[f * inSC + c]); s += v * v; cnt += 1 }
+            }
+            prevS.sums[c] += s
+        }
+        meterSources[srcKey] = (prevS.sums, prevS.n + cnt)
+        return outBuf
+    }
+
     func driveMix(frames: Int) {
         driveLock.lock()
         defer { driveLock.unlock() }
@@ -994,50 +1202,39 @@ final class CoreSession: @unchecked Sendable {
                     let src = sources[srcKey]
                     lock.unlock()
                     if let src = src, !src.ended {
-                    let inSC = src.channels
-                    if scratchPull.count < frames * inSC { scratchPull = [Float32](repeating: 0, count: frames * inSC) }
-                    var pull = scratchPull
-                    pull.withUnsafeMutableBufferPointer { bp in
-                        if src.kind == "tone" {
-                            for f in 0..<frames {
-                                src.tonePhase += 2 * Double.pi * src.toneFreq / 48000.0
-                                let v = Float32(sin(src.tonePhase)) * src.toneAmp
-                                for c in 0..<inSC { bp[f * inSC + c] = v }
-                            }
-                        } else {
-                            src.ring.pop(into: bp.baseAddress!, frames: frames)
-                        }
-                    }
-                    if node.mono {
-                        for f in 0..<frames {
-                            var s: Float32 = 0
-                            for c in 0..<inSC { s += pull[f * inSC + c] }
-                            s = s / Float32(inSC) * gain
-                            for c in 0..<D { outBuf[f * D + c] = s }
-                        }
-                    } else {
-                        let n = min(inSC, D)
-                        for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = pull[f * inSC + c] * gain } }
-                    }
-                    // 每通道 RMS —— 计量点在 gain/mono 之前（pull 缓冲）：
-                    // 节点静音只哑化输出，电平条仍反映源信号（应用静音时看得到播放电平）
-                    var prevS = meterSources[srcKey] ?? ([], 0)
-                    while prevS.sums.count < D { prevS.sums.append(0) }
-                    let mch = min(inSC, D)
-                    var cnt = 0.0
-                    for c in 0..<D {
-                        var s = 0.0
-                        if c < mch {
-                            for f in 0..<frames { let v = Double(pull[f * inSC + c]); s += v * v; cnt += 1 }
-                        }
-                        prevS.sums[c] += s
-                    }
-                    meterSources[srcKey] = (prevS.sums, prevS.n + cnt)
+                        outBuf = pullSourceBuffer(node: node, src: src, srcKey: srcKey, frames: frames, D: D, gain: gain)
                     }
                 }
                 outs[node.key] = outBuf
                 outsCh[node.key] = D
                 accDeviceMeter(node.key, inBuf: nil, inCh: 0, outBuf: outBuf, outCh: D)
+                continue
+            }
+
+            // 2.5) 双向声卡节点：出侧 = 采集源拉流（与 source 同语义，供下游连线拉取）；
+            //      入侧 = 输入总线对齐增益后扇出到播放端点（与 sink 同语义）
+            if node.kind == "soundcard" {
+                var outBuf = [Float32](repeating: 0, count: frames * D)
+                if let srcKey = node.source {
+                    lock.lock()
+                    let src = sources[srcKey]
+                    lock.unlock()
+                    if let src = src, !src.ended {
+                        outBuf = pullSourceBuffer(node: node, src: src, srcKey: srcKey, frames: frames, D: D, gain: gain)
+                    }
+                }
+                if !node.muted, inCh > 0, let tKey = node.target {
+                    var playBuf = [Float32](repeating: 0, count: frames * D)
+                    let n = min(inCh, D)
+                    for f in 0..<frames { for c in 0..<n { playBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }
+                    lock.lock()
+                    let target = outputs[tKey]
+                    lock.unlock()
+                    if let target = target { pushToOutput(target, buf: playBuf, ch: D, frames: frames) }
+                }
+                outs[node.key] = outBuf
+                outsCh[node.key] = D
+                accDeviceMeter(node.key, inBuf: inCh > 0 ? inBuf : nil, inCh: inCh, outBuf: outBuf, outCh: D)
                 continue
             }
 
@@ -1526,9 +1723,20 @@ extension CoreSession {
         src.captureABL = abl
         src.captureCapacity = capBytes
         var cb = AURenderCallbackStruct(inputProc: coreCaptureCallback, inputProcRefCon: Unmanaged.passUnretained(src).toOpaque())
-        try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &cb, UInt32(MemoryLayout.size(ofValue: cb))), "input cb")
-        try checkCore(AudioUnitInitialize(unit!), "init capture")
-        try checkCore(AudioOutputUnitStart(unit!), "start capture")
+        do {
+            try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &cb, UInt32(MemoryLayout.size(ofValue: cb))), "input cb")
+            try checkCore(AudioUnitInitialize(unit!), "init capture")
+            try checkCore(AudioOutputUnitStart(unit!), "start capture")
+        } catch {
+            // 半启动失败也要拆干净（AU 已 Initialize 时回调可能已挂上）
+            AudioOutputUnitStop(unit!)
+            AudioUnitUninitialize(unit!)
+            AudioComponentInstanceDispose(unit!)
+            if let data = abl[0].mBuffers.mData { data.deallocate() }
+            abl.deallocate()
+            src.captureABL = nil
+            throw error
+        }
         src.unit = unit
         lock.lock(); sources[key] = src; lock.unlock()
         emit(["event": "log", "data": ["msg": "capture \(key) hw \(hwId) \(channels)ch @ \(Int(nativeRate))Hz"]])
@@ -1566,13 +1774,27 @@ extension CoreSession {
         if let p = src.ioProc, src.aggID != kAudioObjectUnknown {
             AudioDeviceStop(src.aggID, p)
             AudioDeviceDestroyIOProcID(src.aggID, p)
-        } else if let p = src.ioProc, let unit = src.unit {
+            src.ioProc = nil
+        }
+        // 采集源（HALOutput AU 输入回调）：ioProc 恒为 nil —— 旧代码把它并进上面的
+        // ioProc 条件导致采集 AU 从不被拆除，回调线程持有已释放的 CoreSource 指针
+        // 继续跑（实测 SIGSEGV）。Uninitialize 返回后回调保证不再触发，期间 src 由
+        // 本函数强引用保活。
+        if let unit = src.unit {
             AudioOutputUnitStop(unit)
             AudioUnitUninitialize(unit)
             AudioComponentInstanceDispose(unit)
+            src.unit = nil
         }
         if src.aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(src.aggID) }
         if src.tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(src.tapID) }
+        if let abl = src.captureABL {
+            for i in 0..<Int(abl.pointee.mNumberBuffers) {
+                if let data = abl[i].mBuffers.mData { data.deallocate() }
+            }
+            abl.deallocate()
+            src.captureABL = nil
+        }
         emit(["event": "log", "data": ["msg": "source \(key) stopped"]])
     }
 
@@ -2376,6 +2598,34 @@ enum WavwayCli {
         switch args[1] {
         case "list":
             listDevices()
+        case "va":
+            // ww-audio va list | add <name> <channels> | setch <uid> <channels> | remove <uid>
+            guard args.count >= 3 else { die("usage: ww-audio va <list|add|setch|remove> ...") }
+            guard vaDriverDevices() != nil else { die("WavwayVirtualAudio driver not installed") }
+            switch args[2] {
+            case "list":
+                if let data = try? JSONSerialization.data(withJSONObject: vaDeviceListFull(), options: [.prettyPrinted]) {
+                    print(String(data: data, encoding: .utf8) ?? "[]")
+                }
+            case "add":
+                guard args.count >= 5, let ch = Int(args[4]), ch >= 1, ch <= 64 else { die("usage: ww-audio va add <name> <channels 1..64>") }
+                let uid = kVAUIDPrefix + UUID().uuidString + "_UID"
+                guard vaDriverApply(["action": "add", "uid": uid, "name": args[3], "channels": ch]) else { die("driver rejected add") }
+                guard let found = waitForVADevice(uid: uid, channels: ch) else { die("device did not appear") }
+                print("{\"uid\":\"\(uid)\",\"id\":\(found.id),\"channels\":\(ch)}")
+            case "setch":
+                guard args.count >= 5, let ch = Int(args[4]), ch >= 1, ch <= 64 else { die("usage: ww-audio va setch <uid> <channels>") }
+                guard vaDriverApply(["action": "update", "uid": args[3], "channels": ch]) else { die("driver rejected update") }
+                guard waitForVADevice(uid: args[3], channels: ch) != nil else { die("device did not reconfigure") }
+                print("OK \(args[3]) -> \(ch)ch")
+            case "remove":
+                guard args.count >= 4 else { die("usage: ww-audio va remove <uid>") }
+                guard vaDriverApply(["action": "remove", "uid": args[3]]) else { die("driver rejected remove") }
+                guard waitForVADevice(uid: args[3], gone: true) != nil else { die("device still present") }
+                print("OK removed \(args[3])")
+            default:
+                die("usage: ww-audio va <list|add|setch|remove> ...")
+            }
         case "capture":
             guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
                 die("usage: ww-audio capture <deviceId> <channels> <rate>")

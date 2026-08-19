@@ -8,3 +8,6 @@ bin/ww-audio
 bin/WavwayAudioHelper.app/
 dist/
 gui-test-screenshots/
+
+# 驱动 bundle 产物(scripts/build-driver.sh)
+build/

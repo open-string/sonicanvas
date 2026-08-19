@@ -6,6 +6,8 @@ import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
 import { listPhysical, listApps, resolveAppBundle } from '../core/physical.js';
+import { normalizeSoundcards, removeSoundcardNodesByUid } from '../core/soundcards.js';
+import { freeSpot } from '../core/placement.js';
 import { execFile as pexecFile } from 'node:child_process';
 import { promisify as ppromisify } from 'node:util';
 const prun = ppromisify(pexecFile);
@@ -38,7 +40,7 @@ const MIME = {
   '.json': 'application/json',
 };
 
-const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
 
 const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -84,8 +86,14 @@ const ROUTES = [
       if (from && (from.kind === 'input' || from.kind === 'system') && !c.hardware.findInput(from.ref?.id, from.ref?.name)) {
         throw new Error(`无法建立音频流：输入设备「${from.ref?.name || from.ref?.id}」不存在（可能已移除）`);
       }
+      if (from && from.kind === 'soundcard' && !c.hardware.findCard(from.ref?.id, from.ref?.name, from.ref?.uid)) {
+        throw new Error(`无法建立音频流：声卡「${from.ref?.name || from.ref?.id}」不存在（可能已删除）`);
+      }
       if (to && to.kind === 'device' && !c.hardware.findOutput(to.ref?.id, to.ref?.name)) {
         throw new Error(`无法建立音频流：输出设备「${to.ref?.name || to.ref?.id}」不存在（可能已移除）`);
+      }
+      if (to && to.kind === 'soundcard' && !c.hardware.findCard(to.ref?.id, to.ref?.name, to.ref?.uid)) {
+        throw new Error(`无法建立音频流：声卡「${to.ref?.name || to.ref?.id}」不存在（可能已删除）`);
       }
     }
     return ok(c.engine.addEdge(c.params[0], c.body), 201);
@@ -93,6 +101,74 @@ const ROUTES = [
   ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.updateEdge(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
+  // ---- wavway 虚拟声卡（WavwayVirtualAudio HAL 驱动，动态通道数） ----
+  ['GET', /^\/api\/vdevices$/, async (c) => {
+    if (!c.hardware?.ready) return ok({ driver: false, devices: [] });
+    try { return ok({ driver: true, devices: await c.hardware.vaList() }); }
+    catch { return ok({ driver: false, devices: [] }); }
+  }],
+  ['POST', /^\/api\/vdevices$/, async (c) => {
+    const { name, channels = 2 } = c.body || {};
+    if (!c.hardware?.vaCreate) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    const n = String(name || '').trim();
+    if (!n || n.length > 96) throw new Error('name is required（1..96 字符）');
+    const ch = Math.round(Number(channels));
+    if (!Number.isInteger(ch) || ch < 1 || ch > 64) throw new Error('channels must be an integer between 1 and 64');
+    const created = await c.hardware.vaCreate({ name: n, channels: ch });
+    // 创建成功 → 默认上画布（生效 Profile 优先；无生效且有唯一 Profile 用之；全无 → 新建不激活）
+    let profile = c.engine.activeProfile();
+    if (!profile && c.engine.profiles.size === 1) profile = [...c.engine.profiles.values()][0];
+    if (!profile) profile = c.engine.addProfile({ name: 'Profile 1' });
+    let nodeId = null;
+    try {
+      const ys = profile.nodes.filter((x) => (x.x ?? -1) >= 780 && (x.x ?? -1) < 1020).map((x) => x.y ?? 0);
+      const spot = freeSpot(profile.nodes, 780, ys.length ? Math.max(...ys) + 172 : 36);
+      const node = c.engine.addNode(profile.id, {
+        kind: 'soundcard',
+        device: { id: slug(created.name), name: created.name, uid: created.uid },
+        channels: ch,
+        x: spot.x, y: spot.y,
+      });
+      nodeId = node.id;
+    } catch { /* 同名节点已存在：不再重复上画布 */ }
+    return ok({ ...created, profileId: profile.id, nodeId }, 201);
+  }],
+  ['PATCH', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
+    const uid = c.params[0];
+    if (!c.hardware?.vaUpdate) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    const { channels, name } = c.body || {};
+    // 通道数变化 = 设备重配置：先静默停掉该设备端点（带活跃 IOProc 重配会死锁 HAL），再改驱动
+    const before = (await c.hardware.vaList?.().catch(() => []))?.find?.((d) => d.uid === uid);
+    if (channels !== undefined && before?.id != null) await c.hardware.quiesceDevice?.(before.id);
+    const updated = await c.hardware.vaUpdate(uid, { channels, name });
+    // coreaudiod 对「重配置」不发 devices.changed —— 主动刷新核设备表并广播 ambient；
+    // 端点按当前图重建（新通道数）
+    await c.hardware.devicesList?.().catch(() => {});
+    c.engine.emit('ambient', { kind: 'devices' });
+    if (channels !== undefined && updated?.id != null) c.hardware.restartDeviceEndpoints?.(updated.id);
+    // 同步画布上的声卡节点（所有 Profile 内同 uid 的节点）
+    for (const profile of c.engine.profiles.values()) {
+      const node = profile.nodes.find((x) => x.kind === 'soundcard' && x.ref?.uid === uid);
+      if (!node) continue;
+      const patch = {};
+      if (channels !== undefined) patch.channels = channels;
+      if (name !== undefined) patch.name = name;
+      if (Object.keys(patch).length) {
+        try { c.engine.updateNode(profile.id, node.id, patch); } catch { /* 端口裁剪竞态：下一轮同步 */ }
+      }
+    }
+    return ok(updated);
+  }],
+  ['DELETE', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
+    const uid = c.params[0];
+    if (!c.hardware?.vaRemove) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    // 删设备前先静默停端点（活跃 IOProc 上拆设备同样会卡 HAL）
+    const before = (await c.hardware.vaList?.().catch(() => []))?.find?.((d) => d.uid === uid);
+    if (before?.id != null) await c.hardware.quiesceDevice?.(before.id);
+    const removed = await c.hardware.vaRemove(uid);
+    removeSoundcardNodesByUid(c.engine, uid);
+    return ok(removed);
+  }],
   // 多格式插件目录（扫描缓存；?refresh=1 强制重扫 —— 探测在子进程，插件崩溃不影响 daemon）。
   // 响应按偏好过滤：pluginClap/pluginAu/pluginLv2/pluginVst3（布尔，默认全开）
   ['GET', /^\/api\/plugins$/, async (c) => {
@@ -300,13 +376,21 @@ async function assertNodeDeletable(c) {
     if (info?.recording) throw new Error(`「${node.ref?.name}」正在录音，不能删除；${hint}`);
     if (info?.playing) throw new Error(`「${node.ref?.name}」正在播放，不能删除；${hint}`);
   }
-  if ((node.kind === 'input' || node.kind === 'device') && c.hardware?.devices) {
+  if ((node.kind === 'input' || node.kind === 'device' || node.kind === 'soundcard') && c.hardware?.devices) {
     const phys = await listPhysical({ hardware: c.hardware }).catch(() => null);
-    const list = phys ? (node.kind === 'input' ? phys.inputs : phys.outputs) : [];
-    const entry = list.find((x) => x.id === node.ref?.id);
-    const dev = entry && c.hardware.devices.find((d) => d.id === entry.hwId);
-    const inUse = dev && (node.kind === 'input' ? dev.runningInput : dev.runningOutput);
-    if (inUse) throw new Error(`「${node.ref?.name}」正在使用中（${node.kind === 'input' ? '录音' : '播放'}），不能删除；${hint}`);
+    if (node.kind === 'soundcard') {
+      const entry = phys ? (phys.cards || []).find((x) => x.uid ? x.uid === node.ref?.uid : x.id === node.ref?.id) : null;
+      const dev = entry && c.hardware.devices.find((d) => d.id === entry.hwId);
+      if (dev && (dev.runningInput || dev.runningOutput)) {
+        throw new Error(`「${node.ref?.name}」正在使用中（${dev.runningInput ? '录音' : '播放'}），不能删除；${hint}`);
+      }
+    } else {
+      const list = phys ? (node.kind === 'input' ? phys.inputs : phys.outputs) : [];
+      const entry = list.find((x) => x.id === node.ref?.id);
+      const dev = entry && c.hardware.devices.find((d) => d.id === entry.hwId);
+      const inUse = dev && (node.kind === 'input' ? dev.runningInput : dev.runningOutput);
+      if (inUse) throw new Error(`「${node.ref?.name}」正在使用中（${node.kind === 'input' ? '录音' : '播放'}），不能删除；${hint}`);
+    }
   }
 }
 
@@ -488,6 +572,14 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
     }
   }
   const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd), plugins });
+  // 虚拟声卡归一化：设备表就绪/变化时，把拆分形态的虚拟双向设备节点合并为 soundcard 节点
+  if (hardware) {
+    const syncCards = () => {
+      try { normalizeSoundcards(engine, hardware.devices); } catch { /* 设备表瞬态 */ }
+    };
+    engine.on('ambient', (info) => { if (info?.kind === 'devices') syncCards(); });
+    syncCards();
+  }
   // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭/调宽限）
   if (hardware && autolife) {
     const life = new AutoLife(engine, hardware, {

@@ -44,14 +44,14 @@ after(async () => {
 test('sysroute on: 切换环回并自动接线（system 源 + 原输出 + 声道连线）', async () => {
   const p = await api('POST', '/api/profiles', { name: 'Sys Route' });
   const res = await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
-  assert.equal(res.loopback.name, 'BlackHole Fake', '选择 in+out 环回设备');
+  assert.equal(res.loopback.name, 'WavwayVA Fake Card', '优先选择 wavway 虚拟声卡（uid 前缀）作为环回');
   assert.ok(res.previousOutput && res.previousOutput.name === 'Fake Speakers');
-  assert.equal(readFileSync(FAKE_DEFAULT_FILE, 'utf8').trim(), '52', '默认输出已切到环回 (52)');
+  assert.equal(readFileSync(FAKE_DEFAULT_FILE, 'utf8').trim(), '53', '默认输出已切到环回 (53)');
 
   const after = await api('GET', `/api/profiles/${p.id}`);
   const sys = after.nodes.find((n) => n.kind === 'system');
   assert.ok(sys, 'system 源节点已创建');
-  assert.equal(sys.ref.id, 'hw_blackhole_fake_in');
+  assert.equal(sys.ref.id, 'hw_wavwayva_fake_card_in');
   const out = after.nodes.find((n) => n.kind === 'device');
   assert.ok(out && out.ref.id === 'hw_fake_speakers_out', '原输出已加入输出列');
   // 声道级直连：system out ch → 输出 in ch
@@ -66,7 +66,7 @@ test('sysroute on: 切换环回并自动接线（system 源 + 原输出 + 声道
   const status = await api('GET', '/api/system-audio');
   assert.equal(status.supported, true);
   assert.equal(status.active, true);
-  assert.equal(status.currentDefaultOutput.name, 'BlackHole Fake');
+  assert.equal(status.currentDefaultOutput.name, 'WavwayVA Fake Card');
 
   // sysroute on(带 profile) 同时激活该 Profile（全局唯一生效）
   const snap = await api('GET', '/api/profiles');

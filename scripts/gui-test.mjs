@@ -328,6 +328,54 @@ const addedCard = await page.locator('.card.kind-application:has-text("PickedApp
 ok('[弹层·应用] 文件选择添加未运行应用上画布', nodesAfter === nodesBefore + 1 && addedCard >= 1, `${nodesBefore}->${nodesAfter}`);
 await page.unroute('**/api/apps/pick');
 
+/* ---- 虚拟声卡（soundcard 合一节点）：设备 tab 创建表单 → 上画布 → 双侧端口 → 通道数切换 ---- */
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+await page.click('.fab');
+await page.waitForTimeout(400);
+await page.click('.seg [data-action="add-tab"][data-tab="device"]');
+await page.waitForTimeout(400);
+ok('[声卡] 创建表单（fake 驱动在）', (await page.locator('.vd-form').count()) === 1);
+ok('[声卡] 已有卡单行（soundcard 形态，不拆两行）', (await page.locator('[data-action="add-card"]').count()) >= 1,
+  (await page.locator('[data-action="add-card"] .pi-name').allTextContents()).join(','));
+await page.screenshot({ path: join(SHOT_DIR, 'add-vdevices-en-light.png') });
+await page.locator('.vd-name').fill('GUI Test Card');
+await page.locator('.vd-ch').selectOption('4');
+await page.locator('[data-action="vdev-create"]').click();
+await page.waitForTimeout(1500); // 驱动建卡 → devices.changed → SSE → 创建接口自动上画布
+const scCount = await page.locator('.card.kind-soundcard').count();
+const guiCard = page.locator('.card.kind-soundcard:has-text("GUI Test Card")');
+ok('[声卡] 创建后合一节点自动上画布', scCount >= 1 && (await guiCard.count()) === 1, `cards=${scCount}`);
+ok('[声卡] 双侧端口（入=播放 / 出=采集）',
+  (await guiCard.locator('.ports.pr-in .port').count()) === 4 && (await guiCard.locator('.ports.pr-out .port').count()) === 4,
+  `in=${await guiCard.locator('.ports.pr-in .port').count()} out=${await guiCard.locator('.ports.pr-out .port').count()}`);
+ok('[声卡] 通道数控件 + 双侧电平条',
+  (await guiCard.locator('select[data-action="vdev-ch"]').count()) === 1
+  && (await guiCard.locator('.sc-meter').count()) === 2);
+await page.screenshot({ path: join(SHOT_DIR, 'soundcard-node.png') });
+// 通道数切换：节点 select → PATCH /api/vdevices → 节点端口同步（8）
+await guiCard.locator('select[data-action="vdev-ch"]').selectOption('8');
+await page.waitForTimeout(1200);
+const scNodeAfter = await page.evaluate(async () => {
+  const snap = await (await fetch('/api/profiles')).json();
+  for (const p of snap.data.profiles) {
+    const n = p.nodes.find((x) => x.kind === 'soundcard' && /GUI Test Card/.test(x.ref?.name || ''));
+    if (n) return { channels: n.channels, inChannels: n.inChannels };
+  }
+  return null;
+});
+ok('[声卡] 通道数切换 → 节点端口同步', scNodeAfter && scNodeAfter.channels === 8 && scNodeAfter.inChannels === 8, JSON.stringify(scNodeAfter));
+// 清理：API 删除虚拟声卡 → 画布节点一并移除
+const deleted = await page.evaluate(async () => {
+  const r = await (await fetch('/api/vdevices')).json();
+  const hit = (r.data.devices || []).find((d) => d.name === 'GUI Test Card');
+  if (!hit) return false;
+  const del = await (await fetch(`/api/vdevices/${encodeURIComponent(hit.uid)}`, { method: 'DELETE' })).json();
+  return !!del.ok;
+});
+await page.waitForTimeout(900);
+ok('[声卡] 删除虚拟声卡 → 节点移除', deleted && (await page.locator('.card.kind-soundcard:has-text("GUI Test Card")').count()) === 0, `deleted=${deleted}`);
+
 /* ---- 静音行为统一：节点静音后卡片不变灰、有流连线保持实线、静音同色变浅 ---- */
 await openWith({ lang: 'zh', theme: 'dark' });
 await page.click('.pnode .mute-btn >> nth=0'); // 滤波器节点静音

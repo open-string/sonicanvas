@@ -61,10 +61,18 @@ export class AutoLife {
 
   /** 输入表条目（设备 hwId → GUI 侧 input ref）。 */
   _inputEntry(hwId) {
-    const slug = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_in';
+    const slug = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '') + '_in';
     const d = this.core.devices.find((x) => x.id === hwId);
     if (!d || !(d.inputs > 0)) return null;
-    return { id: slug(d.name), hwId: d.id, name: `${d.name} (Input)`, channels: d.inputs || 2, virtual: /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '') };
+    return { id: slug(d.name), hwId: d.id, name: `${d.name} (Input)`, channels: d.inputs || 2, virtual: /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '') || !!d.virtual };
+  }
+
+  /** 声卡条目（虚拟双向设备 → soundcard 节点 ref）。虚拟环回不再拆两侧节点。 */
+  _cardEntry(hwId) {
+    const base = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
+    const d = this.core.devices.find((x) => x.id === hwId);
+    if (!d || !d.virtual || !(d.inputs > 0) || !(d.outputs > 0)) return null;
+    return { id: base(d.name), hwId: d.id, uid: d.uid || null, name: d.name, channels: d.inputs || 2 };
   }
 
   /** 正在被外部进程使用的物理输入设备（running 且非本核采集、非环回/自建聚合）。
@@ -86,7 +94,7 @@ export class AutoLife {
   }
 
   _outputEntry(hwId) {
-    const slug = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_out';
+    const slug = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '') + '_out';
     const d = this.core.devices.find((x) => x.id === hwId);
     if (!d || !(d.outputs > 0)) return null;
     return { id: slug(d.name), hwId: d.id, name: `${d.name} (Output)`, channels: d.outputs || 2 };
@@ -109,10 +117,18 @@ export class AutoLife {
         kind: 'application', app: a.name, inChannels: srcInfo?.channels || 2, x: lane, _lane: lane,
       });
       if (a.recording) {
-        // 录音来源只认进程设备列表（CoreAudio 'pdv#'）
+        // 录音来源只认进程设备列表（CoreAudio 'pdv#'）；虚拟双向设备 = 声卡节点
         const realHw = (a.inputDevices || []).map(Number);
         for (const info of (a.inputDeviceInfo || []).slice(0, 4)) {
           if (!realHw.includes(Number(info.id))) continue;
+          const card = this._cardEntry(Number(info.id));
+          if (card) {
+            desired.set(`soundcard|${card.id}`, {
+              kind: 'soundcard', device: { id: card.id, name: card.name, uid: card.uid || undefined },
+              channels: card.channels, x: 780, _lane: 780,
+            });
+            continue;
+          }
           const entry = this._inputEntry(Number(info.id));
           if (!entry) continue;
           desired.set(`input|${entry.id}`, {
@@ -123,6 +139,14 @@ export class AutoLife {
       if (a.playing) {
         // 播放去向设备全部上画布（不只默认输出 —— 红色原声连线按实际去向绘制）
         for (const info of (a.outputDeviceInfo || []).slice(0, 4)) {
+          const card = this._cardEntry(Number(info.id));
+          if (card) {
+            desired.set(`soundcard|${card.id}`, {
+              kind: 'soundcard', device: { id: card.id, name: card.name, uid: card.uid || undefined },
+              channels: card.channels, x: 780, _lane: 780,
+            });
+            continue;
+          }
           const entry = this._outputEntry(Number(info.id));
           if (!entry) continue;
           desired.set(`device|${entry.id}`, {
@@ -132,11 +156,19 @@ export class AutoLife {
       }
     }
     if (anyPlaying && this.core.defaults?.output != null) {
-      const entry = this._outputEntry(this.core.defaults.output);
-      if (entry) {
-        desired.set(`device|${entry.id}`, {
-          kind: 'device', device: { id: entry.id, name: entry.name }, channels: entry.channels, x: 780, _lane: 780,
+      const card = this._cardEntry(this.core.defaults.output);
+      if (card) {
+        desired.set(`soundcard|${card.id}`, {
+          kind: 'soundcard', device: { id: card.id, name: card.name, uid: card.uid || undefined },
+          channels: card.channels, x: 780, _lane: 780,
         });
+      } else {
+        const entry = this._outputEntry(this.core.defaults.output);
+        if (entry) {
+          desired.set(`device|${entry.id}`, {
+            kind: 'device', device: { id: entry.id, name: entry.name }, channels: entry.channels, x: 780, _lane: 780,
+          });
+        }
       }
     }
     // 正在被外部进程使用的输入设备（无录音归因也算 —— 有音频流即上画布）
@@ -182,9 +214,9 @@ export class AutoLife {
       if (canAdd) {
           for (const [key, spec] of desired) {
             if (existing.has(key)) {
-              // 录音来源通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
+              // 录音来源/声卡通道数变化 → 同步端口数（无连线时 pruneEdges 安全）
               const node = existing.get(key);
-              if (spec.kind === 'input' && spec.channels && node.channels !== spec.channels
+              if ((spec.kind === 'input' || spec.kind === 'soundcard') && spec.channels && node.channels !== spec.channels
                 && !profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id)) {
                 try {
                   this.engine.updateNode(profile.id, node.id, { channels: spec.channels });

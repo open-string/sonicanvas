@@ -1,0 +1,3080 @@
+/*
+     File: virtual-audio.c
+
+     WavwayVirtualAudio — a dynamic multi-device virtual audio driver (AudioServerPlugIn / HAL plugin).
+
+     Architecture (plan "A" refactor of the BlackHole approach):
+       - one plug-in bundle, one box, N runtime-configured devices (max 16)
+       - each device: user-visible name, persistent UID, arbitrary channel count (1..64),
+         one input stream + one output stream, volume/mute controls per scope,
+         its own ring buffer (loopback: apps play into it, apps record from it)
+       - all devices share one virtual clock and one nominal sample rate
+       - the device table is persisted via AudioServerPlugInHost storage and restored
+         in Initialize(), so devices survive coreaudiod restarts
+       - external control channel: custom property 'wvcg' on the plug-in object
+           GET  -> CFArray of {uid, name, channels}
+           SET  -> CFDictionary command {action: add|remove|update, uid, name?, channels?}
+         mutations notify the HAL (box/plugin device-list) so devices appear/disappear
+         immediately; channel-count changes go through RequestDeviceConfigurationChange
+         (stream format change) so IO is stopped/restarted around them
+
+     Limits: devices <= 16, channels <= 64, sources of commands: any local client
+     (the property only reaches this code through coreaudiod).
+*/
+
+//==================================================================================================
+//	Includes
+//==================================================================================================
+#include <CoreAudio/AudioServerPlugIn.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
+#include <mach/mach_time.h>
+#include <math.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/syslog.h>
+
+//==================================================================================================
+#pragma mark Macros
+//==================================================================================================
+
+#if TARGET_RT_BIG_ENDIAN
+#define    FourCCToCString(the4CC)    { ((char*)&the4CC)[0], ((char*)&the4CC)[1], ((char*)&the4CC)[2], ((char*)&the4CC)[3], 0 }
+#else
+#define    FourCCToCString(the4CC)    { ((char*)&the4CC)[3], ((char*)&the4CC)[2], ((char*)&the4CC)[1], ((char*)&the4CC)[0], 0 }
+#endif
+
+#ifndef __MAC_12_0
+#define kAudioObjectPropertyElementMain kAudioObjectPropertyElementMaster
+#endif
+
+#define	WAVYVA_DEBUG	0
+
+#if WAVYVA_DEBUG
+    #define    DebugMsg(inFormat, ...)    syslog(LOG_NOTICE, "WavwayVA: " inFormat, ## __VA_ARGS__)
+    #define    FailIf(inCondition, inHandler, inMessage)                           \
+    if(inCondition)                                                                \
+    {                                                                              \
+        DebugMsg(inMessage);                                                       \
+        goto inHandler;                                                            \
+    }
+    #define    FailWithAction(inCondition, inAction, inHandler, inMessage)         \
+    if(inCondition)                                                                \
+    {                                                                              \
+        DebugMsg(inMessage);                                                       \
+        { inAction; }                                                              \
+        goto inHandler;                                                            \
+    }
+#else
+    #define    DebugMsg(inFormat, ...)
+    #define    FailIf(inCondition, inHandler, inMessage)                           \
+    if(inCondition)                                                                \
+    {                                                                              \
+    goto inHandler;                                                                \
+    }
+    #define    FailWithAction(inCondition, inAction, inHandler, inMessage)         \
+    if(inCondition)                                                                \
+    {                                                                              \
+    { inAction; }                                                                  \
+    goto inHandler;                                                                \
+    }
+#endif
+
+#ifndef	minimum
+#define minimum(a,b) (((a)<(b))?(a):(b))
+#endif
+
+//==================================================================================================
+#pragma mark Constants and object IDs
+//==================================================================================================
+
+#define kPlugIn_BundleID        "audio.wavway.virtualaudio"
+#define kManufacturer_Name      "wavway"
+#define kBox_UID                "WavwayVA_Box_UID"
+#define kDevice_ModelUID        "WavwayVA_Model_UID"
+#define kDevice_UID_Prefix      "WavwayVA_"
+#define kDevice_UID_Suffix      "_UID"
+
+#define kMax_Devices            16
+#define kMax_Channels           64
+#define kMax_NameChars          96
+
+//	Object ID layout: the plug-in object, one box, then a 16-slot block per device.
+enum
+{
+    kObjectID_PlugIn            = kAudioObjectPlugInObject,
+    kObjectID_Box               = 2,
+    kDeviceID_Base              = 0x00000100,
+    kDeviceID_Block             = 0x00000010,
+};
+
+enum
+{
+    kDeviceSubID_Device         = 0,
+    kDeviceSubID_Stream_Input   = 1,
+    kDeviceSubID_Stream_Output  = 2,
+    kDeviceSubID_Volume_In      = 3,
+    kDeviceSubID_Mute_In        = 4,
+    kDeviceSubID_Volume_Out     = 5,
+    kDeviceSubID_Mute_Out       = 6,
+};
+
+enum
+{
+    ChangeAction_SetSampleRate  = 1,
+    ChangeAction_SetChannels    = 2,
+    ChangeAction_SetName        = 3,
+};
+
+//	Custom configuration property on the plug-in object.
+#define kVAProperty_Config       'wvcg'
+
+static const UInt32 kSampleRateList[] = { 8000, 16000, 24000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000 };
+enum { kSampleRateListSize = sizeof(kSampleRateList) / sizeof(UInt32) };
+
+#define kRing_Buffer_Frames      16384	//	必须与 kTimeStamp_Period 一致（HAL 按周期推算输入可用性）
+#define kTimeStamp_Period        16384
+#define kBits_Per_Channel        32
+#define kBytes_Per_Channel       4
+
+static const Float32 kVolume_MinDB = -64.0;
+static const Float32 kVolume_MaxDB = 0.0;
+
+//==================================================================================================
+#pragma mark State
+//==================================================================================================
+
+typedef struct VADevice
+{
+    Boolean         inUse;
+    AudioObjectID   id;             //	device object ID (block base)
+    CFStringRef     uid;            //	retained, persistent
+    CFStringRef     name;           //	retained, user visible
+    UInt32          channels;
+
+    //	IO state (guarded by gIO_Mutex)
+    UInt64          ioRunning;
+    Float32*        ring;
+    Boolean         ringCleared;
+    Float64         lastWriteEndSampleTime;
+
+    //	controls (guarded by gState_Mutex)
+    Float32         volumeIn;
+    Float32         volumeOut;
+    Boolean         muteIn;
+    Boolean         muteOut;
+} VADevice;
+
+static pthread_mutex_t              gState_Mutex                 = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t              gIO_Mutex                    = PTHREAD_MUTEX_INITIALIZER;
+static UInt32                       gPlugIn_RefCount             = 0;
+static AudioServerPlugInHostRef     gPlugIn_Host                 = NULL;
+
+static Boolean                      gBox_Acquired                = true;
+static CFStringRef                  gBox_Name                    = NULL;
+
+static VADevice                     gDevices[kMax_Devices];
+
+//	Shared virtual clock (all devices run at the same nominal rate).
+static Float64                      gSampleRate                  = 48000.0;
+static Float64                      gRequestedSampleRate         = 0.0;
+static Float64                      gHostTicksPerFrame           = 0.0;
+static UInt64                       gClock_AnchorHostTime        = 0;
+static Float64                      gClock_PreviousTicks         = 0.0;
+static UInt64                       gClock_NumberTimeStamps      = 0;
+static Boolean                      gClock_Started               = false;
+
+//==================================================================================================
+#pragma mark Prototypes
+//==================================================================================================
+
+void*   WavwayVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID);
+static HRESULT     WavwayVA_QueryInterface(void* inDriver, REFIID inUUID, LPVOID* outInterface);
+static ULONG       WavwayVA_AddRef(void* inDriver);
+static ULONG       WavwayVA_Release(void* inDriver);
+static OSStatus    WavwayVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost);
+static OSStatus    WavwayVA_CreateDevice(AudioServerPlugInDriverRef inDriver, CFDictionaryRef inDescription, const AudioServerPlugInClientInfo* inClientInfo, AudioObjectID* outDeviceObjectID);
+static OSStatus    WavwayVA_DestroyDevice(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID);
+static OSStatus    WavwayVA_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo);
+static OSStatus    WavwayVA_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo);
+static OSStatus    WavwayVA_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo);
+static OSStatus    WavwayVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo);
+static Boolean     WavwayVA_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    WavwayVA_IsPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    WavwayVA_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    WavwayVA_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    WavwayVA_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+static OSStatus    WavwayVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID);
+static OSStatus    WavwayVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID);
+static OSStatus    WavwayVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed);
+static OSStatus    WavwayVA_WillDoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, Boolean* outWillDo, Boolean* outWillDoInPlace);
+static OSStatus    WavwayVA_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo);
+static OSStatus    WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo, void* ioMainBuffer, void* ioSecondaryBuffer);
+static OSStatus    WavwayVA_EndIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo);
+
+static Boolean     VA_HasPlugInProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    VA_IsPlugInPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    VA_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    VA_GetPlugInPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    VA_SetPlugInPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+
+static Boolean     VA_HasBoxProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    VA_IsBoxPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    VA_GetBoxPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    VA_GetBoxPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    VA_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+
+static Boolean     VA_HasDeviceProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    VA_IsDevicePropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    VA_GetDevicePropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    VA_GetDevicePropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    VA_SetDevicePropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+
+static Boolean     VA_HasStreamProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    VA_IsStreamPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    VA_GetStreamPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    VA_GetStreamPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    VA_SetStreamPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+
+static Boolean     VA_HasControlProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    VA_IsControlPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    VA_GetControlPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    VA_GetControlPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    VA_SetControlPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+
+//==================================================================================================
+#pragma mark The Interface
+//==================================================================================================
+
+static AudioServerPlugInDriverInterface    gAudioServerPlugInDriverInterface =
+{
+    NULL,
+    WavwayVA_QueryInterface,
+    WavwayVA_AddRef,
+    WavwayVA_Release,
+    WavwayVA_Initialize,
+    WavwayVA_CreateDevice,
+    WavwayVA_DestroyDevice,
+    WavwayVA_AddDeviceClient,
+    WavwayVA_RemoveDeviceClient,
+    WavwayVA_PerformDeviceConfigurationChange,
+    WavwayVA_AbortDeviceConfigurationChange,
+    WavwayVA_HasProperty,
+    WavwayVA_IsPropertySettable,
+    WavwayVA_GetPropertyDataSize,
+    WavwayVA_GetPropertyData,
+    WavwayVA_SetPropertyData,
+    WavwayVA_StartIO,
+    WavwayVA_StopIO,
+    WavwayVA_GetZeroTimeStamp,
+    WavwayVA_WillDoIOOperation,
+    WavwayVA_BeginIOOperation,
+    WavwayVA_DoIOOperation,
+    WavwayVA_EndIOOperation
+};
+static AudioServerPlugInDriverInterface*    gAudioServerPlugInDriverInterfacePtr    = &gAudioServerPlugInDriverInterface;
+static AudioServerPlugInDriverRef           gAudioServerPlugInDriverRef             = &gAudioServerPlugInDriverInterfacePtr;
+
+//==================================================================================================
+#pragma mark Device table helpers
+//==================================================================================================
+
+static AudioObjectID device_object_id(UInt32 slot)
+{
+    return (AudioObjectID)(kDeviceID_Base + slot * kDeviceID_Block + kDeviceSubID_Device);
+}
+
+static AudioObjectID device_sub_object_id(const VADevice* dev, UInt32 sub)
+{
+    return (AudioObjectID)(dev->id - kDeviceSubID_Device + sub);
+}
+
+//	These lookups must be called with gState_Mutex held (or from contexts where the
+//	table is quiescent, e.g. before Initialize returns).
+static VADevice* find_device_by_id(AudioObjectID inObjectID)
+{
+    if(inObjectID < kDeviceID_Base || (inObjectID - kDeviceID_Base) % kDeviceID_Block != 0)
+    {
+        return NULL;
+    }
+    UInt32 slot = (inObjectID - kDeviceID_Base) / kDeviceID_Block;
+    if(slot >= kMax_Devices || !gDevices[slot].inUse || gDevices[slot].id != inObjectID)
+    {
+        return NULL;
+    }
+    return &gDevices[slot];
+}
+
+static VADevice* find_device_by_sub_object(AudioObjectID inObjectID)
+{
+    if(inObjectID < kDeviceID_Base + kDeviceSubID_Stream_Input)
+    {
+        return NULL;
+    }
+    UInt32 offset = inObjectID - kDeviceID_Base;
+    UInt32 slot = offset / kDeviceID_Block;
+    UInt32 sub = offset % kDeviceID_Block;
+    if(slot >= kMax_Devices || sub < kDeviceSubID_Stream_Input || sub > kDeviceSubID_Mute_Out)
+    {
+        return NULL;
+    }
+    VADevice* dev = &gDevices[slot];
+    if(!dev->inUse || device_sub_object_id(dev, sub) != inObjectID)
+    {
+        return NULL;
+    }
+    return dev;
+}
+
+static UInt32 device_count(void)
+{
+    UInt32 n = 0;
+    for(UInt32 i = 0; i < kMax_Devices; ++i)
+    {
+        if(gDevices[i].inUse)
+        {
+            ++n;
+        }
+    }
+    return n;
+}
+
+//	Valid UIDs look like WavwayVA_<1..32 chars of [A-Za-z0-9-]>_UID
+static Boolean valid_uid(CFStringRef uid)
+{
+    if(uid == NULL || CFGetTypeID(uid) != CFStringGetTypeID())
+    {
+        return false;
+    }
+    char buf[160];
+    if(!CFStringGetCString(uid, buf, sizeof(buf), kCFStringEncodingUTF8))
+    {
+        return false;
+    }
+    size_t len = strlen(buf);
+    size_t plen = strlen(kDevice_UID_Prefix);
+    size_t slen = strlen(kDevice_UID_Suffix);
+    if(len <= plen + slen || len >= 128)
+    {
+        return false;
+    }
+    if(strncmp(buf, kDevice_UID_Prefix, plen) != 0 || strcmp(buf + len - slen, kDevice_UID_Suffix) != 0)
+    {
+        return false;
+    }
+    for(size_t i = plen; i < len - slen; ++i)
+    {
+        char c = buf[i];
+        if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static Boolean valid_name(CFStringRef name)
+{
+    if(name == NULL || CFGetTypeID(name) != CFStringGetTypeID())
+    {
+        return false;
+    }
+    CFIndex len = CFStringGetLength(name);
+    return len > 0 && len <= kMax_NameChars;
+}
+
+static VADevice* find_device_by_uid(CFStringRef uid)
+{
+    for(UInt32 i = 0; i < kMax_Devices; ++i)
+    {
+        if(gDevices[i].inUse && CFStringCompare(gDevices[i].uid, uid, 0) == kCFCompareEqualTo)
+        {
+            return &gDevices[i];
+        }
+    }
+    return NULL;
+}
+
+static void free_device(VADevice* dev)
+{
+    //	ring buffer is owned by the IO path; take the IO lock to free it safely
+    pthread_mutex_lock(&gIO_Mutex);
+    if(dev->ring != NULL)
+    {
+        free(dev->ring);
+        dev->ring = NULL;
+    }
+    pthread_mutex_unlock(&gIO_Mutex);
+    if(dev->uid != NULL)
+    {
+        CFRelease(dev->uid);
+        dev->uid = NULL;
+    }
+    if(dev->name != NULL)
+    {
+        CFRelease(dev->name);
+        dev->name = NULL;
+    }
+    dev->inUse = false;
+}
+
+//	Serialize the device table for host storage. Caller releases the result.
+static CFArrayRef serialize_devices(void)
+{
+    CFMutableArrayRef array = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    for(UInt32 i = 0; i < kMax_Devices; ++i)
+    {
+        VADevice* dev = &gDevices[i];
+        if(!dev->inUse)
+        {
+            continue;
+        }
+        CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFDictionarySetValue(d, CFSTR("uid"), dev->uid);
+        CFDictionarySetValue(d, CFSTR("name"), dev->name);
+        CFNumberRef ch = CFNumberCreate(NULL, kCFNumberSInt32Type, &dev->channels);
+        CFDictionarySetValue(d, CFSTR("channels"), ch);
+        CFRelease(ch);
+        CFArrayAppendValue(array, d);
+        CFRelease(d);
+    }
+    return array;
+}
+
+//	Rebuild the device table from storage. Returns how many devices were loaded.
+static UInt32 deserialize_devices(CFArrayRef array)
+{
+    UInt32 loaded = 0;
+    CFIndex count = array != NULL ? CFArrayGetCount(array) : 0;
+    for(CFIndex i = 0; i < count && loaded < kMax_Devices; ++i)
+    {
+        CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex(array, i);
+        if(d == NULL || CFGetTypeID(d) != CFDictionaryGetTypeID())
+        {
+            continue;
+        }
+        CFStringRef uid = (CFStringRef)CFDictionaryGetValue(d, CFSTR("uid"));
+        CFStringRef name = (CFStringRef)CFDictionaryGetValue(d, CFSTR("name"));
+        CFNumberRef chNum = (CFNumberRef)CFDictionaryGetValue(d, CFSTR("channels"));
+        SInt32 channels = 0;
+        if(!valid_uid(uid) || !valid_name(name) || chNum == NULL || CFGetTypeID(chNum) != CFNumberGetTypeID() ||
+           !CFNumberGetValue(chNum, kCFNumberSInt32Type, &channels) || channels < 1 || channels > kMax_Channels)
+        {
+            continue;
+        }
+        if(find_device_by_uid(uid) != NULL)
+        {
+            continue;
+        }
+        VADevice* dev = &gDevices[loaded];
+        dev->inUse = true;
+        dev->id = device_object_id(loaded);
+        dev->uid = CFRetain(uid);
+        dev->name = CFRetain(name);
+        dev->channels = (UInt32)channels;
+        dev->ioRunning = 0;
+        dev->ring = NULL;
+        dev->ringCleared = true;
+        dev->lastWriteEndSampleTime = 0.0;
+        dev->volumeIn = 1.0;
+        dev->volumeOut = 1.0;
+        dev->muteIn = false;
+        dev->muteOut = false;
+        ++loaded;
+    }
+    return loaded;
+}
+
+static void persist_devices(void)
+{
+    if(gPlugIn_Host == NULL)
+    {
+        return;
+    }
+    CFArrayRef array = serialize_devices();
+    if(array != NULL)
+    {
+        gPlugIn_Host->WriteToStorage(gPlugIn_Host, CFSTR("devices"), array);
+        CFRelease(array);
+    }
+}
+
+//	Notify the HAL that the set of devices changed. Called after the table was
+//	mutated (with gState_Mutex no longer held).
+static void notify_device_list_changed(void)
+{
+    if(gPlugIn_Host == NULL)
+    {
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        AudioObjectPropertyAddress addresses[2];
+        addresses[0].mSelector = kAudioBoxPropertyDeviceList;
+        addresses[0].mScope = kAudioObjectPropertyScopeGlobal;
+        addresses[0].mElement = kAudioObjectPropertyElementMain;
+        addresses[1].mSelector = kAudioObjectPropertyOwnedObjects;
+        addresses[1].mScope = kAudioObjectPropertyScopeGlobal;
+        addresses[1].mElement = kAudioObjectPropertyElementMain;
+        gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_Box, 2, addresses);
+
+        AudioObjectPropertyAddress pluginAddress = { kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_PlugIn, 1, &pluginAddress);
+    });
+}
+
+static void notify_device_property(AudioObjectID inDeviceObjectID, AudioObjectPropertySelector inSelector)
+{
+    if(gPlugIn_Host == NULL)
+    {
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        AudioObjectPropertyAddress address = { inSelector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        gPlugIn_Host->PropertiesChanged(gPlugIn_Host, inDeviceObjectID, 1, &address);
+    });
+}
+
+//	Volume conversion helpers (same curve as BlackHole).
+
+static Float32 volume_to_decibel(Float32 volume)
+{
+    if(volume <= powf(10.0f, kVolume_MinDB / 20.0f))
+        return kVolume_MinDB;
+    return 20.0f * log10f(volume);
+}
+
+static Float32 volume_from_decibel(Float32 decibel)
+{
+    if(decibel <= kVolume_MinDB)
+        return 0.0f;
+    return powf(10.0f, decibel / 20.0f);
+}
+
+static Float32 volume_to_scalar(Float32 volume)
+{
+    Float32 decibel = volume_to_decibel(volume);
+    return (decibel - kVolume_MinDB) / (kVolume_MaxDB - kVolume_MinDB);
+}
+
+static Float32 volume_from_scalar(Float32 scalar)
+{
+    Float32 decibel = scalar * (kVolume_MaxDB - kVolume_MinDB) + kVolume_MinDB;
+    return volume_from_decibel(decibel);
+}
+
+//==================================================================================================
+#pragma mark Factory and COM
+//==================================================================================================
+
+__attribute__((visibility("default")))
+void*	WavwayVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID)
+{
+    #pragma unused(inAllocator)
+    void* theAnswer = NULL;
+    if(inRequestedTypeUUID != NULL && CFEqual(inRequestedTypeUUID, kAudioServerPlugInTypeUUID))
+    {
+        theAnswer = gAudioServerPlugInDriverRef;
+    }
+    return theAnswer;
+}
+
+static HRESULT	WavwayVA_QueryInterface(void* inDriver, REFIID inUUID, LPVOID* outInterface)
+{
+    HRESULT theAnswer = 0;
+    CFUUIDRef theRequestedUUID = NULL;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_QueryInterface: bad driver reference");
+    FailWithAction(outInterface == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_QueryInterface: no place to store the returned interface");
+
+    theRequestedUUID = CFUUIDCreateFromUUIDBytes(NULL, inUUID);
+    FailWithAction(theRequestedUUID == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_QueryInterface: failed to create the CFUUIDRef");
+
+    if(CFEqual(theRequestedUUID, IUnknownUUID) || CFEqual(theRequestedUUID, kAudioServerPlugInDriverInterfaceUUID))
+    {
+        pthread_mutex_lock(&gState_Mutex);
+        ++gPlugIn_RefCount;
+        pthread_mutex_unlock(&gState_Mutex);
+        *outInterface = gAudioServerPlugInDriverRef;
+    }
+    else
+    {
+        theAnswer = E_NOINTERFACE;
+    }
+
+    CFRelease(theRequestedUUID);
+
+Done:
+    return theAnswer;
+}
+
+static ULONG	WavwayVA_AddRef(void* inDriver)
+{
+    ULONG theAnswer = 0;
+    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "WavwayVA_AddRef: bad driver reference");
+    pthread_mutex_lock(&gState_Mutex);
+    if(gPlugIn_RefCount < UINT32_MAX)
+    {
+        ++gPlugIn_RefCount;
+    }
+    theAnswer = gPlugIn_RefCount;
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static ULONG	WavwayVA_Release(void* inDriver)
+{
+    ULONG theAnswer = 0;
+    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "WavwayVA_Release: bad driver reference");
+    pthread_mutex_lock(&gState_Mutex);
+    if(gPlugIn_RefCount > 0)
+    {
+        --gPlugIn_RefCount;
+    }
+    theAnswer = gPlugIn_RefCount;
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark Basic Operations
+//==================================================================================================
+
+static OSStatus	WavwayVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost)
+{
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_Initialize: bad driver reference");
+
+    gPlugIn_Host = inHost;
+
+    //	box acquired flag
+    CFPropertyListRef theSettingsData = NULL;
+    gPlugIn_Host->CopyFromStorage(gPlugIn_Host, CFSTR("box acquired"), &theSettingsData);
+    if(theSettingsData != NULL)
+    {
+        if(CFGetTypeID(theSettingsData) == CFBooleanGetTypeID())
+        {
+            gBox_Acquired = CFBooleanGetValue((CFBooleanRef)theSettingsData);
+        }
+        else if(CFGetTypeID(theSettingsData) == CFNumberGetTypeID())
+        {
+            SInt32 theValue = 0;
+            CFNumberGetValue((CFNumberRef)theSettingsData, kCFNumberSInt32Type, &theValue);
+            gBox_Acquired = theValue ? 1 : 0;
+        }
+        CFRelease(theSettingsData);
+        theSettingsData = NULL;
+    }
+
+    if(gBox_Name == NULL)
+    {
+        gBox_Name = CFSTR("Wavway Virtual Audio");
+    }
+
+    //	device table
+    gPlugIn_Host->CopyFromStorage(gPlugIn_Host, CFSTR("devices"), &theSettingsData);
+    if(theSettingsData != NULL)
+    {
+        if(CFGetTypeID(theSettingsData) == CFArrayGetTypeID())
+        {
+            deserialize_devices((CFArrayRef)theSettingsData);
+        }
+        CFRelease(theSettingsData);
+    }
+
+    //	host clock
+    struct mach_timebase_info theTimeBaseInfo;
+    mach_timebase_info(&theTimeBaseInfo);
+    Float64 theHostClockFrequency = (Float64)theTimeBaseInfo.denom / (Float64)theTimeBaseInfo.numer;
+    theHostClockFrequency *= 1000000000.0;
+    gHostTicksPerFrame = theHostClockFrequency / gSampleRate;
+
+    DebugMsg("initialized with %u device(s)", (unsigned)device_count());
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_CreateDevice(AudioServerPlugInDriverRef inDriver, CFDictionaryRef inDescription, const AudioServerPlugInClientInfo* inClientInfo, AudioObjectID* outDeviceObjectID)
+{
+    #pragma unused(inDescription, inClientInfo, outDeviceObjectID)
+    //	Only transport managers implement this.
+    OSStatus theAnswer = kAudioHardwareUnsupportedOperationError;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_CreateDevice: bad driver reference");
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_DestroyDevice(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID)
+{
+    #pragma unused(inDeviceObjectID)
+    OSStatus theAnswer = kAudioHardwareUnsupportedOperationError;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_DestroyDevice: bad driver reference");
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
+{
+    #pragma unused(inClientInfo)
+    OSStatus theAnswer = 0;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_AddDeviceClient: bad driver reference");
+    pthread_mutex_lock(&gState_Mutex);
+    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_AddDeviceClient: bad device ID");
+Done_unlock:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
+{
+    #pragma unused(inClientInfo)
+    OSStatus theAnswer = 0;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_RemoveDeviceClient: bad driver reference");
+    pthread_mutex_lock(&gState_Mutex);
+    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_RemoveDeviceClient: bad device ID");
+Done_unlock:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
+{
+    //	The HAL guarantees IO is stopped while this runs. It re-reads the affected
+    //	properties afterwards.
+    #pragma unused(inChangeInfo)
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_PerformDeviceConfigurationChange: bad driver reference");
+
+    pthread_mutex_lock(&gState_Mutex);
+    VADevice* dev = find_device_by_id(inDeviceObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_PerformDeviceConfigurationChange: bad device ID");
+
+    switch(inChangeAction)
+    {
+        case ChangeAction_SetSampleRate:
+        {
+            Float64 newRate = gRequestedSampleRate;
+            gRequestedSampleRate = 0.0;
+            if(newRate >= 1.0)
+            {
+                gSampleRate = newRate;
+                struct mach_timebase_info theTimeBaseInfo;
+                mach_timebase_info(&theTimeBaseInfo);
+                Float64 theHostClockFrequency = (Float64)theTimeBaseInfo.denom / (Float64)theTimeBaseInfo.numer;
+                theHostClockFrequency *= 1000000000.0;
+                gHostTicksPerFrame = theHostClockFrequency / gSampleRate;
+            }
+            break;
+        }
+
+        case ChangeAction_SetChannels:
+            //	the new channel count was already stored by the command handler;
+            //	reallocate the ring buffer for the new geometry
+            pthread_mutex_lock(&gIO_Mutex);
+            if(dev->ring != NULL)
+            {
+                free(dev->ring);
+                dev->ring = NULL;
+            }
+            dev->ringCleared = true;
+            dev->lastWriteEndSampleTime = 0.0;
+            pthread_mutex_unlock(&gIO_Mutex);
+            break;
+
+        case ChangeAction_SetName:
+            //	name already updated by the command handler
+            break;
+
+        default:
+            theAnswer = kAudioHardwareIllegalOperationError;
+            break;
+    }
+
+Done_unlock:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
+{
+    #pragma unused(inDeviceObjectID, inChangeAction, inChangeInfo)
+    OSStatus theAnswer = 0;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_AbortDeviceConfigurationChange: bad driver reference");
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark Property Operations (dispatch)
+//==================================================================================================
+
+static Boolean	WavwayVA_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+{
+    Boolean theAnswer = false;
+    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "WavwayVA_HasProperty: bad driver reference");
+    FailIf(inAddress == NULL, Done, "WavwayVA_HasProperty: no address");
+
+    pthread_mutex_lock(&gState_Mutex);
+    if(inObjectID == kObjectID_PlugIn)
+    {
+        theAnswer = VA_HasPlugInProperty(inDriver, inObjectID, inClientProcessID, inAddress);
+    }
+    else if(inObjectID == kObjectID_Box)
+    {
+        theAnswer = VA_HasBoxProperty(inDriver, inObjectID, inClientProcessID, inAddress);
+    }
+    else if(find_device_by_id(inObjectID) != NULL)
+    {
+        theAnswer = VA_HasDeviceProperty(inDriver, inObjectID, inClientProcessID, inAddress);
+    }
+    else
+    {
+        VADevice* dev = find_device_by_sub_object(inObjectID);
+        if(dev != NULL)
+        {
+            AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+            if(sub == kDeviceSubID_Stream_Input || sub == kDeviceSubID_Stream_Output)
+            {
+                theAnswer = VA_HasStreamProperty(inDriver, inObjectID, inClientProcessID, inAddress);
+            }
+            else
+            {
+                theAnswer = VA_HasControlProperty(inDriver, inObjectID, inClientProcessID, inAddress);
+            }
+        }
+    }
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_IsPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+{
+    OSStatus theAnswer = kAudioHardwareBadObjectError;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_IsPropertySettable: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_IsPropertySettable: no address");
+    FailWithAction(outIsSettable == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_IsPropertySettable: no place to put the return value");
+
+    pthread_mutex_lock(&gState_Mutex);
+    if(inObjectID == kObjectID_PlugIn)
+    {
+        theAnswer = VA_IsPlugInPropertySettable(inDriver, inObjectID, inClientProcessID, inAddress, outIsSettable);
+    }
+    else if(inObjectID == kObjectID_Box)
+    {
+        theAnswer = VA_IsBoxPropertySettable(inDriver, inObjectID, inClientProcessID, inAddress, outIsSettable);
+    }
+    else if(find_device_by_id(inObjectID) != NULL)
+    {
+        theAnswer = VA_IsDevicePropertySettable(inDriver, inObjectID, inClientProcessID, inAddress, outIsSettable);
+    }
+    else
+    {
+        VADevice* dev = find_device_by_sub_object(inObjectID);
+        if(dev != NULL)
+        {
+            AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+            if(sub == kDeviceSubID_Stream_Input || sub == kDeviceSubID_Stream_Output)
+            {
+                theAnswer = VA_IsStreamPropertySettable(inDriver, inObjectID, inClientProcessID, inAddress, outIsSettable);
+            }
+            else
+            {
+                theAnswer = VA_IsControlPropertySettable(inDriver, inObjectID, inClientProcessID, inAddress, outIsSettable);
+            }
+        }
+    }
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+{
+    OSStatus theAnswer = kAudioHardwareBadObjectError;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetPropertyDataSize: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyDataSize: no address");
+    FailWithAction(outDataSize == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyDataSize: no place to put the return value");
+
+    pthread_mutex_lock(&gState_Mutex);
+    if(inObjectID == kObjectID_PlugIn)
+    {
+        theAnswer = VA_GetPlugInPropertyDataSize(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, outDataSize);
+    }
+    else if(inObjectID == kObjectID_Box)
+    {
+        theAnswer = VA_GetBoxPropertyDataSize(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, outDataSize);
+    }
+    else if(find_device_by_id(inObjectID) != NULL)
+    {
+        theAnswer = VA_GetDevicePropertyDataSize(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, outDataSize);
+    }
+    else
+    {
+        VADevice* dev = find_device_by_sub_object(inObjectID);
+        if(dev != NULL)
+        {
+            AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+            if(sub == kDeviceSubID_Stream_Input || sub == kDeviceSubID_Stream_Output)
+            {
+                theAnswer = VA_GetStreamPropertyDataSize(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, outDataSize);
+            }
+            else
+            {
+                theAnswer = VA_GetControlPropertyDataSize(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, outDataSize);
+            }
+        }
+    }
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+{
+    OSStatus theAnswer = kAudioHardwareBadObjectError;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetPropertyData: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyData: no address");
+    FailWithAction(outDataSize == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyData: no place to put the return value size");
+    FailWithAction(outData == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyData: no place to put the return value");
+
+    pthread_mutex_lock(&gState_Mutex);
+    if(inObjectID == kObjectID_PlugIn)
+    {
+        theAnswer = VA_GetPlugInPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, outDataSize, outData);
+    }
+    else if(inObjectID == kObjectID_Box)
+    {
+        theAnswer = VA_GetBoxPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, outDataSize, outData);
+    }
+    else if(find_device_by_id(inObjectID) != NULL)
+    {
+        theAnswer = VA_GetDevicePropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, outDataSize, outData);
+    }
+    else
+    {
+        VADevice* dev = find_device_by_sub_object(inObjectID);
+        if(dev != NULL)
+        {
+            AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+            if(sub == kDeviceSubID_Stream_Input || sub == kDeviceSubID_Stream_Output)
+            {
+                theAnswer = VA_GetStreamPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, outDataSize, outData);
+            }
+            else
+            {
+                theAnswer = VA_GetControlPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, outDataSize, outData);
+            }
+        }
+    }
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+{
+    OSStatus theAnswer = kAudioHardwareBadObjectError;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_SetPropertyData: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_SetPropertyData: no address");
+
+    pthread_mutex_lock(&gState_Mutex);
+    if(inObjectID == kObjectID_PlugIn)
+    {
+        theAnswer = VA_SetPlugInPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, inData);
+    }
+    else if(inObjectID == kObjectID_Box)
+    {
+        theAnswer = VA_SetBoxPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, inData);
+    }
+    else if(find_device_by_id(inObjectID) != NULL)
+    {
+        theAnswer = VA_SetDevicePropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, inData);
+    }
+    else
+    {
+        VADevice* dev = find_device_by_sub_object(inObjectID);
+        if(dev != NULL)
+        {
+            AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+            if(sub == kDeviceSubID_Stream_Input || sub == kDeviceSubID_Stream_Output)
+            {
+                theAnswer = VA_SetStreamPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, inData);
+            }
+            else
+            {
+                theAnswer = VA_SetControlPropertyData(inDriver, inObjectID, inClientProcessID, inAddress, inQualifierDataSize, inQualifierData, inDataSize, inData);
+            }
+        }
+    }
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark PlugIn Property Operations
+//==================================================================================================
+
+static Boolean	VA_HasPlugInProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    Boolean theAnswer = false;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioPlugInPropertyBoxList:
+        case kAudioPlugInPropertyTranslateUIDToBox:
+        case kAudioPlugInPropertyDeviceList:
+        case kAudioPlugInPropertyTranslateUIDToDevice:
+        case kAudioPlugInPropertyResourceBundle:
+        case kVAProperty_Config:
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            theAnswer = true;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_IsPlugInPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioPlugInPropertyBoxList:
+        case kAudioPlugInPropertyTranslateUIDToBox:
+        case kAudioPlugInPropertyDeviceList:
+        case kAudioPlugInPropertyTranslateUIDToDevice:
+        case kAudioPlugInPropertyResourceBundle:
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            *outIsSettable = false;
+            break;
+
+        case kVAProperty_Config:
+            *outIsSettable = true;
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyManufacturer:
+        case kAudioPlugInPropertyResourceBundle:
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioPlugInPropertyBoxList:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioPlugInPropertyTranslateUIDToBox:
+        case kAudioPlugInPropertyTranslateUIDToDevice:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioPlugInPropertyDeviceList:
+            *outDataSize = device_count() * sizeof(AudioObjectID);
+            break;
+
+        case kVAProperty_Config:
+            *outDataSize = sizeof(CFTypeRef);
+            break;
+
+        case kAudioObjectPropertyCustomPropertyInfoList:
+            *outDataSize = sizeof(AudioServerPlugInCustomPropertyInfo);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetPlugInPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    OSStatus theAnswer = 0;
+    UInt32 theNumberItemsToFetch;
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioObjectPropertyBaseClass");
+            *((AudioClassID*)outData) = kAudioObjectClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioObjectPropertyClass");
+            *((AudioClassID*)outData) = kAudioPlugInClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioObjectPropertyOwner");
+            *((AudioObjectID*)outData) = kAudioObjectUnknown;
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyManufacturer:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioObjectPropertyManufacturer");
+            *((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioPlugInPropertyBoxList:
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), 1);
+            if(theNumberItemsToFetch > 0)
+            {
+                ((AudioObjectID*)outData)[0] = kObjectID_Box;
+            }
+            *outDataSize = theNumberItemsToFetch * sizeof(AudioObjectID);
+            break;
+
+        case kAudioPlugInPropertyTranslateUIDToBox:
+        {
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioPlugInPropertyTranslateUIDToBox");
+            FailWithAction(inQualifierData == NULL || inQualifierDataSize != sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: bad qualifier for kAudioPlugInPropertyTranslateUIDToBox");
+            *((AudioObjectID*)outData) = kAudioObjectUnknown;
+            if(CFStringCompare(*((CFStringRef*)inQualifierData), CFSTR(kBox_UID), 0) == kCFCompareEqualTo)
+            {
+                *((AudioObjectID*)outData) = kObjectID_Box;
+            }
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioPlugInPropertyDeviceList:
+        {
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), device_count());
+            UInt32 k = 0;
+            if(gBox_Acquired)
+            {
+                for(UInt32 i = 0; i < kMax_Devices && k < theNumberItemsToFetch; ++i)
+                {
+                    if(gDevices[i].inUse)
+                    {
+                        ((AudioObjectID*)outData)[k++] = gDevices[i].id;
+                    }
+                }
+            }
+            else
+            {
+                k = 0;
+            }
+            *outDataSize = k * sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioPlugInPropertyTranslateUIDToDevice:
+        {
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioPlugInPropertyTranslateUIDToDevice");
+            FailWithAction(inQualifierData == NULL || inQualifierDataSize != sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: bad qualifier for kAudioPlugInPropertyTranslateUIDToDevice");
+            *((AudioObjectID*)outData) = kAudioObjectUnknown;
+            if(gBox_Acquired && valid_uid(*((CFStringRef*)inQualifierData)))
+            {
+                VADevice* dev = find_device_by_uid(*((CFStringRef*)inQualifierData));
+                if(dev != NULL)
+                {
+                    *((AudioObjectID*)outData) = dev->id;
+                }
+            }
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioPlugInPropertyResourceBundle:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioPlugInPropertyResourceBundle");
+            *((CFStringRef*)outData) = CFSTR("WavwayVirtualAudio");
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kVAProperty_Config:
+        {
+            FailWithAction(inDataSize < sizeof(CFTypeRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kVAProperty_Config");
+            CFArrayRef array = serialize_devices();
+            *((CFTypeRef*)outData) = array;
+            *outDataSize = sizeof(CFTypeRef);
+            break;
+        }
+
+        case kAudioObjectPropertyCustomPropertyInfoList:
+        {
+            //	声明自定义属性的数据类型 —— 宿主据此在 server/client 间序列化数据
+            FailWithAction(inDataSize < sizeof(AudioServerPlugInCustomPropertyInfo), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioObjectPropertyCustomPropertyInfoList");
+            AudioServerPlugInCustomPropertyInfo* info = (AudioServerPlugInCustomPropertyInfo*)outData;
+            info[0].mSelector = kVAProperty_Config;
+            info[0].mPropertyDataType = kAudioServerPlugInCustomPropertyDataTypeCFPropertyList;
+            info[0].mQualifierDataType = kAudioServerPlugInCustomPropertyDataTypeNone;
+            *outDataSize = sizeof(AudioServerPlugInCustomPropertyInfo);
+            break;
+        }
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+//	Handle one {action: add|remove|update} command dictionary.
+//	Called with gState_Mutex held. Returns 0 on success.
+static OSStatus	apply_config_command(CFDictionaryRef cmd)
+{
+    OSStatus theAnswer = 0;
+    CFStringRef action = (CFStringRef)CFDictionaryGetValue(cmd, CFSTR("action"));
+
+    if(action == NULL || CFGetTypeID(action) != CFStringGetTypeID())
+    {
+        return kAudioHardwareIllegalOperationError;
+    }
+
+    if(CFStringCompare(action, CFSTR("add"), 0) == kCFCompareEqualTo)
+    {
+        CFStringRef uid = (CFStringRef)CFDictionaryGetValue(cmd, CFSTR("uid"));
+        CFStringRef name = (CFStringRef)CFDictionaryGetValue(cmd, CFSTR("name"));
+        CFNumberRef chNum = (CFNumberRef)CFDictionaryGetValue(cmd, CFSTR("channels"));
+        SInt32 channels = 0;
+        if(!valid_uid(uid) || find_device_by_uid(uid) != NULL || !valid_name(name) ||
+           chNum == NULL || CFGetTypeID(chNum) != CFNumberGetTypeID() ||
+           !CFNumberGetValue(chNum, kCFNumberSInt32Type, &channels) || channels < 1 || channels > kMax_Channels)
+        {
+            return kAudioHardwareIllegalOperationError;
+        }
+        VADevice* dev = NULL;
+        UInt32 slot = 0;
+        for(UInt32 i = 0; i < kMax_Devices; ++i)
+        {
+            //	skip slots whose previous device still has IO running (HAL teardown
+            //	may lag the remove command)
+            pthread_mutex_lock(&gIO_Mutex);
+            Boolean busy = gDevices[i].ioRunning > 0;
+            pthread_mutex_unlock(&gIO_Mutex);
+            if(!gDevices[i].inUse && !busy)
+            {
+                dev = &gDevices[i];
+                slot = i;
+                break;
+            }
+        }
+        if(dev == NULL)
+        {
+            return kAudioHardwareIllegalOperationError;
+        }
+        memset(dev, 0, sizeof(VADevice));
+        dev->inUse = true;
+        dev->id = device_object_id(slot);
+        dev->uid = CFRetain(uid);
+        dev->name = CFRetain(name);
+        dev->channels = (UInt32)channels;
+        dev->ioRunning = 0;
+        dev->ring = NULL;
+        dev->ringCleared = true;
+        dev->lastWriteEndSampleTime = 0.0;
+        dev->volumeIn = 1.0;
+        dev->volumeOut = 1.0;
+        dev->muteIn = false;
+        dev->muteOut = false;
+        persist_devices();
+        notify_device_list_changed();
+        DebugMsg("added device (channels=%d)", (int)channels);
+    }
+    else if(CFStringCompare(action, CFSTR("remove"), 0) == kCFCompareEqualTo)
+    {
+        CFStringRef uid = (CFStringRef)CFDictionaryGetValue(cmd, CFSTR("uid"));
+        if(!valid_uid(uid))
+        {
+            return kAudioHardwareIllegalOperationError;
+        }
+        VADevice* dev = find_device_by_uid(uid);
+        if(dev == NULL)
+        {
+            return kAudioHardwareIllegalOperationError;
+        }
+        free_device(dev);
+        persist_devices();
+        notify_device_list_changed();
+        DebugMsg("removed device");
+    }
+    else if(CFStringCompare(action, CFSTR("update"), 0) == kCFCompareEqualTo)
+    {
+        CFStringRef uid = (CFStringRef)CFDictionaryGetValue(cmd, CFSTR("uid"));
+        if(!valid_uid(uid))
+        {
+            return kAudioHardwareIllegalOperationError;
+        }
+        VADevice* dev = find_device_by_uid(uid);
+        if(dev == NULL)
+        {
+            return kAudioHardwareIllegalOperationError;
+        }
+        CFStringRef name = (CFStringRef)CFDictionaryGetValue(cmd, CFSTR("name"));
+        if(name != NULL && valid_name(name) && CFStringCompare(name, dev->name, 0) != kCFCompareEqualTo)
+        {
+            CFRelease(dev->name);
+            dev->name = CFRetain(name);
+            notify_device_property(dev->id, kAudioObjectPropertyName);
+        }
+        CFNumberRef chNum = (CFNumberRef)CFDictionaryGetValue(cmd, CFSTR("channels"));
+        SInt32 channels = 0;
+        if(chNum != NULL && CFGetTypeID(chNum) == CFNumberGetTypeID() &&
+           CFNumberGetValue(chNum, kCFNumberSInt32Type, &channels) && channels >= 1 && channels <= kMax_Channels &&
+           (UInt32)channels != dev->channels)
+        {
+            dev->channels = (UInt32)channels;
+            persist_devices();
+            //	the stream format changed: run it through the HAL's config-change
+            //	machinery so IO is stopped and restarted around the new geometry
+            AudioObjectID deviceID = dev->id;
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                if(gPlugIn_Host != NULL)
+                {
+                    gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, ChangeAction_SetChannels, NULL);
+                }
+            });
+            DebugMsg("updated channels to %d", (int)channels);
+        }
+    }
+    else
+    {
+        theAnswer = kAudioHardwareIllegalOperationError;
+    }
+
+    return theAnswer;
+}
+
+static OSStatus	VA_SetPlugInPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+
+    switch(inAddress->mSelector)
+    {
+        case kVAProperty_Config:
+        {
+            FailWithAction(inDataSize != sizeof(CFDictionaryRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetPlugInPropertyData: wrong size for kVAProperty_Config");
+            FailWithAction(inData == NULL || CFGetTypeID(*(CFTypeRef*)inData) != CFDictionaryGetTypeID(), theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetPlugInPropertyData: kVAProperty_Config requires a CFDictionary");
+            theAnswer = apply_config_command(*(CFDictionaryRef*)inData);
+            break;
+        }
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark Box Property Operations
+//==================================================================================================
+
+static Boolean	VA_HasBoxProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    Boolean theAnswer = false;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyName:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyModelName:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioObjectPropertyIdentify:
+        case kAudioObjectPropertySerialNumber:
+        case kAudioObjectPropertyFirmwareVersion:
+        case kAudioBoxPropertyBoxUID:
+        case kAudioBoxPropertyTransportType:
+        case kAudioBoxPropertyHasAudio:
+        case kAudioBoxPropertyHasVideo:
+        case kAudioBoxPropertyHasMIDI:
+        case kAudioBoxPropertyIsProtected:
+        case kAudioBoxPropertyAcquired:
+        case kAudioBoxPropertyAcquisitionFailed:
+        case kAudioBoxPropertyDeviceList:
+            theAnswer = true;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_IsBoxPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyIdentify:
+        case kAudioObjectPropertyName:
+        case kAudioBoxPropertyAcquired:
+            *outIsSettable = true;
+            break;
+
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyModelName:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioObjectPropertySerialNumber:
+        case kAudioObjectPropertyFirmwareVersion:
+        case kAudioBoxPropertyBoxUID:
+        case kAudioBoxPropertyTransportType:
+        case kAudioBoxPropertyHasAudio:
+        case kAudioBoxPropertyHasVideo:
+        case kAudioBoxPropertyHasMIDI:
+        case kAudioBoxPropertyIsProtected:
+        case kAudioBoxPropertyAcquisitionFailed:
+        case kAudioBoxPropertyDeviceList:
+            *outIsSettable = false;
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetBoxPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyName:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyModelName:
+        case kAudioObjectPropertySerialNumber:
+        case kAudioObjectPropertyFirmwareVersion:
+        case kAudioBoxPropertyBoxUID:
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioBoxPropertyDeviceList:
+            *outDataSize = (gBox_Acquired ? device_count() : 0) * sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyIdentify:
+        case kAudioBoxPropertyTransportType:
+        case kAudioBoxPropertyHasAudio:
+        case kAudioBoxPropertyHasVideo:
+        case kAudioBoxPropertyHasMIDI:
+        case kAudioBoxPropertyIsProtected:
+        case kAudioBoxPropertyAcquired:
+        case kAudioBoxPropertyAcquisitionFailed:
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetBoxPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    UInt32 theNumberItemsToFetch;
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyBaseClass");
+            *((AudioClassID*)outData) = kAudioBoxClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyClass");
+            *((AudioClassID*)outData) = kAudioBoxClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyOwner");
+            *((AudioObjectID*)outData) = kObjectID_PlugIn;
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyName:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyName");
+            *((CFStringRef*)outData) = gBox_Name;
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyManufacturer:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyManufacturer");
+            *((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyModelName:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyModelName");
+            *((CFStringRef*)outData) = CFSTR("Wavway Virtual Audio");
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertySerialNumber:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertySerialNumber");
+            *((CFStringRef*)outData) = CFSTR("WavwayVA-1");
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyFirmwareVersion:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyFirmwareVersion");
+            *((CFStringRef*)outData) = CFSTR("1.0");
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioBoxPropertyDeviceList:
+        {
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), gBox_Acquired ? device_count() : 0);
+            UInt32 k = 0;
+            for(UInt32 i = 0; i < kMax_Devices && k < theNumberItemsToFetch; ++i)
+            {
+                if(gDevices[i].inUse)
+                {
+                    ((AudioObjectID*)outData)[k++] = gDevices[i].id;
+                }
+            }
+            *outDataSize = k * sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioObjectPropertyIdentify:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyIdentify");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyBoxUID:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyBoxUID");
+            *((CFStringRef*)outData) = CFSTR(kBox_UID);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioBoxPropertyTransportType:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyTransportType");
+            *((UInt32*)outData) = kAudioDeviceTransportTypeVirtual;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyHasAudio:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyHasAudio");
+            *((UInt32*)outData) = 1;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyHasVideo:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyHasVideo");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyHasMIDI:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyHasMIDI");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyIsProtected:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyIsProtected");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyAcquired:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyAcquired");
+            *((UInt32*)outData) = gBox_Acquired ? 1 : 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioBoxPropertyAcquisitionFailed:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioBoxPropertyAcquisitionFailed");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	VA_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData, inDataSize, inData)
+    OSStatus theAnswer = 0;
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyIdentify:
+            syslog(LOG_NOTICE, "WavwayVA: the identify property has been set on the box");
+            break;
+
+        case kAudioBoxPropertyAcquired:
+            FailWithAction(inDataSize != sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetBoxPropertyData: wrong size for kAudioBoxPropertyAcquired");
+            if(gBox_Acquired != (*((UInt32*)inData) != 0))
+            {
+                gBox_Acquired = *((UInt32*)inData) != 0;
+                gPlugIn_Host->WriteToStorage(gPlugIn_Host, CFSTR("box acquired"), gBox_Acquired ? kCFBooleanTrue : kCFBooleanFalse);
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    AudioObjectPropertyAddress addresses[2];
+                    addresses[0].mSelector = kAudioBoxPropertyAcquired;
+                    addresses[0].mScope = kAudioObjectPropertyScopeGlobal;
+                    addresses[0].mElement = kAudioObjectPropertyElementMain;
+                    addresses[1].mSelector = kAudioBoxPropertyDeviceList;
+                    addresses[1].mScope = kAudioObjectPropertyScopeGlobal;
+                    addresses[1].mElement = kAudioObjectPropertyElementMain;
+                    gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_Box, 2, addresses);
+                    AudioObjectPropertyAddress theAddress = { kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+                    gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_PlugIn, 1, &theAddress);
+                });
+            }
+            break;
+
+        case kAudioObjectPropertyName:
+            FailWithAction(inDataSize != sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetBoxPropertyData: wrong size for kAudioObjectPropertyName");
+            if(gBox_Name != NULL)
+            {
+                CFRelease(gBox_Name);
+            }
+            gBox_Name = *(CFStringRef*)inData;
+            CFRetain(gBox_Name);
+            notify_device_property(kObjectID_Box, kAudioObjectPropertyName);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark Device Property Operations
+//==================================================================================================
+
+static Boolean	VA_HasDeviceProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    Boolean theAnswer = false;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyName:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioObjectPropertyControlList:
+        case kAudioDevicePropertyDeviceUID:
+        case kAudioDevicePropertyModelUID:
+        case kAudioDevicePropertyTransportType:
+        case kAudioDevicePropertyRelatedDevices:
+        case kAudioDevicePropertyClockDomain:
+        case kAudioDevicePropertyDeviceIsAlive:
+        case kAudioDevicePropertyDeviceIsRunning:
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+        case kAudioDevicePropertyLatency:
+        case kAudioDevicePropertyStreams:
+        case kAudioDevicePropertySafetyOffset:
+        case kAudioDevicePropertyNominalSampleRate:
+        case kAudioDevicePropertyAvailableNominalSampleRates:
+        case kAudioDevicePropertyIsHidden:
+        case kAudioDevicePropertyPreferredChannelsForStereo:
+        case kAudioDevicePropertyPreferredChannelLayout:
+        case kAudioDevicePropertyZeroTimeStampPeriod:
+            theAnswer = true;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_IsDevicePropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioDevicePropertyNominalSampleRate:
+            *outIsSettable = true;
+            break;
+
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyName:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioObjectPropertyControlList:
+        case kAudioDevicePropertyDeviceUID:
+        case kAudioDevicePropertyModelUID:
+        case kAudioDevicePropertyTransportType:
+        case kAudioDevicePropertyRelatedDevices:
+        case kAudioDevicePropertyClockDomain:
+        case kAudioDevicePropertyDeviceIsAlive:
+        case kAudioDevicePropertyDeviceIsRunning:
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+        case kAudioDevicePropertyLatency:
+        case kAudioDevicePropertyStreams:
+        case kAudioDevicePropertySafetyOffset:
+        case kAudioDevicePropertyAvailableNominalSampleRates:
+        case kAudioDevicePropertyIsHidden:
+        case kAudioDevicePropertyPreferredChannelsForStereo:
+        case kAudioDevicePropertyPreferredChannelLayout:
+        case kAudioDevicePropertyZeroTimeStampPeriod:
+            *outIsSettable = false;
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetDevicePropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    VADevice* dev = find_device_by_id(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_GetDevicePropertyDataSize: not a device object");
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyName:
+        case kAudioObjectPropertyManufacturer:
+        case kAudioDevicePropertyDeviceUID:
+        case kAudioDevicePropertyModelUID:
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+            *outDataSize = 6 * sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyControlList:
+            *outDataSize = 4 * sizeof(AudioObjectID);
+            break;
+
+        case kAudioDevicePropertyStreams:
+            *outDataSize = (inAddress->mScope == kAudioObjectPropertyScopeGlobal ? 2 : 1) * sizeof(AudioObjectID);
+            break;
+
+        case kAudioDevicePropertyTransportType:
+        case kAudioDevicePropertyClockDomain:
+        case kAudioDevicePropertyDeviceIsAlive:
+        case kAudioDevicePropertyDeviceIsRunning:
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+        case kAudioDevicePropertyLatency:
+        case kAudioDevicePropertySafetyOffset:
+        case kAudioDevicePropertyIsHidden:
+        case kAudioDevicePropertyZeroTimeStampPeriod:
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyRelatedDevices:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioDevicePropertyNominalSampleRate:
+            *outDataSize = sizeof(Float64);
+            break;
+
+        case kAudioDevicePropertyAvailableNominalSampleRates:
+            *outDataSize = kSampleRateListSize * sizeof(AudioValueRange);
+            break;
+
+        case kAudioDevicePropertyPreferredChannelsForStereo:
+            *outDataSize = 2 * sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyPreferredChannelLayout:
+            *outDataSize = offsetof(AudioChannelLayout, mChannelDescriptions) + (dev->channels * sizeof(AudioChannelDescription));
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	VA_GetDevicePropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+{
+    #pragma unused(inDriver, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    UInt32 theNumberItemsToFetch;
+    UInt32 theItemIndex;
+
+    VADevice* dev = find_device_by_id(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_GetDevicePropertyData: not a device object");
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioObjectPropertyBaseClass");
+            *((AudioClassID*)outData) = kAudioObjectClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioObjectPropertyClass");
+            *((AudioClassID*)outData) = kAudioDeviceClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioObjectPropertyOwner");
+            *((AudioObjectID*)outData) = kObjectID_PlugIn;
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyName:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioObjectPropertyName");
+            *((CFStringRef*)outData) = dev->name;
+            CFRetain(dev->name);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyManufacturer:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioObjectPropertyManufacturer");
+            *((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+        {
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), 6);
+            UInt32 k = 0;
+            AudioObjectID objects[6];
+            objects[k++] = device_sub_object_id(dev, kDeviceSubID_Stream_Input);
+            objects[k++] = device_sub_object_id(dev, kDeviceSubID_Volume_In);
+            objects[k++] = device_sub_object_id(dev, kDeviceSubID_Mute_In);
+            objects[k++] = device_sub_object_id(dev, kDeviceSubID_Stream_Output);
+            objects[k++] = device_sub_object_id(dev, kDeviceSubID_Volume_Out);
+            objects[k++] = device_sub_object_id(dev, kDeviceSubID_Mute_Out);
+            UInt32 written = 0;
+            for(UInt32 i = 0; i < k && written < theNumberItemsToFetch; ++i)
+            {
+                if(inAddress->mScope == kAudioObjectPropertyScopeGlobal)
+                {
+                    ((AudioObjectID*)outData)[written++] = objects[i];
+                }
+                else if(inAddress->mScope == kAudioObjectPropertyScopeInput && (i == 0 || i == 1 || i == 2))
+                {
+                    ((AudioObjectID*)outData)[written++] = objects[i];
+                }
+                else if(inAddress->mScope == kAudioObjectPropertyScopeOutput && (i == 3 || i == 4 || i == 5))
+                {
+                    ((AudioObjectID*)outData)[written++] = objects[i];
+                }
+            }
+            *outDataSize = written * sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioObjectPropertyControlList:
+        {
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), 4);
+            AudioObjectID objects[4];
+            objects[0] = device_sub_object_id(dev, kDeviceSubID_Volume_In);
+            objects[1] = device_sub_object_id(dev, kDeviceSubID_Mute_In);
+            objects[2] = device_sub_object_id(dev, kDeviceSubID_Volume_Out);
+            objects[3] = device_sub_object_id(dev, kDeviceSubID_Mute_Out);
+            for(UInt32 i = 0; i < theNumberItemsToFetch; ++i)
+            {
+                ((AudioObjectID*)outData)[i] = objects[i];
+            }
+            *outDataSize = theNumberItemsToFetch * sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioDevicePropertyDeviceUID:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyDeviceUID");
+            *((CFStringRef*)outData) = dev->uid;
+            CFRetain(dev->uid);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioDevicePropertyModelUID:
+            FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyModelUID");
+            *((CFStringRef*)outData) = CFSTR(kDevice_ModelUID);
+            *outDataSize = sizeof(CFStringRef);
+            break;
+
+        case kAudioDevicePropertyTransportType:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyTransportType");
+            *((UInt32*)outData) = kAudioDeviceTransportTypeVirtual;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyRelatedDevices:
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), 1);
+            if(theNumberItemsToFetch > 0)
+            {
+                ((AudioObjectID*)outData)[0] = dev->id;
+            }
+            *outDataSize = theNumberItemsToFetch * sizeof(AudioObjectID);
+            break;
+
+        case kAudioDevicePropertyClockDomain:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyClockDomain");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyDeviceIsAlive:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyDeviceIsAlive");
+            *((UInt32*)outData) = 1;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyDeviceIsRunning:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyDeviceIsRunning");
+            pthread_mutex_lock(&gIO_Mutex);
+            *((UInt32*)outData) = (dev->ioRunning > 0) ? 1 : 0;
+            pthread_mutex_unlock(&gIO_Mutex);
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyDeviceCanBeDefaultDevice");
+            *((UInt32*)outData) = 1;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyDeviceCanBeDefaultSystemDevice");
+            *((UInt32*)outData) = 1;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyLatency:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyLatency");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyStreams:
+        {
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioObjectID), 2);
+            UInt32 written = 0;
+            if(inAddress->mScope == kAudioObjectPropertyScopeGlobal || inAddress->mScope == kAudioObjectPropertyScopeInput)
+            {
+                if(written < theNumberItemsToFetch)
+                {
+                    ((AudioObjectID*)outData)[written++] = device_sub_object_id(dev, kDeviceSubID_Stream_Input);
+                }
+            }
+            if(inAddress->mScope == kAudioObjectPropertyScopeGlobal || inAddress->mScope == kAudioObjectPropertyScopeOutput)
+            {
+                if(written < theNumberItemsToFetch)
+                {
+                    ((AudioObjectID*)outData)[written++] = device_sub_object_id(dev, kDeviceSubID_Stream_Output);
+                }
+            }
+            *outDataSize = written * sizeof(AudioObjectID);
+            break;
+        }
+
+        case kAudioDevicePropertySafetyOffset:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertySafetyOffset");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyNominalSampleRate:
+            FailWithAction(inDataSize < sizeof(Float64), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyNominalSampleRate");
+            *((Float64*)outData) = gSampleRate;
+            *outDataSize = sizeof(Float64);
+            break;
+
+        case kAudioDevicePropertyAvailableNominalSampleRates:
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioValueRange), kSampleRateListSize);
+            for(theItemIndex = 0; theItemIndex < theNumberItemsToFetch; ++theItemIndex)
+            {
+                ((AudioValueRange*)outData)[theItemIndex].mMinimum = (Float64)kSampleRateList[theItemIndex];
+                ((AudioValueRange*)outData)[theItemIndex].mMaximum = (Float64)kSampleRateList[theItemIndex];
+            }
+            *outDataSize = theNumberItemsToFetch * sizeof(AudioValueRange);
+            break;
+
+        case kAudioDevicePropertyIsHidden:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyIsHidden");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyPreferredChannelsForStereo:
+            FailWithAction(inDataSize < 2 * sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyPreferredChannelsForStereo");
+            ((UInt32*)outData)[0] = 1;
+            ((UInt32*)outData)[1] = 2;
+            *outDataSize = 2 * sizeof(UInt32);
+            break;
+
+        case kAudioDevicePropertyPreferredChannelLayout:
+        {
+            UInt32 theACLSize = offsetof(AudioChannelLayout, mChannelDescriptions) + (dev->channels * sizeof(AudioChannelDescription));
+            FailWithAction(inDataSize < theACLSize, theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyPreferredChannelLayout");
+            ((AudioChannelLayout*)outData)->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
+            ((AudioChannelLayout*)outData)->mChannelBitmap = 0;
+            ((AudioChannelLayout*)outData)->mNumberChannelDescriptions = dev->channels;
+            for(theItemIndex = 0; theItemIndex < dev->channels; ++theItemIndex)
+            {
+                if(dev->channels == 2)
+                {
+                    ((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mChannelLabel = (theItemIndex == 0) ? kAudioChannelLabel_Left : kAudioChannelLabel_Right;
+                }
+                else
+                {
+                    ((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mChannelLabel = kAudioChannelLabel_Discrete_0 + theItemIndex;
+                }
+                ((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mChannelFlags = 0;
+                ((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mCoordinates[0] = 0;
+                ((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mCoordinates[1] = 0;
+                ((AudioChannelLayout*)outData)->mChannelDescriptions[theItemIndex].mCoordinates[2] = 0;
+            }
+            *outDataSize = theACLSize;
+            break;
+        }
+
+        case kAudioDevicePropertyZeroTimeStampPeriod:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioDevicePropertyZeroTimeStampPeriod");
+            *((UInt32*)outData) = kTimeStamp_Period;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	VA_SetDevicePropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData, inDataSize, inData)
+    OSStatus theAnswer = 0;
+
+    VADevice* dev = find_device_by_id(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_SetDevicePropertyData: not a device object");
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioDevicePropertyNominalSampleRate:
+        {
+            FailWithAction(inDataSize != sizeof(Float64), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetDevicePropertyData: wrong size for kAudioDevicePropertyNominalSampleRate");
+            Float64 theAskedRate = *((const Float64*)inData);
+            Boolean found = false;
+            for(UInt32 i = 0; i < kSampleRateListSize; ++i)
+            {
+                if(((Float64)kSampleRateList[i]) == theAskedRate)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            FailWithAction(!found, theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetDevicePropertyData: unsupported sample rate");
+            if(gRequestedSampleRate != theAskedRate)
+            {
+                gRequestedSampleRate = theAskedRate;
+                AudioObjectID deviceID = dev->id;
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    if(gPlugIn_Host != NULL)
+                    {
+                        gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, ChangeAction_SetSampleRate, NULL);
+                    }
+                });
+            }
+            break;
+        }
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark Stream Property Operations
+//==================================================================================================
+
+static Boolean	VA_HasStreamProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    Boolean theAnswer = false;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioStreamPropertyIsActive:
+        case kAudioStreamPropertyDirection:
+        case kAudioStreamPropertyTerminalType:
+        case kAudioStreamPropertyStartingChannel:
+        case kAudioStreamPropertyLatency:
+        case kAudioStreamPropertyVirtualFormat:
+        case kAudioStreamPropertyPhysicalFormat:
+        case kAudioStreamPropertyAvailableVirtualFormats:
+        case kAudioStreamPropertyAvailablePhysicalFormats:
+            theAnswer = true;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_IsStreamPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioStreamPropertyVirtualFormat:
+        case kAudioStreamPropertyPhysicalFormat:
+            *outIsSettable = true;
+            break;
+
+        case kAudioStreamPropertyAvailableVirtualFormats:
+        case kAudioStreamPropertyAvailablePhysicalFormats:
+            *outIsSettable = false;
+            break;
+
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioStreamPropertyIsActive:
+        case kAudioStreamPropertyDirection:
+        case kAudioStreamPropertyTerminalType:
+        case kAudioStreamPropertyStartingChannel:
+        case kAudioStreamPropertyLatency:
+            *outIsSettable = false;
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetStreamPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+            *outDataSize = 0;
+            break;
+
+        case kAudioStreamPropertyIsActive:
+        case kAudioStreamPropertyDirection:
+        case kAudioStreamPropertyTerminalType:
+        case kAudioStreamPropertyStartingChannel:
+        case kAudioStreamPropertyLatency:
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioStreamPropertyVirtualFormat:
+        case kAudioStreamPropertyPhysicalFormat:
+            *outDataSize = sizeof(AudioStreamBasicDescription);
+            break;
+
+        case kAudioStreamPropertyAvailableVirtualFormats:
+        case kAudioStreamPropertyAvailablePhysicalFormats:
+            *outDataSize = kSampleRateListSize * sizeof(AudioStreamRangedDescription);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetStreamPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+{
+    #pragma unused(inDriver, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    UInt32 theNumberItemsToFetch;
+    UInt32 theItemIndex;
+
+    VADevice* dev = find_device_by_sub_object(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_GetStreamPropertyData: not a stream object");
+    AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+    Boolean isInput = (sub == kDeviceSubID_Stream_Input);
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioObjectPropertyBaseClass");
+            *((AudioClassID*)outData) = kAudioStreamClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioObjectPropertyClass");
+            *((AudioClassID*)outData) = kAudioStreamClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioObjectPropertyOwner");
+            *((AudioObjectID*)outData) = dev->id;
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+            *outDataSize = 0;
+            break;
+
+        case kAudioStreamPropertyIsActive:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioStreamPropertyIsActive");
+            *((UInt32*)outData) = 1;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioStreamPropertyDirection:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioStreamPropertyDirection");
+            *((UInt32*)outData) = isInput ? 1 : 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioStreamPropertyTerminalType:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioStreamPropertyTerminalType");
+            *((UInt32*)outData) = isInput ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeSpeaker;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioStreamPropertyStartingChannel:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioStreamPropertyStartingChannel");
+            *((UInt32*)outData) = 1;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioStreamPropertyLatency:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for kAudioStreamPropertyLatency");
+            *((UInt32*)outData) = 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioStreamPropertyAvailableVirtualFormats:
+        case kAudioStreamPropertyAvailablePhysicalFormats:
+        {
+            //	每个支持的采样率一条（离散：min = max）
+            FailWithAction(inDataSize < sizeof(AudioStreamRangedDescription), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for available formats");
+            theNumberItemsToFetch = minimum(inDataSize / sizeof(AudioStreamRangedDescription), kSampleRateListSize);
+            for(theItemIndex = 0; theItemIndex < theNumberItemsToFetch; ++theItemIndex)
+            {
+                AudioStreamRangedDescription* desc = &((AudioStreamRangedDescription*)outData)[theItemIndex];
+                desc->mFormat.mSampleRate = (Float64)kSampleRateList[theItemIndex];
+                desc->mFormat.mFormatID = kAudioFormatLinearPCM;
+                desc->mFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
+                desc->mFormat.mBytesPerPacket = kBytes_Per_Channel * dev->channels;
+                desc->mFormat.mFramesPerPacket = 1;
+                desc->mFormat.mBytesPerFrame = kBytes_Per_Channel * dev->channels;
+                desc->mFormat.mChannelsPerFrame = dev->channels;
+                desc->mFormat.mBitsPerChannel = kBits_Per_Channel;
+                desc->mFormat.mReserved = 0;
+                desc->mSampleRateRange.mMinimum = (Float64)kSampleRateList[theItemIndex];
+                desc->mSampleRateRange.mMaximum = (Float64)kSampleRateList[theItemIndex];
+            }
+            *outDataSize = theNumberItemsToFetch * sizeof(AudioStreamRangedDescription);
+            break;
+        }
+
+        case kAudioStreamPropertyVirtualFormat:
+        case kAudioStreamPropertyPhysicalFormat:
+            FailWithAction(inDataSize < sizeof(AudioStreamBasicDescription), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetStreamPropertyData: not enough space for the format");
+            ((AudioStreamBasicDescription*)outData)->mSampleRate = gSampleRate;
+            ((AudioStreamBasicDescription*)outData)->mFormatID = kAudioFormatLinearPCM;
+            ((AudioStreamBasicDescription*)outData)->mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
+            ((AudioStreamBasicDescription*)outData)->mBytesPerPacket = kBytes_Per_Channel * dev->channels;
+            ((AudioStreamBasicDescription*)outData)->mFramesPerPacket = 1;
+            ((AudioStreamBasicDescription*)outData)->mBytesPerFrame = kBytes_Per_Channel * dev->channels;
+            ((AudioStreamBasicDescription*)outData)->mChannelsPerFrame = dev->channels;
+            ((AudioStreamBasicDescription*)outData)->mBitsPerChannel = kBits_Per_Channel;
+            ((AudioStreamBasicDescription*)outData)->mReserved = 0;
+            *outDataSize = sizeof(AudioStreamBasicDescription);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	VA_SetStreamPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData, inDataSize, inData)
+    OSStatus theAnswer = 0;
+
+    VADevice* dev = find_device_by_sub_object(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_SetStreamPropertyData: not a stream object");
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioStreamPropertyVirtualFormat:
+        case kAudioStreamPropertyPhysicalFormat:
+        {
+            //	Only sample-rate changes are accepted and only if the rest of the
+            //	format matches what we vend; channel-count changes go through the
+            //	plug-in's config command, not through stream format selection.
+            FailWithAction(inDataSize != sizeof(AudioStreamBasicDescription), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetStreamPropertyData: wrong size for the format");
+            const AudioStreamBasicDescription* asbd = (const AudioStreamBasicDescription*)inData;
+            FailWithAction(asbd->mFormatID != kAudioFormatLinearPCM, theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetStreamPropertyData: unsupported format ID");
+            FailWithAction(asbd->mChannelsPerFrame != dev->channels, theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetStreamPropertyData: unsupported channel count");
+            Float64 theAskedRate = asbd->mSampleRate;
+            Boolean found = false;
+            for(UInt32 i = 0; i < kSampleRateListSize; ++i)
+            {
+                if(((Float64)kSampleRateList[i]) == theAskedRate)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            FailWithAction(!found, theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetStreamPropertyData: unsupported sample rate");
+            if(gRequestedSampleRate != theAskedRate)
+            {
+                gRequestedSampleRate = theAskedRate;
+                AudioObjectID deviceID = dev->id;
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    if(gPlugIn_Host != NULL)
+                    {
+                        gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, ChangeAction_SetSampleRate, NULL);
+                    }
+                });
+            }
+            break;
+        }
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark Control Property Operations
+//==================================================================================================
+
+static Boolean	VA_HasControlProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    Boolean theAnswer = false;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioControlPropertyScope:
+        case kAudioControlPropertyElement:
+        case kAudioLevelControlPropertyScalarValue:
+        case kAudioLevelControlPropertyDecibelValue:
+        case kAudioLevelControlPropertyDecibelRange:
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+        case kAudioLevelControlPropertyConvertDecibelsToScalar:
+        case kAudioBooleanControlPropertyValue:
+            theAnswer = true;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_IsControlPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID)
+    OSStatus theAnswer = 0;
+
+    VADevice* dev = find_device_by_sub_object(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_IsControlPropertySettable: not a control object");
+    AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+    Boolean isVolume = (sub == kDeviceSubID_Volume_In || sub == kDeviceSubID_Volume_Out);
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner:
+        case kAudioObjectPropertyOwnedObjects:
+        case kAudioControlPropertyScope:
+        case kAudioControlPropertyElement:
+        case kAudioLevelControlPropertyDecibelRange:
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+        case kAudioLevelControlPropertyConvertDecibelsToScalar:
+            *outIsSettable = false;
+            break;
+
+        case kAudioLevelControlPropertyScalarValue:
+        case kAudioLevelControlPropertyDecibelValue:
+            FailWithAction(!isVolume, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_IsControlPropertySettable: volume selectors on a mute control");
+            *outIsSettable = true;
+            break;
+
+        case kAudioBooleanControlPropertyValue:
+            FailWithAction(isVolume, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_IsControlPropertySettable: mute selector on a volume control");
+            *outIsSettable = true;
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	VA_GetControlPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+{
+    #pragma unused(inDriver, inObjectID, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+        case kAudioObjectPropertyClass:
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+            *outDataSize = 0;
+            break;
+
+        case kAudioControlPropertyScope:
+        case kAudioControlPropertyElement:
+        case kAudioLevelControlPropertyScalarValue:
+        case kAudioLevelControlPropertyDecibelValue:
+        case kAudioBooleanControlPropertyValue:
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        case kAudioLevelControlPropertyDecibelRange:
+            *outDataSize = sizeof(AudioValueRange);
+            break;
+
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+        case kAudioLevelControlPropertyConvertDecibelsToScalar:
+            *outDataSize = sizeof(Float32);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+    return theAnswer;
+}
+
+static OSStatus	VA_GetControlPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+{
+    #pragma unused(inDriver, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+
+    VADevice* dev = find_device_by_sub_object(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_GetControlPropertyData: not a control object");
+    AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioObjectPropertyBaseClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioObjectPropertyBaseClass");
+            //	类层级：Control ← Level ← Volume / Control ← Boolean ← Mute。
+            //	设备级 VolumeScalar 只从 Volume 类（'vlme'）控件聚合 —— 泛 Level（'levl'）不会接线
+            *((AudioClassID*)outData) = (sub == kDeviceSubID_Volume_In || sub == kDeviceSubID_Volume_Out)
+                ? kAudioLevelControlClassID
+                : kAudioBooleanControlClassID;
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyClass:
+            FailWithAction(inDataSize < sizeof(AudioClassID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioObjectPropertyClass");
+            if(sub == kDeviceSubID_Volume_In || sub == kDeviceSubID_Volume_Out)
+            {
+                *((AudioClassID*)outData) = kAudioVolumeControlClassID;
+            }
+            else
+            {
+                *((AudioClassID*)outData) = kAudioMuteControlClassID;
+            }
+            *outDataSize = sizeof(AudioClassID);
+            break;
+
+        case kAudioObjectPropertyOwner:
+            FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioObjectPropertyOwner");
+            *((AudioObjectID*)outData) = dev->id;
+            *outDataSize = sizeof(AudioObjectID);
+            break;
+
+        case kAudioObjectPropertyOwnedObjects:
+            *outDataSize = 0;
+            break;
+
+        case kAudioControlPropertyScope:
+            FailWithAction(inDataSize < sizeof(AudioObjectPropertyScope), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioControlPropertyScope");
+            *((AudioObjectPropertyScope*)outData) = (sub == kDeviceSubID_Volume_In || sub == kDeviceSubID_Mute_In) ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput;
+            *outDataSize = sizeof(AudioObjectPropertyScope);
+            break;
+
+        case kAudioControlPropertyElement:
+            FailWithAction(inDataSize < sizeof(AudioObjectPropertyElement), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioControlPropertyElement");
+            *((AudioObjectPropertyElement*)outData) = kAudioObjectPropertyElementMain;
+            *outDataSize = sizeof(AudioObjectPropertyElement);
+            break;
+
+        case kAudioLevelControlPropertyScalarValue:
+            FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyScalarValue");
+            *((Float32*)outData) = volume_to_scalar((sub == kDeviceSubID_Volume_In) ? dev->volumeIn : dev->volumeOut);
+            *outDataSize = sizeof(Float32);
+            break;
+
+        case kAudioLevelControlPropertyDecibelValue:
+            FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyDecibelValue");
+            *((Float32*)outData) = volume_to_decibel((sub == kDeviceSubID_Volume_In) ? dev->volumeIn : dev->volumeOut);
+            *outDataSize = sizeof(Float32);
+            break;
+
+        case kAudioLevelControlPropertyDecibelRange:
+            FailWithAction(inDataSize < sizeof(AudioValueRange), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyDecibelRange");
+            ((AudioValueRange*)outData)->mMinimum = kVolume_MinDB;
+            ((AudioValueRange*)outData)->mMaximum = kVolume_MaxDB;
+            *outDataSize = sizeof(AudioValueRange);
+            break;
+
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+            FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyConvertScalarToDecibels");
+            if(*((Float32*)outData) < 0.0) *((Float32*)outData) = 0.0;
+            if(*((Float32*)outData) > 1.0) *((Float32*)outData) = 1.0;
+            *((Float32*)outData) *= *((Float32*)outData);
+            *((Float32*)outData) = kVolume_MinDB + (*((Float32*)outData) * (kVolume_MaxDB - kVolume_MinDB));
+            *outDataSize = sizeof(Float32);
+            break;
+
+        case kAudioLevelControlPropertyConvertDecibelsToScalar:
+            FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyConvertDecibelsToScalar");
+            if(*((Float32*)outData) < kVolume_MinDB) *((Float32*)outData) = kVolume_MinDB;
+            if(*((Float32*)outData) > kVolume_MaxDB) *((Float32*)outData) = kVolume_MaxDB;
+            *((Float32*)outData) = *((Float32*)outData) - kVolume_MinDB;
+            *((Float32*)outData) /= kVolume_MaxDB - kVolume_MinDB;
+            *((Float32*)outData) = sqrtf(*((Float32*)outData));
+            *outDataSize = sizeof(Float32);
+            break;
+
+        case kAudioBooleanControlPropertyValue:
+            FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioBooleanControlPropertyValue");
+            *((UInt32*)outData) = ((sub == kDeviceSubID_Mute_In) ? dev->muteIn : dev->muteOut) ? 1 : 0;
+            *outDataSize = sizeof(UInt32);
+            break;
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	VA_SetControlPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+{
+    #pragma unused(inDriver, inClientProcessID, inQualifierDataSize, inQualifierData)
+    OSStatus theAnswer = 0;
+
+    VADevice* dev = find_device_by_sub_object(inObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done, "VA_SetControlPropertyData: not a control object");
+    AudioObjectID sub = inObjectID - dev->id + kDeviceSubID_Device;
+
+    switch(inAddress->mSelector)
+    {
+        case kAudioLevelControlPropertyScalarValue:
+        {
+            FailWithAction(inDataSize != sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetControlPropertyData: wrong size for kAudioLevelControlPropertyScalarValue");
+            FailWithAction(sub != kDeviceSubID_Volume_In && sub != kDeviceSubID_Volume_Out, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_SetControlPropertyData: volume selector on a mute control");
+            Float32 theNewVolume = volume_from_scalar(*((const Float32*)inData));
+            if(theNewVolume < 0.0) theNewVolume = 0.0;
+            if(theNewVolume > 1.0) theNewVolume = 1.0;
+            if(sub == kDeviceSubID_Volume_In)
+            {
+                if(dev->volumeIn != theNewVolume)
+                {
+                    dev->volumeIn = theNewVolume;
+                    notify_device_property(inObjectID, kAudioLevelControlPropertyScalarValue);
+                }
+            }
+            else
+            {
+                if(dev->volumeOut != theNewVolume)
+                {
+                    dev->volumeOut = theNewVolume;
+                    notify_device_property(inObjectID, kAudioLevelControlPropertyScalarValue);
+                }
+            }
+            break;
+        }
+
+        case kAudioLevelControlPropertyDecibelValue:
+        {
+            FailWithAction(inDataSize != sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetControlPropertyData: wrong size for kAudioLevelControlPropertyDecibelValue");
+            FailWithAction(sub != kDeviceSubID_Volume_In && sub != kDeviceSubID_Volume_Out, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_SetControlPropertyData: volume selector on a mute control");
+            Float32 db = *((const Float32*)inData);
+            if(db < kVolume_MinDB) db = kVolume_MinDB;
+            if(db > kVolume_MaxDB) db = kVolume_MaxDB;
+            Float32 theNewVolume = volume_from_decibel(db);
+            if(sub == kDeviceSubID_Volume_In)
+            {
+                if(dev->volumeIn != theNewVolume)
+                {
+                    dev->volumeIn = theNewVolume;
+                    notify_device_property(inObjectID, kAudioLevelControlPropertyScalarValue);
+                }
+            }
+            else
+            {
+                if(dev->volumeOut != theNewVolume)
+                {
+                    dev->volumeOut = theNewVolume;
+                    notify_device_property(inObjectID, kAudioLevelControlPropertyScalarValue);
+                }
+            }
+            break;
+        }
+
+        case kAudioBooleanControlPropertyValue:
+        {
+            FailWithAction(inDataSize != sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetControlPropertyData: wrong size for kAudioBooleanControlPropertyValue");
+            FailWithAction(sub != kDeviceSubID_Mute_In && sub != kDeviceSubID_Mute_Out, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_SetControlPropertyData: mute selector on a volume control");
+            Boolean theNewMute = (*((const UInt32*)inData) != 0);
+            if(sub == kDeviceSubID_Mute_In)
+            {
+                if(dev->muteIn != theNewMute)
+                {
+                    dev->muteIn = theNewMute;
+                    notify_device_property(inObjectID, kAudioBooleanControlPropertyValue);
+                }
+            }
+            else
+            {
+                if(dev->muteOut != theNewMute)
+                {
+                    dev->muteOut = theNewMute;
+                    notify_device_property(inObjectID, kAudioBooleanControlPropertyValue);
+                }
+            }
+            break;
+        }
+
+        default:
+            theAnswer = kAudioHardwareUnknownPropertyError;
+            break;
+    };
+
+Done:
+    return theAnswer;
+}
+
+//==================================================================================================
+#pragma mark IO Operations
+//==================================================================================================
+
+static OSStatus	WavwayVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID)
+{
+    #pragma unused(inClientID)
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_StartIO: bad driver reference");
+
+    pthread_mutex_lock(&gState_Mutex);
+    VADevice* dev = find_device_by_id(inDeviceObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_StartIO: bad device ID");
+
+    pthread_mutex_lock(&gIO_Mutex);
+    FailWithAction(dev->ioRunning == UINT64_MAX, theAnswer = kAudioHardwareIllegalOperationError, Done_io, "WavwayVA_StartIO: overflow error");
+    if(dev->ioRunning == 0)
+    {
+        if(dev->ring == NULL)
+        {
+            dev->ring = calloc(kRing_Buffer_Frames * dev->channels, sizeof(Float32));
+            FailWithAction(dev->ring == NULL, theAnswer = kAudioHardwareUnspecifiedError, Done_io, "WavwayVA_StartIO: could not allocate the ring buffer");
+        }
+        dev->ringCleared = true;
+        dev->lastWriteEndSampleTime = 0.0;
+        if(!gClock_Started)
+        {
+            gClock_Started = true;
+            gClock_AnchorHostTime = mach_absolute_time();
+            gClock_PreviousTicks = 0.0;
+            gClock_NumberTimeStamps = 0;
+        }
+    }
+    dev->ioRunning += 1;
+
+Done_io:
+    pthread_mutex_unlock(&gIO_Mutex);
+Done_state:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID)
+{
+    #pragma unused(inClientID)
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_StopIO: bad driver reference");
+
+    pthread_mutex_lock(&gState_Mutex);
+    VADevice* dev = find_device_by_id(inDeviceObjectID);
+    //	If the device was just removed, its slot may already be free; accept the stop.
+    if(dev != NULL)
+    {
+        pthread_mutex_lock(&gIO_Mutex);
+        if(dev->ioRunning > 0)
+        {
+            dev->ioRunning -= 1;
+        }
+        if(dev->ioRunning == 0 && dev->ring != NULL)
+        {
+            free(dev->ring);
+            dev->ring = NULL;
+            dev->ringCleared = true;
+            dev->lastWriteEndSampleTime = 0.0;
+        }
+        pthread_mutex_unlock(&gIO_Mutex);
+    }
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed)
+{
+    #pragma unused(inClientID)
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetZeroTimeStamp: bad driver reference");
+
+    pthread_mutex_lock(&gState_Mutex);
+    VADevice* dev = find_device_by_id(inDeviceObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_GetZeroTimeStamp: bad device ID");
+    pthread_mutex_unlock(&gState_Mutex);
+
+    pthread_mutex_lock(&gIO_Mutex);
+
+    UInt64 theCurrentHostTime = mach_absolute_time();
+    Float64 theHostTicksPerRingBuffer = gHostTicksPerFrame * (Float64)kRing_Buffer_Frames;
+    Float64 theNextTickOffset = gClock_PreviousTicks + theHostTicksPerRingBuffer;
+    UInt64 theNextHostTime = gClock_AnchorHostTime + ((UInt64)theNextTickOffset);
+
+    if(theNextHostTime <= theCurrentHostTime)
+    {
+        ++gClock_NumberTimeStamps;
+        gClock_PreviousTicks = theNextTickOffset;
+    }
+
+    *outSampleTime = (Float64)gClock_NumberTimeStamps * (Float64)kRing_Buffer_Frames;
+    *outHostTime = gClock_AnchorHostTime + (UInt64)gClock_PreviousTicks;
+    *outSeed = 1;
+
+    pthread_mutex_unlock(&gIO_Mutex);
+
+    goto Done;
+
+Done_state:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_WillDoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, Boolean* outWillDo, Boolean* outWillDoInPlace)
+{
+    #pragma unused(inClientID)
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_WillDoIOOperation: bad driver reference");
+
+    pthread_mutex_lock(&gState_Mutex);
+    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_WillDoIOOperation: bad device ID");
+    pthread_mutex_unlock(&gState_Mutex);
+
+    bool willDo = false;
+    bool willDoInPlace = true;
+    switch(inOperationID)
+    {
+        case kAudioServerPlugInIOOperationReadInput:
+        case kAudioServerPlugInIOOperationWriteMix:
+            willDo = true;
+            break;
+    };
+
+    if(outWillDo != NULL)
+    {
+        *outWillDo = willDo;
+    }
+    if(outWillDoInPlace != NULL)
+    {
+        *outWillDoInPlace = willDoInPlace;
+    }
+    goto Done;
+
+Done_unlock:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo)
+{
+    #pragma unused(inClientID, inOperationID, inIOBufferFrameSize, inIOCycleInfo)
+    OSStatus theAnswer = 0;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_BeginIOOperation: bad driver reference");
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo, void* ioMainBuffer, void* ioSecondaryBuffer)
+{
+    #pragma unused(inDriver, inClientID, ioSecondaryBuffer)
+    OSStatus theAnswer = 0;
+
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_DoIOOperation: bad driver reference");
+
+    pthread_mutex_lock(&gState_Mutex);
+    VADevice* dev = find_device_by_id(inDeviceObjectID);
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_DoIOOperation: bad device ID");
+    AudioObjectID streamSub = inStreamObjectID - dev->id + kDeviceSubID_Device;
+    FailWithAction(streamSub != kDeviceSubID_Stream_Input && streamSub != kDeviceSubID_Stream_Output, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_DoIOOperation: bad stream ID");
+
+    //	Both locks are held for the whole operation: table mutations (add/remove/
+    //	channel changes) also take state→io, so the device cannot change shape
+    //	underneath us mid-operation. The critical sections are memcpy-sized.
+    pthread_mutex_lock(&gIO_Mutex);
+
+    UInt32 channels = dev->channels;
+    Float32 volumeIn = dev->volumeIn;
+    Float32 volumeOut = dev->volumeOut;
+    Boolean muteIn = dev->muteIn;
+    Boolean muteOut = dev->muteOut;
+
+    Float32* ring = dev->ring;
+    if(ring == NULL || dev->ioRunning == 0)
+    {
+        pthread_mutex_unlock(&gIO_Mutex);
+        pthread_mutex_unlock(&gState_Mutex);
+        if(inOperationID == kAudioServerPlugInIOOperationReadInput && ioMainBuffer != NULL)
+        {
+            memset(ioMainBuffer, 0, inIOBufferFrameSize * channels * sizeof(Float32));
+        }
+        goto Done;
+    }
+
+    UInt64 mSampleTime = (inOperationID == kAudioServerPlugInIOOperationReadInput) ? inIOCycleInfo->mInputTime.mSampleTime : inIOCycleInfo->mOutputTime.mSampleTime;
+    UInt32 ringBufferFrameLocationStart = (UInt32)(mSampleTime % kRing_Buffer_Frames);
+    UInt32 firstPartFrameSize = kRing_Buffer_Frames - ringBufferFrameLocationStart;
+    UInt32 secondPartFrameSize = 0;
+    if(firstPartFrameSize >= inIOBufferFrameSize)
+    {
+        firstPartFrameSize = inIOBufferFrameSize;
+    }
+    else
+    {
+        secondPartFrameSize = inIOBufferFrameSize - firstPartFrameSize;
+    }
+
+    if(inOperationID == kAudioServerPlugInIOOperationReadInput)
+    {
+        //	From the virtual device to the app (recording side)
+        Boolean silent = muteIn || muteOut || (dev->lastWriteEndSampleTime - inIOBufferFrameSize < inIOCycleInfo->mInputTime.mSampleTime);
+        if(silent)
+        {
+            memset(ioMainBuffer, 0, inIOBufferFrameSize * channels * sizeof(Float32));
+            if(!dev->ringCleared)
+            {
+                memset(ring, 0, kRing_Buffer_Frames * channels * sizeof(Float32));
+                dev->ringCleared = true;
+            }
+        }
+        else
+        {
+            memcpy(ioMainBuffer, ring + (size_t)ringBufferFrameLocationStart * channels, (size_t)firstPartFrameSize * channels * sizeof(Float32));
+            if(secondPartFrameSize > 0)
+            {
+                memcpy((Float32*)ioMainBuffer + (size_t)firstPartFrameSize * channels, ring, (size_t)secondPartFrameSize * channels * sizeof(Float32));
+            }
+            Float32 gain = volumeOut * volumeIn;
+            if(gain < 1.0)
+            {
+                Float32* p = (Float32*)ioMainBuffer;
+                size_t n = (size_t)inIOBufferFrameSize * channels;
+                for(size_t i = 0; i < n; ++i)
+                {
+                    p[i] *= gain;
+                }
+            }
+        }
+    }
+    else if(inOperationID == kAudioServerPlugInIOOperationWriteMix)
+    {
+        //	From the app into the virtual device (playback side)
+        if(inIOCycleInfo->mCurrentTime.mSampleTime > inIOCycleInfo->mOutputTime.mSampleTime + inIOBufferFrameSize)
+        {
+            pthread_mutex_unlock(&gIO_Mutex);
+            pthread_mutex_unlock(&gState_Mutex);
+            DebugMsg("overload error: WriteMix missed the deadline");
+            theAnswer = kAudioHardwareUnspecifiedError;
+            goto Done;
+        }
+        memcpy(ring + (size_t)ringBufferFrameLocationStart * channels, ioMainBuffer, (size_t)firstPartFrameSize * channels * sizeof(Float32));
+        if(secondPartFrameSize > 0)
+        {
+            memcpy(ring, (Float32*)ioMainBuffer + (size_t)firstPartFrameSize * channels, (size_t)secondPartFrameSize * channels * sizeof(Float32));
+        }
+        dev->lastWriteEndSampleTime = inIOCycleInfo->mOutputTime.mSampleTime + inIOBufferFrameSize;
+        dev->ringCleared = false;
+    }
+
+    pthread_mutex_unlock(&gIO_Mutex);
+    pthread_mutex_unlock(&gState_Mutex);
+    goto Done;
+
+Done_state:
+    pthread_mutex_unlock(&gState_Mutex);
+
+Done:
+    return theAnswer;
+}
+
+static OSStatus	WavwayVA_EndIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo)
+{
+    #pragma unused(inClientID, inOperationID, inIOBufferFrameSize, inIOCycleInfo)
+    OSStatus theAnswer = 0;
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_EndIOOperation: bad driver reference");
+
+Done:
+    return theAnswer;
+}

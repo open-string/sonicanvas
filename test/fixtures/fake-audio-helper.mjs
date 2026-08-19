@@ -20,6 +20,7 @@ const DEVICES = [
   { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false, runningInput: true, runningOutput: false, inputMuted: false, outMuted: false, inVolume: null, outVolume: null },
   { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true, runningInput: false, runningOutput: true, inputMuted: false, outMuted: false, inVolume: null, outVolume: 0.8 },
   { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1 },
+  { id: 53, name: 'WavwayVA Fake Card', inputs: 6, outputs: 6, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'WavwayVA_FAKEUID0001_UID' },
 ];
 const PROCESSES = [
   { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music' },
@@ -54,6 +55,7 @@ async function runFakeCore() {
   const mutedInputs = new Set(); // device.inputMute / device.control 维护的输入静音设备
   const devState = new Map(); // device.control 维护的音量/静音（`${id}:${scope}` -> {volume, mute}）
   let graph = { nodes: [], edges: [] };
+  const vadevices = () => DEVICES.filter((d) => d.virtual && typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')).map((d) => ({ uid: d.uid, name: d.name, channels: d.inputs, id: d.id }));
   const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   const respond = (id, result, error) => (error ? emit({ id, ok: false, error }) : emit({ id, ok: true, result }));
 
@@ -165,6 +167,41 @@ async function runFakeCore() {
         graph = params;
         respond(id, { nodes: graph.nodes.length });
         break;
+      case 'va.list':
+        respond(id, { devices: vadevices() });
+        break;
+      case 'va.create': {
+        const name = String(params.name || '').trim();
+        const ch = Math.round(Number(params.channels || 2));
+        if (!name || !Number.isInteger(ch) || ch < 1 || ch > 64) return respond(id, null, 'invalid name/channels');
+        if (vadevices().length >= 16) return respond(id, null, 'driver rejected create (limit reached?)');
+        const uid = `WavwayVA_${Date.now().toString(16)}${Math.floor(Math.random() * 0xfffff).toString(16).padStart(5, '0')}_UID`;
+        DEVICES.push({ id: 100 + DEVICES.length, name, inputs: ch, outputs: ch, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid });
+        emit({ event: 'devices.changed', data: { devices: DEVICES } });
+        respond(id, { uid, name, channels: ch, id: DEVICES[DEVICES.length - 1].id });
+        break;
+      }
+      case 'va.update': {
+        const dev = DEVICES.find((d) => d.uid === params.uid);
+        if (!dev) return respond(id, null, 'driver rejected update');
+        if (params.channels !== undefined) {
+          const ch = Math.round(Number(params.channels));
+          if (!Number.isInteger(ch) || ch < 1 || ch > 64) return respond(id, null, 'driver rejected update');
+          dev.inputs = ch; dev.outputs = ch;
+        }
+        if (params.name) dev.name = String(params.name);
+        emit({ event: 'devices.changed', data: { devices: DEVICES } });
+        respond(id, { uid: dev.uid, name: dev.name, channels: dev.inputs, id: dev.id, inputs: dev.inputs, outputs: dev.outputs });
+        break;
+      }
+      case 'va.remove': {
+        const idx = DEVICES.findIndex((d) => d.uid === params.uid);
+        if (idx === -1) return respond(id, null, 'driver rejected remove');
+        DEVICES.splice(idx, 1);
+        emit({ event: 'devices.changed', data: { devices: DEVICES } });
+        respond(id, { uid: params.uid });
+        break;
+      }
       case 'record.start':
         records.set(params.key, { file: params.file, channels: params.channels || 2, startedAt: Date.now() });
         respond(id, { key: params.key });

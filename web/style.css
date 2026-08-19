@@ -915,3 +915,29 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
   padding: 12px 20px 16px; border-top: 1px solid var(--line);
 }
+
+/* ================= 声卡合一节点（虚拟双向设备：入=播放侧 / 出=采集侧） ================= */
+
+.card.kind-soundcard { --kind: var(--kind-output); padding-right: 20px; }
+.card.kind-soundcard .sc-ctl { margin-top: 8px; gap: 6px; }
+.card.kind-soundcard .sc-ctl select { padding: 2px 4px; font-size: 11px; }
+.sc-meter {
+  display: flex; align-items: center; gap: 5px; margin-top: 8px;
+}
+.sc-meter .sc-tag {
+  flex: none; width: 26px; font-size: 9.5px; color: var(--text-3);
+  text-align: right; line-height: 1.1;
+}
+.sc-meter .dm { flex: 1; height: 5px; border-radius: 3px; background: var(--meter-bg); overflow: visible; position: relative; }
+.sc-meter .dm > i { display: block; height: 100%; width: 0%; background: var(--meter-grad); border-radius: 3px; }
+
+/* 添加弹层：虚拟声卡创建表单 */
+.vd-create { padding: 2px 0 8px; border-bottom: 1px dashed var(--border); margin-bottom: 8px; }
+.vd-form { display: flex; gap: 6px; align-items: center; }
+.vd-form .vd-name {
+  flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px;
+  background: var(--surface-2, var(--surface)); color: var(--text-1);
+  border: 1px solid var(--border); border-radius: 8px; outline: none;
+}
+.vd-form .vd-name:focus { border-color: var(--accent); }
+.vd-form .vd-ch { padding: 5px 4px; font-size: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2, var(--surface)); color: var(--text-1); }

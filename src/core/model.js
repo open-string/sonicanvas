@@ -3,12 +3,14 @@ import { id, clamp } from './util.js';
 export const MAX_CHANNELS = 64;
 export const CONFIG_VERSION = 3;
 
-/** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）。 */
+/** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）/
+ * 声卡（输入+输出端口 —— 虚拟双向设备合一节点）。 */
 export const SOURCE_KINDS = ['input', 'application', 'system'];
 export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder', 'plugin'];
 export const PLUGIN_FORMATS = ['clap', 'au', 'lv2', 'vst3'];
 export const OUTPUT_KINDS = ['device'];
-export const NODE_KINDS = [...SOURCE_KINDS, ...PROCESSOR_KINDS, ...OUTPUT_KINDS];
+export const SOUNDCARD_KINDS = ['soundcard'];
+export const NODE_KINDS = [...SOURCE_KINDS, ...PROCESSOR_KINDS, ...OUTPUT_KINDS, ...SOUNDCARD_KINDS];
 
 export const KIND_TYPE = {
   input: 'source',
@@ -19,6 +21,7 @@ export const KIND_TYPE = {
   recorder: 'processor',
   plugin: 'processor',
   device: 'output',
+  soundcard: 'soundcard',
 };
 
 export const KIND_LABEL = {
@@ -30,6 +33,7 @@ export const KIND_LABEL = {
   recorder: '录音机',
   plugin: '音频插件',
   device: '输出设备',
+  soundcard: '声卡',
 };
 
 export const FILTER_TYPES = ['gain', 'lowpass', 'highpass'];
@@ -82,7 +86,10 @@ export function createNode(spec = {}) {
     : channelsOk(spec.channels ?? (kind === 'plugin' ? (pluginSpec.outChannels ?? 2) : 2));
   if (!ch) throw new Error(kind === 'mixer' ? 'mixer 输出端口恒为 1（全部输入混到单输出）' : `channels must be an integer between 1 and ${MAX_CHANNELS}`);
   let inChannels = 0;
-  if (type === 'processor') {
+  if (type === 'soundcard') {
+    // 声卡节点：输入（播放侧）与输出（采集侧）端口数相同 = 设备通道数
+    inChannels = ch;
+  } else if (type === 'processor') {
     if (kind === 'plugin' && Number(pluginSpec.inChannels) === 0) {
       throw new Error('该插件没有音频输入端口（乐器插件需要 MIDI，暂不支持）');
     }
@@ -99,6 +106,14 @@ export function createNode(spec = {}) {
     const dev = spec.device || spec.ref;
     if (!dev) throw new Error(`${kind} node requires a device (id or name)`);
     ref = typeof dev === 'string' ? { id: dev, name: spec.name || dev } : { id: dev.id, name: dev.name };
+  } else if (kind === 'soundcard') {
+    // 双向声卡（虚拟环回等）：ref.id = 设备基础 slug（无 _in/_out 后缀）；
+    // wavway 管理的虚拟声卡带稳定 uid（驱动重配/核重启后按 uid 重联）。
+    const dev = spec.device || spec.ref;
+    if (!dev) throw new Error('soundcard node requires a device (id or name)');
+    ref = typeof dev === 'string' ? { id: dev, name: spec.name || dev } : { id: dev.id, name: dev.name };
+    if (dev.uid) ref.uid = dev.uid;
+    ref.virtual = true;
   } else if (kind === 'application') {
     const app = spec.app || spec.ref?.name || spec.name;
     if (!app) throw new Error('application node requires an app name');
@@ -170,13 +185,13 @@ export function createNode(spec = {}) {
 }
 
 export function outPortCount(node) {
-  if (node.type === 'source') return node.channels;
+  if (node.type === 'source' || node.type === 'soundcard') return node.channels;
   if (node.type === 'processor') return node.kind === 'recorder' ? 0 : node.channels; // mixer 恒为 1
   return 0; // 输出节点只有输入端口
 }
 
 export function inPortCount(node) {
-  if (node.type === 'output') return node.channels;
+  if (node.type === 'output' || node.type === 'soundcard') return node.channels;
   if (node.type === 'processor') return node.inChannels;
   if (node.kind === 'application') return node.inChannels || 2; // 应用可接收送音（录音）
   return 0; // 其余源节点只有输出端口
