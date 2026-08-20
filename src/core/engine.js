@@ -40,6 +40,11 @@ export class RoutingEngine extends EventEmitter {
     // `${profileId}|${nodeKey}` -> 删除时间戳。TTL 内自动生命周期不再重建该 ref；
     // 超时后若系统活动仍在（应用还在录音/播放）则恢复显示 —— 删除是即时的，不是永久的。
     this._userHidden = new Map();
+    // 画布操作撤销（快照式）：仅用户发起的节点/连线变更经 captureUndo 入栈
+    // （AutoLife 自动增删与服务端编排不入栈 —— ⌘Z 语义 = 撤销用户自己的操作）。
+    // 600ms 内同 profile 的连续捕获合并为一步（Delete 批删 = N 个请求一次撤销）。
+    this._undoStack = [];
+    this._redoStack = [];
 
     if (this.store) {
       const state = this.store.load();
@@ -114,6 +119,8 @@ export class RoutingEngine extends EventEmitter {
   /** 偏好默认值 —— 必须与 GUI localStorage 默认一致，否则服务端空值会反向覆盖客户端。 */
   static PREFERENCE_DEFAULTS = { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, allowDeleteActive: false,
     pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true };
+  /** 撤销历史上限（每步一个 profile 深拷贝，均 KB 级）。 */
+  static UNDO_LIMIT = 50;
 
   getPreferences() {
     const stored = this.meta.preferences || {};
@@ -391,6 +398,63 @@ export class RoutingEngine extends EventEmitter {
       return profile.edges.find((e) => edgeKey(e) === key) || null;
     }
     return null;
+  }
+
+  /* ---------------- undo / redo（画布操作可逆化，快照式） ---------------- */
+
+  /** 用户发起的图变更前调用：压入该 profile 当前态的深拷贝。
+   *  返回入栈后的栈深（供变更失败时 discardUndoAbove 回退）。 */
+  captureUndo(profileKey) {
+    const profile = this._profile(profileKey);
+    const top = this._undoStack[this._undoStack.length - 1];
+    if (top && top.profileId === profile.id && Date.now() - top.at < 600) {
+      top.at = Date.now(); // 窗口顺延：批删期间的连续请求持续合并为一步
+      return this._undoStack.length;
+    }
+    const redoBackup = this._redoStack.splice(0); // 新用户操作使 redo 失效（失败时经 discard 恢复）
+    this._undoStack.push({ profileId: profile.id, snap: this._cloneProfile(profile), at: Date.now(), redoBackup });
+    if (this._undoStack.length > RoutingEngine.UNDO_LIMIT) this._undoStack.shift();
+    return this._undoStack.length;
+  }
+
+  undoDepth() { return this._undoStack.length; }
+
+  /** 变更抛错时回退栈（含恢复被清空的 redo）—— 失败的操作不应消耗撤销历史。 */
+  discardUndoAbove(depth) {
+    while (this._undoStack.length > depth) {
+      const entry = this._undoStack.pop();
+      if (entry.redoBackup && entry.redoBackup.length) this._redoStack = entry.redoBackup;
+    }
+  }
+
+  _cloneProfile(p) { return JSON.parse(JSON.stringify(p)); }
+
+  /** 撤销最近一步用户操作（跨 profile 全局历史）。恢复是整 profile 快照回放：
+   *  级联删边、pruneEdges、采纳置 pinned 等联动全部随之还原；期间 AutoLife 的
+   *  自动增删若被一并回退，下轮 reconcile 会按活动自行补回（自愈）。 */
+  undo() {
+    const entry = this._undoStack.pop();
+    if (!entry) return { undone: false };
+    const cur = this.profiles.get(entry.profileId);
+    if (!cur) return this.undo(); // profile 已删：该步作废，继续弹
+    this._redoStack.push({ profileId: entry.profileId, snap: this._cloneProfile(cur) });
+    this._restoreProfile(entry.profileId, entry.snap);
+    return { undone: true, profileId: entry.profileId };
+  }
+
+  redo() {
+    const entry = this._redoStack.pop();
+    if (!entry) return { redone: false };
+    const cur = this.profiles.get(entry.profileId);
+    if (!cur) return this.redo();
+    this._undoStack.push({ profileId: entry.profileId, snap: this._cloneProfile(cur), at: 0, redoBackup: [] });
+    this._restoreProfile(entry.profileId, entry.snap);
+    return { redone: true, profileId: entry.profileId };
+  }
+
+  _restoreProfile(profileId, snap) {
+    this.profiles.set(profileId, snap);
+    this._changed(); // SSE 广播 + 持久化（GUI 收 profiles 事件自动重渲染）
   }
 
   /* ---------------- levels（由 audio core 回填） ---------------- */

@@ -2986,6 +2986,16 @@ document.addEventListener('keydown', (e) => {
     if (layer.getAttribute('aria-hidden') === 'false') layer.click();
     setSelection(null);
   }
+  // 撤销/重做（⌘Z / ⇧⌘Z / ⌘Y）：服务端命令栈 —— 画布操作可逆（节点/连线增删改、
+  // 移动、参数）。输入框内不劫持（文本编辑自带 undo）。SSE profiles 事件自动重渲染。
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y' || e.key === 'Y')) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    const redo = e.shiftKey || e.key === 'y' || e.key === 'Y';
+    e.preventDefault();
+    doAction(async () => { await api('POST', redo ? '/api/redo' : '/api/undo'); });
+    return;
+  }
   // 画布缩放：⌘+ / ⌘− 调整，⌘0 重置（输入框内不劫持）
   if ((e.metaKey || e.ctrlKey) && ['=', '+', '-', '_'].includes(e.key)) {
     const t0 = e.target;

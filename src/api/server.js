@@ -44,6 +44,19 @@ const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^\p{L}\p{N}]
 
 const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
+/** 用户图变更统一包裹：变更前捕获撤销快照，抛错则回退栈（失败的操作不消耗撤销历史、
+ *  也不清空 redo）。600ms 内同 profile 的连续请求合并为一步（Delete 批删 = 一次 ⌘Z）。 */
+function withUndo(c, fn, status) {
+  const depth = c.engine.undoDepth();
+  c.engine.captureUndo(c.params[0]);
+  try {
+    return ok(fn(), status);
+  } catch (err) {
+    c.engine.discardUndoAbove(depth);
+    throw err;
+  }
+}
+
 const ROUTES = [
   ['GET', /^\/api\/health$/, (c) => ok({
     ok: true, app: 'wavway', version: 3, appVersion: APP_VERSION,
@@ -68,11 +81,15 @@ const ROUTES = [
   ['PATCH', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.updateProfile(c.params[0], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.removeProfile(c.params[0]))],
   ['POST', /^\/api\/profiles\/([^/]+)\/activate$/, (c) => ok(c.engine.activate(c.params[0]))],
-  ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => ok(c.engine.addNode(c.params[0], c.body), 201)],
-  ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => ok(c.engine.updateNode(c.params[0], c.params[1], c.body))],
+  // 画布撤销（⌘Z/⇧⌘Z）：最近一次用户图操作（节点/连线增删改/移动/参数）；
+  // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作
+  ['POST', /^\/api\/undo$/, (c) => ok(c.engine.undo())],
+  ['POST', /^\/api\/redo$/, (c) => ok(c.engine.redo())],
+  ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => withUndo(c, () => c.engine.addNode(c.params[0], c.body), 201)],
+  ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => withUndo(c, () => c.engine.updateNode(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, async (c) => {
     await assertNodeDeletable(c);
-    return ok(c.engine.removeNode(c.params[0], c.params[1]));
+    return withUndo(c, () => c.engine.removeNode(c.params[0], c.params[1]));
   }],
   ['POST', /^\/api\/profiles\/([^/]+)\/edges$/, (c) => {
     // 技术可行性校验：设备源/目标必须能解析到真实硬件（核内设备表），否则拒绝 ——
@@ -96,10 +113,10 @@ const ROUTES = [
         throw new Error(`无法建立音频流：声卡「${to.ref?.name || to.ref?.id}」不存在（可能已删除）`);
       }
     }
-    return ok(c.engine.addEdge(c.params[0], c.body), 201);
+    return withUndo(c, () => c.engine.addEdge(c.params[0], c.body), 201);
   }],
-  ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.updateEdge(c.params[0], c.params[1], c.body))],
-  ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => ok(c.engine.removeEdge(c.params[0], c.params[1]))],
+  ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => withUndo(c, () => c.engine.updateEdge(c.params[0], c.params[1], c.body))],
+  ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => withUndo(c, () => c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
   // ---- wavway 虚拟声卡（WavwayVirtualAudio HAL 驱动，动态通道数） ----
   ['GET', /^\/api\/vdevices$/, async (c) => {

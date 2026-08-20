@@ -483,6 +483,15 @@ await page.keyboard.press('Delete');
 await page.waitForTimeout(1200);
 const cvTotalAfter = await page.locator('.card, .pnode').count();
 ok('[框选] Delete 批删', cvTotalAfter === cvTotalBefore - selCount, `${cvTotalBefore}->${cvTotalAfter}`);
+// 撤销/重做：批删（600ms 合并）= 一步；⌘Z 整批恢复、⇧⌘Z 重做回删（净状态不变不污染后续用例）
+await page.keyboard.press('Meta+z');
+await page.waitForTimeout(900);
+const cvUndone = await page.locator('.card, .pnode').count();
+ok('[撤销] ⌘Z 批删整批恢复（一步）', cvUndone === cvTotalBefore, `${cvTotalAfter}->${cvUndone}`);
+await page.keyboard.press('Meta+Shift+z');
+await page.waitForTimeout(900);
+const cvRedone = await page.locator('.card, .pnode').count();
+ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone));
 
 /* ---- 连线选中强化 + 新增落在可视区 ---- */
 await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 600; });
