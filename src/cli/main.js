@@ -39,7 +39,7 @@ const pct = (v) => `${Math.round(v * 100)}%`;
 const onOff = (b) => (b ? 'on' : 'off');
 const KIND_LABEL = {
   input: 'input', application: 'application', system: 'system',
-  mixer: 'mixer', filter: 'filter', recorder: 'recorder', plugin: 'plugin', device: 'output',
+  mixer: 'mixer', filter: 'filter', recorder: 'recorder', plugin: 'plugin', device: 'output', tone: 'tone',
 };
 
 function table(rows) {
@@ -173,7 +173,7 @@ profiles（配置集合：把音频从一处 route 到另一处的节点图；�
   profile rm <profile> [-y]
 
 nodes（源 / 处理 / 输出，端口按声道展开；双向设备拆为 input + output 两个节点）:
-  node add <profile> (--input <hw> | --app <name> | --mixer | --filter | --recorder | --to <hw>)
+  node add <profile> (--input <hw> | --app <name> | --mixer | --filter | --recorder | --tone | --to <hw>)
                     [--volume 0..1] [--channels N] [--in N] [--type gain|lowpass|highpass] [--freq Hz]
   node set <profile> <node> [--volume 0..1] [--mute|--unmute] [--mono|--stereo] [--type ..] [--freq ..] [--x N] [--y N] [--ingain PORT,0..1]
   node rm <profile> <node>
@@ -322,7 +322,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     },
     async add({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--recorder|--to <hw>)');
+      if (!key) throw new Error('usage: wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--recorder|--tone|--to <hw>)');
       let body = {};
       if (flags.input) {
         const hw = await resolvePhysicalInput(flags.input);
@@ -339,6 +339,11 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         if (flags.freq || flags['freq-hz']) body.freq = Number(flags.freq || flags['freq-hz']);
       } else if (flags.recorder) {
         body = { kind: 'recorder', name: flags.name };
+      } else if (flags.tone) {
+        body = { kind: 'tone' };
+        if (flags.freq || flags['freq-hz']) body.freq = Number(flags.freq || flags['freq-hz']);
+        if (flags.amp !== undefined) body.amp = Number(flags.amp);
+        if (flags.on) body.on = true;
       } else if (flags.plugin) {
         // 按名称/厂商/id 子串从插件目录解析（wavway plugins 查看全表）
         const q = String(flags.plugin).toLowerCase();
@@ -352,7 +357,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         const hw = await resolvePhysicalOutput(flags.to);
         body = { kind: 'device', device: { id: hw.id, name: hw.name } };
       } else {
-        throw new Error('specify one of --input <hw>, --app <name>, --mixer, --filter, --recorder, --to <hw>');
+        throw new Error('specify one of --input <hw>, --app <name>, --mixer, --filter, --recorder, --tone, --to <hw>');
       }
       if (flags.volume !== undefined) body.volume = Number(flags.volume);
       if (flags.channels !== undefined) body.channels = Number(flags.channels);

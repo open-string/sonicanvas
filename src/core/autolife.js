@@ -238,9 +238,10 @@ export class AutoLife {
         }
 
         // 2) 回收：未 pin 且无连线的设备/应用节点（手动与自动来源一致）—— 活动停止立即移除；
-        //    pinned / 有连线（采纳）/ 插件节点永不自动移除。
+        //    pinned / 有连线（采纳）/ 插件节点永不自动移除。tone/system 是非活动驱动的
+        //    常驻源（信号发生器 / sysroute 系统源），不参与活动回收。
         for (const node of [...profile.nodes]) {
-          if (node.type === 'processor') continue;
+          if (node.type === 'processor' || node.kind === 'tone' || node.kind === 'system') continue;
           if (node.params?.pinned) continue;
           if (profile.edges.some((e) => e.from.node === node.id || e.to.node === node.id)) continue;
           const key = nodeKey(node);

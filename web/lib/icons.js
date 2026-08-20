@@ -38,6 +38,7 @@ export const kindIcon = {
   input: ICON.mic,
   application: ICON.app,
   system: ICON.globe,
+  tone: ICON.wave,
   mixer: ICON.flow,
   filter: ICON.filter,
   recorder: ICON.rec,

@@ -166,6 +166,7 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | source | `system` | 2 出 | 指向环回输入（sysroute 自动建） |
 | processor | `mixer` | inChannels 入 / **恒 1 出** | `params.inputGains[]` 每输入端口一条音量；全部输入**求和**到单输出 |
 | processor | `filter` | in 入 / channels 出 | `params.filterType: gain\|lowpass\|highpass, freq` |
+| source | `tone` | 2 出 / 无入 | 信号发生器（常驻测试音）：`params {freq(20..20k 对数), amp(0..1), on}`；on=true 编译为 `tone.start` 端点 + source 节点（与临时注入同机制），off=空端点静音待命（接线保留）；freq/amp 变更经端点重启生效（toneChanged） |
 | processor | `recorder` | in 入 / 无出 | 录制输入总线为 WAV |
 | processor | `plugin` | inChannels 入 / channels 出 | `ref = {format:'clap'\|'au'\|'lv2', id, path?, pluginId, name, vendor}`（AU 身份=组件三元组无 path；format 缺省 clap 兼容存量）；`params.pluginParams {id→value}`（缺省=插件工厂默认）；同插件可多实例 |
 | output | `device` | channels 入 | `ref` 指输出侧；音量/静音=系统输出控制 |

@@ -306,6 +306,38 @@ ok('[插件] 参数滑杆 → PATCH 落库', Number(after101['101']) === 1.5, JS
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
+/* ---- 信号发生器（tone 节点）：内置行上画布 → freq/amp 滑杆 → 播放开关 PATCH 落库 ---- */
+await page.click('.fab');
+await page.waitForTimeout(400);
+await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
+await page.waitForTimeout(300);
+await page.locator('[data-action="add-plugin"][data-kind="tone"]').click();
+await page.waitForTimeout(900);
+{
+  const toneCard = page.locator('.card.kind-tone');
+  ok('[tone] 信号发生器上画布（freq/amp 滑杆 + 双出端口 + 播放钮）',
+    (await toneCard.count()) === 1
+    && (await toneCard.locator('[data-action="tone-freq"]').count()) === 1
+    && (await toneCard.locator('[data-action="tone-amp"]').count()) === 1
+    && (await toneCard.locator('.ports.pr-out .port').count()) === 2
+    && (await toneCard.locator('[data-action="tone-play"]').count()) === 1);
+  await toneCard.locator('[data-action="tone-play"]').click();
+  await page.waitForTimeout(800);
+  const toneState = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    for (const p of snap.data.profiles) {
+      const n = p.nodes.find((x) => x.kind === 'tone');
+      if (n) return { on: n.params.on, freq: n.params.freq, amp: n.params.amp };
+    }
+    return null;
+  });
+  ok('[tone] 播放开关 PATCH 落库（on=true，freq/amp 默认 440/0.85）',
+    !!toneState && toneState.on === true && toneState.freq === 440 && toneState.amp === 0.85, JSON.stringify(toneState));
+  await page.screenshot({ path: join(SHOT_DIR, 'tone-node.png') });
+  await toneCard.locator('[data-action="tone-play"]').click(); // 还原（off）
+  await page.waitForTimeout(600);
+}
+
 /* 应用 tab：系统声音捕获入口已移除；未运行应用可从文件系统添加 */
 /* （参数面板占用了唯一弹层位——Escape 后重开添加弹层再切 tab） */
 await page.click('.fab');

@@ -143,6 +143,7 @@ const METER_BUS = {
   input: 'in',
   application: 'out',
   system: 'out',
+  tone: 'out',
   mixer: 'out',
   filter: 'out',
   recorder: 'in',
@@ -873,6 +874,35 @@ function sourceCardHtml(n, p) {
   </div>`;
   }
 
+  // 信号发生器：播放开关（tone.start 端点启停）+ 频率（对数刻度）+ 幅度滑杆 + 出端口
+  if (n.kind === 'tone') {
+    const freq = n.params.freq ?? 440;
+    const amp = n.params.amp ?? 0.85;
+    const on = !!n.params.on;
+    return `
+  <div class="card kind-tone ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    ${portsHtml(n, 'out')}
+    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('tone'))}
+    <div class="card-controls">
+      <button class="btn sm rec ${on ? 'toggled' : ''}" data-action="tone-play" data-node="${n.id}"
+        title="${on ? t('tone.stopTitle') : t('tone.playTitle')}">${on ? ICON.stop : ICON.wave} ${on ? t('tone.stop') : t('tone.play')}</button>
+    </div>
+    <div class="filter-row">
+      <input type="range" min="20" max="20000" step="10" value="${freq}" data-action="tone-freq" data-node="${n.id}"
+        style="--fill:${(Math.log10(freq / 20) / 3 * 100).toFixed(0)}%" aria-label="${t('tone.freq')}" />
+      <span class="fr-val">${freqText(freq)}</span>
+    </div>
+    <div class="vol-row">
+      <div class="vol">
+        <input type="range" min="0" max="100" value="${pct(amp)}" data-action="tone-amp" data-node="${n.id}"
+          style="--fill:${pct(amp)}%" aria-label="${t('tone.amp')}" />
+        <span class="vol-val">${pct(amp)}%</span>
+      </div>
+    </div>
+    ${meterHtml(n, 2, t('node.levelOut'))}
+  </div>`;
+  }
+
   return `
   <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
@@ -1189,6 +1219,8 @@ function computeLive(p, byId) {
       if (n.kind === 'application') {
         const info = state.apps.find((a) => a.name === n.ref?.name);
         v = !!info?.playing;
+      } else if (n.kind === 'tone') {
+        v = !!n.params.on; // 信号发生器：播放开关即「有流」
       } else if (n.kind === 'input' || n.kind === 'system') {
         v = !!(state.physical.inputs || []).some((x) => x.id === n.ref?.id);
       } else if (n.type === 'output') {
@@ -2240,6 +2272,7 @@ function addBodyHtml() {
       ['mixer', ICON.flow, t('add.pluginMixerDesc'), 'var(--kind-mixer)'],
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
+      ['tone', ICON.wave, t('add.pluginToneDesc'), 'var(--kind-input)'],
     ].filter(([, , desc]) => desc.toLowerCase().includes(q));
     // 第三方/系统插件（AU 系统组件 + CLAP/LV2 目录扫描；乐器无音频输入不可加）
     const scanned = state.plugins;
@@ -2918,6 +2951,12 @@ document.addEventListener('click', async (e) => {
     if (node) { node.params.mono = !node.params.mono; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { mono: node.params.mono })); }
     return;
   }
+  if (action === 'tone-play') {
+    // 信号发生器播放开关：翻转 params.on → 图重编译（tone.start/source.stop 端点启停）
+    const node = p?.nodes.find((x) => x.id === el.dataset.node);
+    if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { on: !node.params.on }));
+    return;
+  }
   if (action === 'rec') {
     const nodeId = el.dataset.node;
     const active = state.recordings.some((r) => r.nodeId === nodeId);
@@ -3092,6 +3131,33 @@ document.addEventListener('input', (e) => {
       const p = selectedProfile();
       if (!p) return;
       await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { freq: Number(el.value) }));
+    }, 160);
+  }
+  if (el.dataset.action === 'tone-freq') {
+    // 信号发生器频率：对数刻度（与卡片渲染同一公式）；播放中变更经端点重启生效
+    el.style.setProperty('--fill', `${(Math.log10(Number(el.value) / 20) / 3 * 100).toFixed(1)}%`);
+    const fr = el.closest('.filter-row');
+    const val = fr && fr.querySelector('.fr-val');
+    if (val) val.textContent = freqText(Number(el.value));
+    clearTimeout(el._t);
+    el._t = setTimeout(async () => {
+      const p = selectedProfile();
+      if (!p) return;
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { freq: Number(el.value) }));
+    }, 160);
+  }
+  if (el.dataset.action === 'tone-amp') {
+    // 信号发生器幅度（0..100% → 0..1）
+    const v = Number(el.value);
+    el.style.setProperty('--fill', `${v}%`);
+    const row = el.closest('.vol');
+    const val = row && row.querySelector('.vol-val');
+    if (val) val.textContent = `${v}%`;
+    clearTimeout(el._t);
+    el._t = setTimeout(async () => {
+      const p = selectedProfile();
+      if (!p) return;
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { amp: v / 100 }));
     }, 160);
   }
 });

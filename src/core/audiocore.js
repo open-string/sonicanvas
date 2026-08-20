@@ -543,7 +543,13 @@ export class AudioCore {
         core.kind = 'source';
         core.source = node.id; // 核端源键 = 节点 id（driveMix 据此拉流）
         core.mono = !!node.params.mono;
-        if (node.kind === 'application') {
+        if (node.kind === 'tone') {
+          // 信号发生器（常驻测试音源）：tone.start 端点按节点 id 启动（与临时注入同机制）；
+          // off = 端点不启动（图内 source 引用空端点 = 静音，接线保留）
+          if (node.params.on) {
+            needSources.set(node.id, { method: 'tone.start', params: { key: node.id, freq: Math.round(node.params.freq || 440), amp: node.params.amp ?? 0.85 } });
+          }
+        } else if (node.kind === 'application') {
           // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
           // 只录音不播放的应用没有输出流可 tap —— 跳过（否则 tap.start 必然超时并拖慢整个同步）。
           // 原输出（上层开关）= muteOriginal：关 = 静音应用自身播放；节点静音只管 wavway 副本（互不关联）
@@ -624,7 +630,9 @@ export class AudioCore {
       const muteChanged = want && have && want.params.mute !== have.params.mute;
       const pidChanged = want && have && want.params.pid !== undefined && want.params.pid !== have.params.pid;
       const chChanged = want && have && want.params.channels !== undefined && want.params.channels !== have.params.channels;
-      if (!want || muteChanged || pidChanged || chChanged) {
+      // tone 源的 freq/amp 变更须重启端点（端点参数在 tone.start 时固化）
+      const toneChanged = want && have && (want.params.freq !== have.params.freq || want.params.amp !== have.params.amp);
+      if (!want || muteChanged || pidChanged || chChanged || toneChanged) {
         this.coreSources.delete(key);
         this.call('source.stop', { key }).catch(() => {});
         if (want?.method === 'tap.start') restartTaps.add(key);

@@ -353,3 +353,27 @@ test('应用节点双层语义：静音只管 taps 副本，原输出开关（mu
   assert.ok(await waitForTapMute(false), '原输出 ON → tap mute=0');
   await api('DELETE', `/api/profiles/${p.id}`);
 });
+
+test('tone 信号发生器节点：播放开关端到端（tone.start 端点 → 电平跟随 → 停止静音）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Tone Gen', active: true });
+  const tone = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'tone', on: true, freq: 1000 });
+  const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: tone.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+  await new Promise((r) => setTimeout(r, 800));
+  let tap = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tap.nodes[out.id].in > 0.05, '播放中输出电平可见（tone.start 端点已接通）');
+
+  // 播放中改频率：端点按新参数重启（toneChanged 分支），信号不断流
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${tone.id}`, { freq: 2000 });
+  await new Promise((r) => setTimeout(r, 700));
+  tap = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tap.nodes[out.id].in > 0.05, '频率变更重启端点后仍有流');
+
+  // 停止：端点 source.stop → 下游静音（接线保留）
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${tone.id}`, { on: false });
+  await new Promise((r) => setTimeout(r, 700));
+  tap = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.equal(tap.nodes[out.id].in, 0, '停止后下游静音');
+  const profile = (await api('GET', `/api/profiles/${p.id}`));
+  assert.equal(profile.edges.length, 1, '停止（off）不移除节点与连线 —— 静音待命');
+});

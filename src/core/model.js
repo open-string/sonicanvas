@@ -5,7 +5,7 @@ export const CONFIG_VERSION = 3;
 
 /** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）/
  * 声卡（输入+输出端口 —— 虚拟双向设备合一节点）。 */
-export const SOURCE_KINDS = ['input', 'application', 'system'];
+export const SOURCE_KINDS = ['input', 'application', 'system', 'tone'];
 export const PROCESSOR_KINDS = ['mixer', 'filter', 'recorder', 'plugin'];
 export const PLUGIN_FORMATS = ['clap', 'au', 'lv2', 'vst3'];
 export const OUTPUT_KINDS = ['device'];
@@ -16,6 +16,7 @@ export const KIND_TYPE = {
   input: 'source',
   application: 'source',
   system: 'source',
+  tone: 'source',
   mixer: 'processor',
   filter: 'processor',
   recorder: 'processor',
@@ -28,6 +29,7 @@ export const KIND_LABEL = {
   input: '输入设备',
   application: '应用程序',
   system: '系统音频',
+  tone: '信号发生器',
   mixer: '混音器',
   filter: '滤波器',
   recorder: '录音机',
@@ -122,6 +124,9 @@ export function createNode(spec = {}) {
     if (spec.muteOriginal !== undefined) ref.muteOriginal = !!spec.muteOriginal;
   } else if (kind === 'system') {
     ref = spec.ref && spec.ref.id ? { ...spec.ref } : { id: 'system', name: '系统音频' };
+  } else if (kind === 'tone') {
+    // 信号发生器（常驻测试音源）：freq/amp/on 在 params；ref 仅承载显示名
+    ref = { id: 'tone', name: spec.name || KIND_LABEL.tone };
   } else if (kind === 'plugin') {
     // 第三方插件（clap/au/lv2）：ref 记格式身份（核内按格式实例化）。
     // AU 身份 = 组件描述三元组（无路径）；CLAP/LV2 = 路径 + 插件 id/URI。
@@ -148,6 +153,11 @@ export function createNode(spec = {}) {
   if (kind === 'filter') {
     params.filterType = FILTER_TYPES.includes(spec.filterType) ? spec.filterType : 'gain';
     params.freq = clamp(spec.freq ?? 1000, 20, 20000);
+  }
+  if (kind === 'tone') {
+    params.freq = clamp(spec.freq ?? 440, 20, 20000); // 频率 Hz（对数刻度调节）
+    params.amp = clamp(spec.amp ?? 0.85, 0, 1); // 幅度 0..1
+    params.on = spec.on === true; // 播放开关：off = 端点不启动（静音但保留接线）
   }
   if (kind === 'mixer' || kind === 'filter' || kind === 'recorder' || kind === 'plugin') {
     params.name = String(spec.name || (kind === 'plugin' ? ref.name : KIND_LABEL[kind])).trim();

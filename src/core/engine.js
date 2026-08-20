@@ -264,6 +264,15 @@ export class RoutingEngine extends EventEmitter {
     if (patch.freq !== undefined && node.kind === 'filter') {
       p.freq = Math.min(20000, Math.max(20, Number(patch.freq) || 20));
     }
+    if (patch.freq !== undefined && node.kind === 'tone') {
+      p.freq = Math.min(20000, Math.max(20, Number(patch.freq) || 20));
+    }
+    if (patch.amp !== undefined && node.kind === 'tone') {
+      p.amp = Math.min(1, Math.max(0, Number(patch.amp) || 0));
+    }
+    if (patch.on !== undefined && node.kind === 'tone') {
+      p.on = !!patch.on; // 播放开关翻转 → 图重编译（tone.start/source.stop 端点启停）
+    }
     if (patch.pluginParams !== undefined && node.kind === 'plugin') {
       // 合并式更新：{paramId: value}（value 有限数；未知 id 由核侧按插件元数据忽略/钳制）
       const next = { ...(p.pluginParams || {}) };

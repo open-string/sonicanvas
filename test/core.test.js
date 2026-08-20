@@ -395,3 +395,27 @@ test('applyApps：GPU 归并先于 com.apple.* 噪音过滤（Safari 播放不�
   assert.equal(core.appPids.get('Safari'), 1325, 'tap 图编译按此 pid 挂载 GPU 进程');
   assert.ok(!core.appList.some((a) => /^com\.apple\./.test(a.name)), '系统守护进程噪音过滤照常生效');
 });
+
+/* ---------------- 信号发生器（tone 节点） ---------------- */
+
+test('model: tone 信号发生器节点（双出端口 / freq·amp·on 参数与钳制）', () => {
+  const n = createNode({ kind: 'tone' });
+  assert.equal(n.type, 'source');
+  assert.equal(outPortCount(n), 2);
+  assert.equal(inPortCount(n), 0);
+  assert.equal(n.params.freq, 440);
+  assert.equal(n.params.amp, 0.85);
+  assert.equal(n.params.on, false, '默认不播放');
+  const wild = createNode({ kind: 'tone', freq: 99999, amp: 5 });
+  assert.equal(wild.params.freq, 20000, 'freq 钳到 20k');
+  assert.equal(wild.params.amp, 1, 'amp 钳到 1');
+});
+
+test('engine: tone 参数更新（freq/amp/on）+ 不参与 AutoLife 活动回收', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'Tone T' });
+  const tn = e.addNode(p.id, { kind: 'tone', pinned: false }); // 故意不 pin
+  e.updateNode(p.id, tn.id, { freq: 1000, amp: 0.5, on: true });
+  const after = e.getProfile(p.id).nodes.find((x) => x.id === tn.id);
+  assert.deepEqual([after.params.freq, after.params.amp, after.params.on], [1000, 0.5, true]);
+});
