@@ -47,7 +47,7 @@ async function cliFails(args) {
 
 test('help lists all command groups', async () => {
   const { stdout } = await cli(['help']);
-  for (const kw of ['serve', 'status', 'profile', 'node', 'connect', 'disconnect', 'physical', 'tone', 'tap', 'doctor', 'dsp-test']) {
+  for (const kw of ['serve', 'status', 'profile', 'node', 'connect', 'disconnect', 'physical', 'debug', 'doctor', 'dsp-test']) {
     assert.ok(stdout.includes(kw), `help mentions ${kw}`);
   }
   assert.equal((await cli([])).stdout, stdout);
@@ -176,15 +176,15 @@ test('tone + tap 端到端（经 fake 音频核；需生效中）', async () => 
   await cli(['connect', p.id, src.id, out.id]);
   await cli(['profile', 'on', p.id]);
 
-  const tone = await cli(['tone', p.id, '--freq', '1000', '--ms', '400']);
+  const tone = await cli(['debug', 'tone', p.id, '--freq', '1000', '--ms', '400']);
   assert.match(tone.stdout, /tone 1000Hz \/ 400ms/);
 
   await new Promise((r) => setTimeout(r, 500));
-  const tap = JSON.parse((await cli(['tap', p.id, '--json'])).stdout);
+  const tap = JSON.parse((await cli(['debug', 'tap', p.id, '--json'])).stdout);
   assert.ok(tap.nodes[src.id].out > 0.05, '源电平 > 0');
   assert.ok(tap.nodes[out.id].in > 0.05, '输出节点输入电平 > 0');
 
-  const human = await cli(['tap', p.id]);
+  const human = await cli(['debug', 'tap', p.id]);
   assert.match(human.stdout, /out=/);
   await cli(['profile', 'rm', p.id, '-y']);
 });
@@ -196,7 +196,7 @@ test('record：recorder 节点录制并保存 WAV（需生效中）', async () =
   const rec = JSON.parse((await cli(['node', 'add', p.id, '--recorder', '--json'])).stdout);
   await cli(['connect', p.id, src.id, rec.id]);
   await cli(['profile', 'on', p.id]);
-  const res = await cli(['record', p.id, rec.id, '--ms', '700', '-o', 'cli-rec.wav']);
+  const res = await cli(['debug', 'record', p.id, rec.id, '--ms', '700', '-o', 'cli-rec.wav']);
   assert.match(res.stdout, /saved .*cli-rec\.wav/);
   await cli(['profile', 'rm', p.id, '-y']);
 });

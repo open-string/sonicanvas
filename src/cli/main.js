@@ -190,9 +190,9 @@ hardware & audio tools:
   graph [profile] [--json] 当前音频流拓扑图（节点/连线 + 录音来源/播放去向）
   hardware [--json]        audio core status
   sysroute <profile> [--off]   捕获系统音频（切环回设备并自动接线）
-  tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]
-  tap <profile> [--json]   每节点 in/out 电平
-  record <profile> <recorderNode> [--ms 3000] [-o out.wav]
+  debug tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]   测试音注入
+  debug tap <profile> [--json]          每节点 in/out 电平
+  debug record <profile> <recorderNode> [--ms 3000] [-o out.wav]
   dsp-test                 Swift 核进程内图执行自检（混音/滤波/静音）
   migrate-config [--dry-run] [--home DIR]  旧版 v1/v2 配置一次性升级（引擎不再内嵌迁移链）
   doctor                   full end-to-end self test
@@ -587,44 +587,47 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     if (!apps.some((x) => x.recording || x.playing) && !physical.inputs.some((x) => x.inputMuted)) console.log('  (无活动音频流)');
   },
 
-  async tone({ words, flags }) {
-    const [key] = words;
-    if (!key) throw new Error('usage: wavway tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]');
-    const res = await api('/api/audio/tone', {
-      method: 'POST',
-      body: {
-        profileId: key,
-        freq: Number(flags.freq || 440),
-        ms: Number(flags.ms || 1000),
-        amp: Number(flags.amp || 0.9),
-      },
-    });
-    console.log(`tone ${res.freq}Hz / ${res.ms}ms -> ${key} (via audio core)`);
-  },
+  /** 调试/排障工具组（原 tone/tap/record 三个顶层命令归并于此 —— 开发者面收敛）。 */
+  debug: {
+    async tone({ words, flags }) {
+      const [key] = words;
+      if (!key) throw new Error('usage: wavway debug tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]');
+      const res = await api('/api/audio/tone', {
+        method: 'POST',
+        body: {
+          profileId: key,
+          freq: Number(flags.freq || 440),
+          ms: Number(flags.ms || 1000),
+          amp: Number(flags.amp || 0.9),
+        },
+      });
+      console.log(`tone ${res.freq}Hz / ${res.ms}ms -> ${key} (via audio core)`);
+    },
 
-  async tap({ words, flags }) {
-    const [key] = words;
-    if (!key) throw new Error('usage: wavway tap <profile> [--json]');
-    const tap = await api(`/api/audio/tap/${encodeURIComponent(key)}`);
-    if (flags.json) return console.log(JSON.stringify(tap, null, 2));
-    console.log(`profile: ${key}`);
-    for (const n of Object.values(tap.nodes)) {
-      console.log(`  ${n.kind.padEnd(12)} in=${n.in.toFixed(4)} out=${n.out.toFixed(4)}`);
-    }
-  },
+    async tap({ words, flags }) {
+      const [key] = words;
+      if (!key) throw new Error('usage: wavway debug tap <profile> [--json]');
+      const tap = await api(`/api/audio/tap/${encodeURIComponent(key)}`);
+      if (flags.json) return console.log(JSON.stringify(tap, null, 2));
+      console.log(`profile: ${key}`);
+      for (const n of Object.values(tap.nodes)) {
+        console.log(`  ${n.kind.padEnd(12)} in=${n.in.toFixed(4)} out=${n.out.toFixed(4)}`);
+      }
+    },
 
-  async record({ words, flags }) {
-    const [key, nodeKey] = words;
-    if (!key || !nodeKey) throw new Error('usage: wavway record <profile> <recorderNode> [--ms 3000] [-o out.wav]');
-    const ms = Number(flags.ms || 3000);
-    const started = await api('/api/record/start', { method: 'POST', body: { nodeId: nodeKey } });
-    console.log(`recording ${started.channels}ch from node ${started.nodeId} for ${ms}ms…`);
-    await new Promise((r) => setTimeout(r, ms));
-    const file = flags.o || flags.out || `wavway-${Date.now()}.wav`;
-    const res = await api('/api/record/stop', { method: 'POST', body: { nodeId: started.nodeId, file } });
-    if (flags.json) return console.log(JSON.stringify({ ...res, wav: res.wav }, null, 2));
-    if (!res.wav) throw new Error('no WAV written (pass -o <file>)');
-    console.log(`saved ${res.wav.file} — ${res.wav.frames} frames, ${res.wav.ms} ms, ${res.wav.channels}ch @ ${res.wav.rate}Hz`);
+    async record({ words, flags }) {
+      const [key, nodeKey] = words;
+      if (!key || !nodeKey) throw new Error('usage: wavway debug record <profile> <recorderNode> [--ms 3000] [-o out.wav]');
+      const ms = Number(flags.ms || 3000);
+      const started = await api('/api/record/start', { method: 'POST', body: { nodeId: nodeKey } });
+      console.log(`recording ${started.channels}ch from node ${started.nodeId} for ${ms}ms…`);
+      await new Promise((r) => setTimeout(r, ms));
+      const file = flags.o || flags.out || `wavway-${Date.now()}.wav`;
+      const res = await api('/api/record/stop', { method: 'POST', body: { nodeId: started.nodeId, file } });
+      if (flags.json) return console.log(JSON.stringify({ ...res, wav: res.wav }, null, 2));
+      if (!res.wav) throw new Error('no WAV written (pass -o <file>)');
+      console.log(`saved ${res.wav.file} — ${res.wav.frames} frames, ${res.wav.ms} ms, ${res.wav.channels}ch @ ${res.wav.rate}Hz`);
+    },
   },
 
   /** 一次性升级旧版（v1/v2）config.json → 当前版本（离线操作；引擎运行时已不内嵌迁移链）。 */

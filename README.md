@@ -91,7 +91,7 @@ wavway node set <profile> <node> [--volume|--mute|--mono|--type|--freq|--x|--y|-
 wavway connect <profile> <fromNode[:ch]> <toNode[:ch]>     省略 :ch 时按声道自动对齐（mixer 扇出）
 wavway disconnect <profile> <fromNode[:ch]> <toNode[:ch]>
 wavway sysroute <profile> [--off]   捕获系统音频（环回优先自研驱动卡——无卡时自动创建专用卡，BlackHole 回退；切环回 + 自动接线 + 激活该 Profile）
-wavway tone <profile> | tap <profile> | record <profile> <recorderNode> [-o out.wav]   （需生效中）
+wavway debug tone|tap|record …   测试音注入 / 每节点电平 / 录制排障（原三个顶层命令归并；需生效中）
 wavway graph [profile] [--json]   当前音频流拓扑图（节点/连线 + 录音来源/播放去向归因）
 wavway physical | apps | hardware | dsp-test | doctor
 ```
