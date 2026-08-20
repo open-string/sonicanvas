@@ -424,8 +424,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 /* 选中 = 强调蓝 + 加粗 + 辉光（与类型色/静音态彻底区分）；
    静音+选中 = 蓝色但保持半透明 —— 选中态和静音态同时可读（此前 opacity:1 把
    静音线恢复成原色加粗，与普通连线无法区分） */
-.flow-g.selected .flow-path { stroke: var(--accent) !important; stroke-width: 4; opacity: 1; }
-.flow-g.selected .flow-glow { stroke: var(--accent) !important; opacity: 0.55 !important; stroke-width: 10; }
+.flow-g.selected .flow-path { stroke: var(--accent) !important; stroke-width: 4 !important; opacity: 1; }
+.flow-g.selected .flow-glow { stroke: var(--accent) !important; opacity: 0.55 !important; stroke-width: 10 !important; }
 .flow-g.selected.line-muted .flow-path { opacity: 0.5; }
 /* 选中态只加粗可见线条 —— 不给 .flow-hit 上色（14px 宽的命中区会显示成大矩形框） */
 .card, .pnode { cursor: default; }

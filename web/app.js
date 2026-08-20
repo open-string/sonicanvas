@@ -553,27 +553,67 @@ function renderProfileActions() {
     </label>`;
 }
 
+/* renderMain：节点 DOM retained 化（NodePool）——画布 shell（滚动容器/field/连线 svg/添加钮）
+ * 只在缺失时构建；节点卡片按 node.id 键控（上次渲染的 HTML 串比对），未变化的卡片
+ * 跨渲染原样保留，只有内容变化的卡片被替换、消失的被移除、新增的按序插入。
+ * SSE 高频刷新不再整块 innerHTML 重建：卡片悬停/拖拽中的 DOM 状态、电平动画相位、
+ * 滚动位置天然保留；连线 EdgePool 也不再被 svg 重建打断（自愈路径仍保留作兜底）。 */
+const nodeHtmlCache = new Map(); // node.id → 上次渲染的卡片 HTML 串
+
 function renderMain() {
   const main = $('#main');
   const p = selectedProfile();
-  if (!p) { main.innerHTML = emptyStateHtml(); return; }
+  if (!p) { main.innerHTML = emptyStateHtml(); nodeHtmlCache.clear(); return; }
   const nodes = visibleNodes(p);
-  const sources = nodes.filter((n) => n.type === 'source');
-  const processors = nodes.filter((n) => n.type === 'processor');
-  const outputs = nodes.filter((n) => n.type === 'output');
-  const cards = nodes.filter((n) => n.type === 'soundcard');
-  main.innerHTML = `
-    <div id="canvas-scroll">
-      <div id="field" ${isActive(p) ? '' : 'class="profile-off"'}>
-        <svg class="flow-svg" id="flow-svg" aria-hidden="true"></svg>
-        ${sources.map((n) => sourceCardHtml(n, p)).join('')}
-        ${processors.map((n) => procNodeHtml(n)).join('')}
-        ${outputs.map((n) => outputCardHtml(n)).join('')}
-        ${cards.map((n) => soundcardCardHtml(n)).join('')}
-        ${nodes.length ? '' : canvasEmptyHtml()}
+  let field = $('#field');
+  if (!field) {
+    main.innerHTML = `
+      <div id="canvas-scroll">
+        <div id="field" ${isActive(p) ? '' : 'class="profile-off"'}>
+          <svg class="flow-svg" id="flow-svg" aria-hidden="true"></svg>
+        </div>
       </div>
-    </div>
-    <button class="fab" data-action="open-add">${ICON.plus} ${t('common.add')}</button>`;
+      <button class="fab" data-action="open-add">${ICON.plus} ${t('common.add')}</button>`;
+    field = $('#field');
+    nodeHtmlCache.clear();
+  } else {
+    field.classList.toggle('profile-off', !isActive(p));
+  }
+  const fab = main.querySelector('.fab');
+  if (fab) fab.innerHTML = `${ICON.plus} ${t('common.add')}`; // 语言切换时刷新（钮本体保留）
+  const cardHtml = (n) => n.type === 'source' ? sourceCardHtml(n, p)
+    : n.type === 'processor' ? procNodeHtml(n)
+    : n.type === 'output' ? outputCardHtml(n)
+    : soundcardCardHtml(n);
+  // 1) 移除消失的卡片
+  for (const el of [...field.querySelectorAll('.card[data-node], .pnode[data-node]')]) {
+    if (!nodes.some((n) => n.id === el.dataset.node)) {
+      el.remove();
+      nodeHtmlCache.delete(el.dataset.node);
+    }
+  }
+  // 2) 空场景提示按需增删
+  const emptyEl = field.querySelector('.canvas-empty');
+  if (nodes.length && emptyEl) emptyEl.remove();
+  if (!nodes.length && !emptyEl) field.insertAdjacentHTML('beforeend', canvasEmptyHtml());
+  // 3) 按序更新/插入（svg 恒在最前；DOM 顺序跟随 nodes，位置未变的元素零操作）
+  const tpl = document.createElement('template');
+  let cursor = field.querySelector('#flow-svg');
+  for (const n of nodes) {
+    const html = cardHtml(n);
+    const el = field.querySelector(`.card[data-node="${n.id}"], .pnode[data-node="${n.id}"]`);
+    if (el && nodeHtmlCache.get(n.id) === html) {
+      if (el.previousElementSibling !== cursor) cursor.after(el);
+      cursor = el;
+      continue;
+    }
+    tpl.innerHTML = html;
+    const fresh = tpl.content.firstElementChild;
+    if (el) el.remove();
+    cursor.after(fresh);
+    cursor = fresh;
+    nodeHtmlCache.set(n.id, html);
+  }
 }
 
 function canvasEmptyHtml() {
