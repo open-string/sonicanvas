@@ -9,8 +9,6 @@ import {
   createProfile,
   inPortCount,
   outPortCount,
-  migrateDevice,
-  migrateProfileV2,
   edgeKey,
   nodeKey,
 } from '../src/core/model.js';
@@ -261,109 +259,7 @@ test('engine: auto 节点被用户连线即「采纳」（置 pinned），remove
   assert.equal(e.isUserHidden(p.id, 'input|hw_mic_in', 0), false, 'TTL=0 视为过期（活动仍在则恢复显示）');
 });
 
-/* ---------------- 迁移 ---------------- */
-
-test('migration: v1 device（channelMap/monitor）→ v3 profile 图（mixer 单输出）', () => {
-  const legacy = {
-    id: 'vd_legacy',
-    name: 'Legacy Mix',
-    channels: 2,
-    enabled: true,
-    sources: [
-      { id: 'src_mic', kind: 'input', ref: { id: 'hw_mic', name: 'Mic' }, channels: 2, volume: 0.5, muted: false, mono: false, passThru: true, channelMap: [1, -1] },
-      { id: 'src_app', kind: 'application', ref: { id: 'app:Music', name: 'Music', muteOriginal: true }, channels: 2, volume: 1, muted: false, mono: false, passThru: true },
-      { id: 'src_vd', kind: 'virtual-device', ref: { id: 'vd_x', name: 'Other' }, channels: 2, volume: 1, muted: false, mono: false, passThru: true },
-    ],
-    outputs: [{ id: 'out_1', ref: { id: 'hw_spk', name: 'Speakers' }, volume: 0.8, muted: false }],
-    monitor: { deviceId: 'hw_hp', volume: 0.6, muted: false },
-  };
-  const p = migrateDevice(legacy);
-  assert.equal(p.id, 'vd_legacy', 'profile id 保持稳定');
-  const mixers = p.nodes.filter((n) => n.kind === 'mixer');
-  assert.equal(mixers.length, 1);
-  assert.equal(mixers[0].channels, 1, '迁移后 mixer 单输出端口');
-  const inputs = p.nodes.filter((n) => n.kind === 'input');
-  const apps = p.nodes.filter((n) => n.kind === 'application');
-  const devices = p.nodes.filter((n) => n.kind === 'device');
-  assert.equal(inputs.length, 1);
-  assert.equal(apps.length, 1);
-  assert.equal(apps[0].ref.muteOriginal, true);
-  assert.equal(devices.length, 2, '输出 + 监听各一个输出节点');
-
-  // channelMap [1,-1]: src ch0 → mixer in1，src ch1 断开
-  const micEdges = p.edges.filter((e2) => e2.from.node === inputs[0].id);
-  assert.equal(micEdges.length, 1);
-  assert.equal(micEdges[0].to.node, mixers[0].id);
-  assert.equal(micEdges[0].to.ch, 1);
-  // mixer 单输出 → 每个输出节点 1 条连线
-  assert.equal(p.edges.filter((e2) => e2.from.node === mixers[0].id).length, 2);
-});
-
-test('migration: v2 → v3（virtual→device、双向 capture 拆分、mixer 单输出）', () => {
-  const v2 = {
-    id: 'prf_x', name: 'V2', enabled: true, createdAt: 1, updatedAt: 2,
-    nodes: [
-      { id: 'nd_app', type: 'source', kind: 'application', ref: { id: 'app:Music', name: 'Music' }, channels: 2, inChannels: 2, params: { volume: 1, muted: false } },
-      { id: 'nd_virt', type: 'processor', kind: 'virtual', ref: { id: 'hw_blackhole_out', name: 'BH (Output)' }, channels: 2, inChannels: 2, params: { volume: 1, muted: false, name: 'Loop' } },
-      { id: 'nd_dev', type: 'output', kind: 'device', ref: { id: 'hw_blackhole_out', name: 'BH (Output)' }, channels: 2, inChannels: 0, params: { volume: 1, muted: false, capture: true, captureChannels: 2, captureRef: { id: 'hw_blackhole_in', name: 'BH (Input)' } } },
-      { id: 'nd_mix', type: 'processor', kind: 'mixer', ref: null, channels: 2, inChannels: 2, params: { volume: 1, muted: false, name: 'M' } },
-    ],
-    edges: [
-      { id: 'ed_1', from: { node: 'nd_app', ch: 0 }, to: { node: 'nd_virt', ch: 0 } },
-      { id: 'ed_2', from: { node: 'nd_dev', ch: 0 }, to: { node: 'nd_mix', ch: 0 } },
-      { id: 'ed_3', from: { node: 'nd_mix', ch: 1 }, to: { node: 'nd_dev', ch: 0 } },
-    ],
-  };
-  const p = migrateProfileV2(JSON.parse(JSON.stringify(v2)));
-  assert.equal(p.nodes.filter((n) => n.kind === 'virtual').length, 0, 'virtual 节点消失');
-  assert.equal(p.nodes.filter((n) => n.kind === 'device').length, 2, 'virtual→device + 原 device 播放侧');
-  const capIn = p.nodes.find((n) => n.kind === 'input');
-  assert.ok(capIn && capIn.ref.id === 'hw_blackhole_in', '双向设备拆出采集 input 节点');
-  const mix = p.nodes.find((n) => n.kind === 'mixer');
-  assert.equal(mix.channels, 1);
-  assert.deepEqual(mix.params.inputGains, [1, 1]);
-  // 原 dev capture 出端口的连线改指 input 节点；mixer ch1 出边被裁剪（单输出）
-  const rewired = p.edges.find((e) => e.from.node === capIn.id);
-  assert.ok(rewired && rewired.to.node === 'nd_mix');
-  assert.ok(!p.edges.some((e) => e.from.node === 'nd_mix' && e.from.ch === 1));
-});
-
-test('engine: v1 config.json 加载时自动迁移并持久化为 v3', () => {
-  const home = tempHome();
-  writeFileSync(
-    join(home, 'config.json'),
-    JSON.stringify({
-      version: 1,
-      devices: [{ id: 'vd_old', name: 'Old', channels: 2, sources: [], outputs: [], monitor: { deviceId: null } }],
-      meta: { systemAudioActive: false },
-    })
-  );
-  const e = new RoutingEngine({ home });
-  assert.ok(e.resolveProfile('Old'), 'v1 设备迁移为 profile');
-  assert.equal(e.snapshot().version, 3);
-  e.flushSync();
-  const saved = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
-  assert.equal(saved.version, 3);
-  assert.ok(Array.isArray(saved.profiles));
-  rmSync(home, { recursive: true, force: true });
-});
-
-test('engine: v2 config 加载时迁移 + 首个 enabled Profile 成为生效 Profile', () => {
-  const home = tempHome();
-  const v2 = {
-    version: 2,
-    profiles: [
-      { id: 'prf_a', name: 'A', enabled: false, nodes: [], edges: [], createdAt: 1, updatedAt: 1 },
-      { id: 'prf_b', name: 'B', enabled: true, nodes: [], edges: [], createdAt: 1, updatedAt: 1 },
-    ],
-    meta: {},
-  };
-  writeFileSync(join(home, 'config.json'), JSON.stringify(v2));
-  const e = new RoutingEngine({ home });
-  assert.equal(e.activeProfileId, 'prf_b', '首个 enabled 迁移为 activeProfileId');
-  assert.equal(e.getProfile('prf_a').enabled, false, 'enabled 字段不再被引擎使用（保留原值）');
-  rmSync(home, { recursive: true, force: true });
-});
+/* 迁移用例已移至 test/migrate.test.js（迁移链下沉 legacy-migrate.js，运行时只加载当前版本） */
 
 /* ---------------- 持久化（v3 原生） ---------------- */
 

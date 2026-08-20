@@ -8,7 +8,6 @@ import {
   inPortCount,
   outPortCount,
   pruneEdges,
-  migrateState,
   nodeKey,
   FILTER_TYPES,
   defaultInputGains,
@@ -48,16 +47,18 @@ export class RoutingEngine extends EventEmitter {
 
     if (this.store) {
       const state = this.store.load();
-      if ((state.version === CONFIG_VERSION || Array.isArray(state.profiles)) && Array.isArray(state.profiles)) {
+      // 运行时只加载当前版本：旧格式（v1 devices / v2 profiles）直接报错指路，
+      // 不再内嵌迁移链（一次性工具 `wavway migrate-config` 负责，见 legacy-migrate.js）。
+      const hasLegacyContent = (Array.isArray(state.devices) && state.devices.length > 0)
+        || (Array.isArray(state.profiles) && state.profiles.length > 0 && state.version !== CONFIG_VERSION);
+      if (hasLegacyContent) {
+        throw new Error(`配置文件为旧版格式（v1/v2），拒绝加载以避免覆盖：请先运行 wavway migrate-config 升级（目录：${this.home}）`);
+      }
+      if (state.version === CONFIG_VERSION && Array.isArray(state.profiles)) {
         for (const p of state.profiles) {
           if (p && p.id && Array.isArray(p.nodes) && Array.isArray(p.edges)) this.profiles.set(p.id, p);
         }
         if (state.meta && typeof state.meta === 'object') this.meta = state.meta;
-        if (state.version !== CONFIG_VERSION) this._migrateIn(state);
-      } else if (Array.isArray(state.devices)) {
-        const migrated = migrateState(state);
-        for (const p of migrated.profiles) this.profiles.set(p.id, p);
-        this.meta = migrated.meta;
       }
       // 清理遗留的送音连线（指向应用输入端口的边 —— 直连不可实现，已整体禁用）
       let pruned = false;
@@ -74,16 +75,6 @@ export class RoutingEngine extends EventEmitter {
     this._saveTimer = null;
   }
 
-  /** v2/v1 存量 → v3 语义（虚拟节点、双向设备拆分、mixer 单输出），并解析 activeProfileId。 */
-  _migrateIn(state) {
-    const migrated = migrateState({ profiles: [...this.profiles.values()], meta: this.meta });
-    this.profiles = new Map(migrated.profiles.map((p) => [p.id, p]));
-    if (!this.meta.activeProfileId) {
-      const firstEnabled = state.profiles?.find?.((p) => p && p.enabled !== false);
-      if (firstEnabled) this.meta.activeProfileId = firstEnabled.id;
-    }
-    if (this.store) this.store.save(this.snapshot());
-  }
 
   /* ---------------- 生效 Profile（全局唯一） ---------------- */
 

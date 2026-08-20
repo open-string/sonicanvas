@@ -194,6 +194,7 @@ hardware & audio tools:
   tap <profile> [--json]   每节点 in/out 电平
   record <profile> <recorderNode> [--ms 3000] [-o out.wav]
   dsp-test                 Swift 核进程内图执行自检（混音/滤波/静音）
+  migrate-config [--dry-run] [--home DIR]  旧版 v1/v2 配置一次性升级（引擎不再内嵌迁移链）
   doctor                   full end-to-end self test
 
 <profile> 匹配 id/前缀/名称；<node> 匹配 id/前缀/序号/名称；:ch 为 1 起始声道号。
@@ -624,6 +625,19 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     if (flags.json) return console.log(JSON.stringify({ ...res, wav: res.wav }, null, 2));
     if (!res.wav) throw new Error('no WAV written (pass -o <file>)');
     console.log(`saved ${res.wav.file} — ${res.wav.frames} frames, ${res.wav.ms} ms, ${res.wav.channels}ch @ ${res.wav.rate}Hz`);
+  },
+
+  /** 一次性升级旧版（v1/v2）config.json → 当前版本（离线操作；引擎运行时已不内嵌迁移链）。 */
+  async 'migrate-config'({ flags }) {
+    const home = flags.home || process.env.WAVWAY_HOME || join(homedir(), '.wavway');
+    const { migrateConfigFile, detectConfigVersion } = await import('../core/legacy-migrate.js');
+    const res = migrateConfigFile(home, { dryRun: !!flags['dry-run'] });
+    void detectConfigVersion;
+    if (res.status === 'current') return console.log(`config 已是当前版本（${res.profiles} 个 Profile）— 无需迁移`);
+    if (res.status === 'empty') return console.log(`未找到配置（${home}）— 无需迁移`);
+    console.log(`${res.from} → v3 迁移${flags['dry-run'] ? '（dry-run，未写回）' : '完成，已写回'}：`
+      + `${res.profiles} Profile / ${res.nodes} 节点 / ${res.edges} 连线`
+      + `${res.activeProfileId ? `，生效 Profile：${res.activeProfileId}` : ''}`);
   },
 
   /** Swift 核进程内图执行自检：验证真实 DSP（不经过 JS）。 */
