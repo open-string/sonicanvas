@@ -467,6 +467,33 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .port.can-conn .pd { box-shadow: 0 0 0 4px rgba(76, 141, 255, 0.25); border-color: var(--accent); animation: pulse-o 1.2s infinite; }
 .port.sticky .pd { box-shadow: 0 0 0 4px rgba(76, 141, 255, 0.35); border-color: var(--accent); }
 .port-more { font-size: 9px; color: var(--text-3); font-family: var(--mono); }
+/* 紧凑端口网格（>8 通道）：4 列圆点换行，通道号进 title 提示 —— 多通道声卡不撑高卡片 */
+.ports.compact { display: grid; grid-template-columns: repeat(4, max-content); gap: 5px 7px; }
+.ports.compact .port { gap: 0; }
+.ports.compact .port .pl { display: none; }
+
+/* 节点搜索定位（⌘F） */
+.node-search {
+  position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 95; width: 340px;
+  background: var(--overlay); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: var(--shadow-2); padding: 6px; display: none;
+}
+.ns-input {
+  width: 100%; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 7px;
+  background: var(--surface); color: var(--text); font: 13px var(--font); outline: none;
+}
+.ns-input:focus { border-color: var(--accent); }
+.ns-list { margin-top: 5px; max-height: 280px; overflow-y: auto; }
+.ns-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 12.5px;
+}
+.ns-row:hover, .ns-row.active { background: var(--tile-bg); }
+.ns-row.active { outline: 1px solid var(--line-strong); }
+.ns-kind { font-size: 10.5px; color: var(--text-3); flex: none; }
+.ns-none { padding: 10px; color: var(--text-3); font-size: 12px; text-align: center; }
+@keyframes node-flash { 0% { box-shadow: 0 0 0 3px var(--accent), var(--shadow-1); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.card.flash, .pnode.flash { animation: node-flash 0.9s ease-out; }
 
 /* ================= 卡片内部结构 ================= */
 

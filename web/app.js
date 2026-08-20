@@ -481,6 +481,144 @@ async function deleteSelection() {
   setSelection(null);
 }
 
+/** 键盘微移选中节点（方向键；1px / Shift 10px）：本地即时位移 + PATCH 持久化。 */
+async function nudgeSelection(dx, dy) {
+  const p = selectedProfile();
+  if (!p) return;
+  const moves = [];
+  for (const id of selection.nodes) {
+    const n = p.nodes.find((x) => x.id === id);
+    if (!n) continue;
+    n.x = Math.max(0, Math.round((n.x ?? 0) + dx));
+    n.y = Math.max(0, Math.round((n.y ?? 0) + dy));
+    const el = $(`.card[data-node="${id}"], .pnode[data-node="${id}"]`);
+    if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
+    moves.push({ id, x: n.x, y: n.y });
+  }
+  if (!moves.length) return;
+  drawFlows();
+  await Promise.all(moves.map((m) =>
+    api('PATCH', `/api/profiles/${p.id}/nodes/${m.id}`, { x: m.x, y: m.y }).catch(() => {})));
+}
+
+/** ⌘D 复制选中节点：仅处理器（mixer/filter/recorder/plugin —— 设备/应用/声卡
+ *  同 ref 唯一不可复制）。插件节点连当前参数一并复制；副本落位偏移 +44px 并选中。 */
+async function duplicateSelection() {
+  const p = selectedProfile();
+  if (!p) return;
+  const nodes = [...selection.nodes].map((id) => p.nodes.find((n) => n.id === id)).filter((n) => n?.type === 'processor');
+  if (!nodes.length) { toast(t('toast.dupOnlyProcessors')); return; }
+  await doAction(async () => {
+    const created = [];
+    for (const n of nodes) {
+      const spot = placeFree(p, (n.x ?? 0) + 44, (n.y ?? 0) + 44);
+      const spec = { kind: n.kind, x: spot.x, y: spot.y };
+      if (n.kind === 'mixer') spec.inChannels = n.inChannels;
+      if (n.kind === 'filter') spec.channels = n.channels;
+      if (n.kind === 'recorder') spec.inChannels = n.inChannels;
+      if (n.kind === 'plugin') {
+        spec.ref = n.ref; // createNode 兼容 spec.ref（插件身份：format/id/path）
+        spec.pluginParams = n.params?.pluginParams;
+        spec.inChannels = n.inChannels;
+        spec.channels = n.channels;
+      }
+      const base = n.kind === 'plugin' ? n.ref?.name : n.params?.name;
+      if (base) spec.name = `${base}${t('common.copySuffix')}`;
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
+      created.push(node.id);
+    }
+    setSelection({ nodes: new Set(created), edges: new Set() });
+    toast(t('toast.duplicated', { n: created.length }));
+    await refreshProfiles();
+  });
+}
+
+/* ---------------- 节点搜索定位（⌘F）：过滤当前 Profile → 居中 + 选中 ---------------- */
+
+let nodeSearchIdx = 0;
+
+function openNodeSearch() {
+  const p = selectedProfile();
+  if (!p) return;
+  let box = $('#node-search');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'node-search';
+    box.className = 'node-search';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', t('search.aria'));
+    box.innerHTML = `
+      <input type="text" class="ns-input" placeholder="${t('search.placeholder')}" aria-label="${t('search.placeholder')}" />
+      <div class="ns-list" role="listbox"></div>`;
+    document.body.appendChild(box);
+    const input = box.querySelector('.ns-input');
+    input.addEventListener('input', () => renderNodeSearchList());
+    input.addEventListener('keydown', (ev) => {
+      const rows = [...box.querySelectorAll('.ns-row')];
+      if (ev.key === 'Escape') { ev.stopPropagation(); closeNodeSearch(); return; }
+      if (!rows.length) return;
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        nodeSearchIdx = (nodeSearchIdx + (ev.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length;
+        rows.forEach((r, i) => r.classList.toggle('active', i === nodeSearchIdx));
+        rows[nodeSearchIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        locateNode(rows[nodeSearchIdx]?.dataset.node);
+        closeNodeSearch();
+      }
+    });
+    box.addEventListener('click', (ev) => {
+      const row = ev.target.closest('.ns-row');
+      if (row) { locateNode(row.dataset.node); closeNodeSearch(); }
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      const b = $('#node-search');
+      if (b && b.style.display === 'block' && !b.contains(ev.target) && ev.target !== document.body) closeNodeSearch();
+    }, true);
+  }
+  nodeSearchIdx = 0;
+  box.querySelector('.ns-input').value = '';
+  renderNodeSearchList();
+  box.style.display = 'block';
+  box.querySelector('.ns-input').focus();
+}
+
+function closeNodeSearch() { const b = $('#node-search'); if (b) b.style.display = 'none'; }
+
+function renderNodeSearchList() {
+  const box = $('#node-search');
+  const p = selectedProfile();
+  const list = box?.querySelector('.ns-list');
+  if (!box || !list) return;
+  const q = box.querySelector('.ns-input').value.trim().toLowerCase();
+  if (!p) { list.innerHTML = ''; return; }
+  const nodes = visibleNodes(p).filter((n) => !q || nodeLabel(n).toLowerCase().includes(q)).slice(0, 9);
+  list.innerHTML = nodes.length
+    ? nodes.map((n, i) => `<div class="ns-row${i === nodeSearchIdx ? ' active' : ''}" role="option" data-node="${n.id}">${esc(nodeLabel(n))}<span class="ns-kind">${t(`kind.${n.kind}`)}</span></div>`).join('')
+    : `<div class="ns-none">${t('search.none')}</div>`;
+}
+
+/** 搜索定位：视口平滑滚动到节点中心 + 选中 + 高亮闪一下。 */
+function locateNode(id) {
+  const p = selectedProfile();
+  const n = p?.nodes.find((x) => x.id === id);
+  const el = $(`.card[data-node="${id}"], .pnode[data-node="${id}"]`);
+  if (!n || !el) return;
+  const sc = $('#canvas-scroll');
+  if (sc) {
+    const s = nodeSize(n);
+    sc.scrollTo({
+      left: Math.max(0, ((n.x ?? 0) + s.w / 2) * canvasZoom - sc.clientWidth / 2),
+      top: Math.max(0, ((n.y ?? 0) + s.h / 2) * canvasZoom - sc.clientHeight / 2),
+      behavior: 'smooth',
+    });
+  }
+  setSelection({ nodes: new Set([id]), edges: new Set() });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 900);
+}
+
 function bindCanvasScroll() {
   const sc = $('#canvas-scroll');
   if (!sc || sc._flowBound) return;
@@ -605,22 +743,24 @@ function canvasEmptyHtml() {
 
 /* ---------- 端口 ---------- */
 
-const MAX_GUI_PORTS = 16;
+const MAX_GUI_PORTS = 16; // 录音归因端口上限（录音应用的实际通道输入端口数封顶，防巨型卡片）
 
+/** 端口渲染：≤8 通道逐声道一列（带悬停标签）；>8 切紧凑网格（4 列圆点，
+ *  通道号进 title 提示）——多通道声卡（最高 64）不再撑出巨型卡片。
+ *  连线/锚定/markConnected 语义不变（仍是逐声道按钮）。 */
 function portsHtml(node, dir) {
   const total = dir === 'in' ? inPorts(node) : outPorts(node);
   if (total <= 0) return '';
-  const shown = Math.min(total, MAX_GUI_PORTS);
+  const compact = total > 8;
   let html = '';
-  for (let c = 0; c < shown; c++) {
+  for (let c = 0; c < total; c++) {
     html += `
     <button class="port dir-${dir}" data-port="${node.id}:${dir}:${c}" data-node="${node.id}" data-dir="${dir}" data-ch="${c}"
       title="${t(dir === 'out' ? 'port.out' : 'port.in', { label: portLabel(total, c) })}" aria-label="${esc(t(dir === 'out' ? 'port.ariaOut' : 'port.ariaIn', { node: nodeLabel(node), label: portLabel(total, c) }))}">
       <span class="pd"></span><span class="pl">${portLabel(total, c)}</span>
     </button>`;
   }
-  if (total > shown) html += `<span class="port-more" title="${t('port.more', { n: total - shown })}">+${total - shown}</span>`;
-  return `<div class="ports pr-${dir}" data-ports="${node.id}:${dir}">${html}</div>`;
+  return `<div class="ports pr-${dir}${compact ? ' compact' : ''}" data-ports="${node.id}:${dir}">${html}</div>`;
 }
 
 /** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
@@ -2437,6 +2577,49 @@ document.addEventListener('click', async (e) => {
     if (popover?.kind === 'profile') renderProfilePopover('new');
     return;
   }
+  if (action === 'prf-export') {
+    const target = state.profiles.find((x) => x.id === el.dataset.id);
+    if (!target) return;
+    await doAction(async () => {
+      const res = await fetch(`/api/profiles/${target.id}/export`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `wavway-${target.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast(t('toast.exported', { name: esc(target.name) }));
+    });
+    return;
+  }
+  if (action === 'prf-import') {
+    // 导入配置：原生文件选择（wavway 导出 JSON）→ POST 重建为新 Profile
+    let input = $('#prf-import-input');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'prf-import-input';
+      input.accept = 'application/json,.json';
+      input.style.display = 'none';
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        await doAction(async () => {
+          const payload = JSON.parse(await file.text());
+          const created = await api('POST', '/api/profiles/import', { profile: payload.profile || payload });
+          state.selectedId = created.id;
+          toast(t('toast.imported', { name: esc(created.name) }));
+          await refreshProfiles();
+          render();
+        });
+      });
+      document.body.appendChild(input);
+    }
+    input.click();
+    return;
+  }
   if (action === 'prf-select') {
     const row = el.closest('.pr-row');
     if (row && row.dataset.id !== state.selectedId) {
@@ -2996,6 +3179,35 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     deleteSelection();
   }
+  // 方向键微移选中节点（1px，Shift = 10px；与拖拽同一持久化路径，600ms 内合并为一步撤销）
+  if (!e.metaKey && !e.ctrlKey && !e.altKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    if (popover || !selection.nodes.size) return; // 无选中不劫持（方向键保留给滚动）
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+    const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+    nudgeSelection(dx, dy);
+    return;
+  }
+  // ⌘D 复制选中节点（混音器/滤波器/录音机/插件可复制；设备/应用/声卡同 ref 唯一，不支持）
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'd' || e.key === 'D')) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    if (popover) return;
+    e.preventDefault();
+    duplicateSelection();
+    return;
+  }
+  // ⌘F 节点搜索定位：过滤当前 Profile 节点 → Enter 居中并选中
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+    const t0 = e.target;
+    if (t0 && t0.matches?.('input, select, textarea') && !t0.closest('#node-search')) return;
+    e.preventDefault();
+    openNodeSearch();
+    return;
+  }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"]') && !e.target.matches('button,li')) {
     e.preventDefault();
     e.target.click();
@@ -3069,6 +3281,7 @@ function renderProfilePopover(view, el = popover?.el) {
         <span class="pr-name">${esc(p.name)}</span>
         <span class="pr-meta">${t('profile.meta', { n: p.nodes.length, m: p.edges.length })}</span>
         <span class="pr-acts">
+          <button class="btn icon ghost" data-action="prf-export" data-id="${p.id}" aria-label="${t('profile.export')}" title="${t('profile.export')}">${tiny(ICON.download, 13)}</button>
           <button class="btn icon ghost" data-action="prf-rename" data-id="${p.id}" aria-label="${t('profile.rename')}" title="${t('profile.rename')}">${tiny(ICON.pencil, 13)}</button>
           <button class="btn icon ghost danger" data-action="delete-profile" data-id="${p.id}" aria-label="${t('profile.delete')}" title="${t('profile.delete')}">${tiny(ICON.trash, 13)}</button>
         </span>
@@ -3079,6 +3292,7 @@ function renderProfilePopover(view, el = popover?.el) {
     <div class="pop-body">${rows || `<div class="pop-empty">${t('profile.empty')}</div>`}</div>
     <div class="pop-foot">
       <button class="btn sm block" data-action="prf-new">${ICON.plus} ${t('profile.new')}</button>
+      <button class="btn sm block" data-action="prf-import">${ICON.upload} ${t('profile.import')}</button>
     </div>`;
 }
 

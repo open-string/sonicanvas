@@ -81,6 +81,14 @@ const ROUTES = [
   ['PATCH', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.updateProfile(c.params[0], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.removeProfile(c.params[0]))],
   ['POST', /^\/api\/profiles\/([^/]+)\/activate$/, (c) => ok(c.engine.activate(c.params[0]))],
+  // Profile 导出/导入（JSON 文件分享）：导出为原始 JSON（非 {ok,data} 信封，GUI blob 下载）；
+  // 导入重建为新 Profile（id 全部重生成、重名加序号）—— body {profile:{name,nodes,edges}}
+  ['GET', /^\/api\/profiles\/([^/]+)\/export$/, (c) => {
+    const p = c.profile();
+    const payload = { app: 'wavway', exportedAt: new Date().toISOString(), profile: { name: p.name, nodes: p.nodes, edges: p.edges } };
+    return { status: 200, body: JSON.stringify(payload, null, 2), headers: { 'Content-Disposition': `attachment; filename="wavway-${slug(p.name)}.json"` } };
+  }],
+  ['POST', /^\/api\/profiles\/import$/, (c) => ok(c.engine.importProfile((c.body || {}).profile || c.body), 201)],
   // 画布撤销（⌘Z/⇧⌘Z）：最近一次用户图操作（节点/连线增删改/移动/参数）；
   // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作
   ['POST', /^\/api\/undo$/, (c) => ok(c.engine.undo())],
@@ -583,7 +591,7 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plu
 }
 
 function respond(res, result) {
-  res.writeHead(result.status, { 'Content-Type': 'application/json' });
+  res.writeHead(result.status, { 'Content-Type': 'application/json', ...(result.headers || {}) });
   res.end(result.body);
 }
 

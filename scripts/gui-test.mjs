@@ -373,6 +373,17 @@ const scNodeAfter = await page.evaluate(async () => {
   return null;
 });
 ok('[声卡] 通道数切换 → 节点端口同步', scNodeAfter && scNodeAfter.channels === 8 && scNodeAfter.inChannels === 8, JSON.stringify(scNodeAfter));
+// 紧凑端口网格（>8 通道）：16 通道 → .ports.compact 4 列圆点（64 通道不再撑出巨型卡片）
+await guiCard.locator('select[data-action="vdev-ch"]').selectOption('16');
+await page.waitForTimeout(1200);
+const compactInfo = await guiCard.evaluate((el) => {
+  const inP = el.querySelector('.ports.pr-in');
+  return { compact: inP?.classList.contains('compact'), n: inP?.querySelectorAll('.port').length };
+});
+ok('[声卡] >8 通道端口紧凑网格（16 圆点全渲染）', compactInfo.compact === true && compactInfo.n === 16, JSON.stringify(compactInfo));
+await page.screenshot({ path: join(SHOT_DIR, 'soundcard-compact-ports.png') });
+await guiCard.locator('select[data-action="vdev-ch"]').selectOption('8'); // 还原，后续用例不受影响
+await page.waitForTimeout(900);
 // 清理：API 删除虚拟声卡 → 画布节点一并移除
 const deleted = await page.evaluate(async () => {
   const r = await (await fetch('/api/vdevices')).json();
@@ -492,6 +503,52 @@ await page.keyboard.press('Meta+Shift+z');
 await page.waitForTimeout(900);
 const cvRedone = await page.locator('.card, .pnode').count();
 ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone));
+
+// 键盘补齐：方向键微移 / ⌘D 复制 / ⌘F 搜索定位
+{
+  const first = page.locator('.pnode, .card').first();
+  await first.locator('.node-head').click();
+  await page.waitForTimeout(250);
+  const before = await first.evaluate((el) => ({ x: parseFloat(el.style.left), y: parseFloat(el.style.top) }));
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(600);
+  const after = await first.evaluate((el) => ({ x: parseFloat(el.style.left), y: parseFloat(el.style.top) }));
+  ok('[键盘] 方向键微移选中节点（Shift=10px / 普通=1px）',
+    after.x - before.x === 10 && after.y - before.y === 1, `d=(${after.x - before.x},${after.y - before.y})`);
+  const procBefore = await page.locator('.pnode').count();
+  await page.keyboard.press('Meta+d');
+  await page.waitForTimeout(900);
+  const procAfter = await page.locator('.pnode').count();
+  ok('[键盘] ⌘D 复制处理器节点（+1 且选中副本）',
+    procAfter === procBefore + 1 && (await page.locator('.pnode.selected').count()) === 1, `${procBefore}->${procAfter}`);
+  await page.keyboard.press('Meta+z'); // 撤销复制（保持净状态）
+  await page.waitForTimeout(800);
+  await page.keyboard.press('Escape'); // 清选中
+  // ⌘F 搜索定位
+  await page.keyboard.press('Meta+f');
+  await page.waitForTimeout(300);
+  const searchDisplay = await page.evaluate(() => document.getElementById('node-search')?.style.display);
+  ok('[搜索] ⌘F 打开搜索面板', searchDisplay === 'block', String(searchDisplay));
+  const label = (await page.locator('.pnode .node-title').first().textContent() || '').trim();
+  await page.keyboard.type(label.slice(0, 3));
+  await page.waitForTimeout(250);
+  const rows = await page.locator('.ns-row').count();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(800);
+  const selOne = await page.locator('.card.selected, .pnode.selected').count();
+  ok('[搜索] 过滤 + Enter 定位并选中', rows >= 1 && selOne === 1, `rows=${rows} sel=${selOne}`);
+  await page.keyboard.press('Escape');
+}
+// Profile 导出/导入入口（胶囊下拉：行内导出钮 + 底部导入）
+{
+  await page.click('#profile-select');
+  await page.waitForTimeout(300);
+  ok('[配置] 导出/导入入口（行内导出 + 底部导入）',
+    (await page.locator('[data-action="prf-export"]').count()) >= 1
+    && (await page.locator('[data-action="prf-import"]').count()) === 1);
+  await page.keyboard.press('Escape');
+}
 
 /* ---- 连线选中强化 + 新增落在可视区 ---- */
 await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 600; });

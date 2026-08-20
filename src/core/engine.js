@@ -177,6 +177,39 @@ export class RoutingEngine extends EventEmitter {
     return { removed: profile.id };
   }
 
+  /** 导入 Profile（导出 JSON 重建为新 Profile）：全部节点/连线 id 重新生成
+   *  （防跨库冲突），重名自动加序号后缀；位置/参数/pin 状态原样保留。
+   *  入参形如 {name, nodes[], edges[]}（nodes 需带 id/kind，edges 需带 from/to）。 */
+  importProfile(spec = {}) {
+    if (!spec || !Array.isArray(spec.nodes) || !Array.isArray(spec.edges)) {
+      throw new Error('invalid profile payload: expect {name?, nodes[], edges[]}');
+    }
+    const idMap = new Map();
+    const nodes = JSON.parse(JSON.stringify(spec.nodes)).map((n) => {
+      if (!n || typeof n.id !== 'string' || !n.kind) throw new Error('invalid node entry (need id/kind)');
+      const nid = makeId('nd');
+      idMap.set(n.id, nid);
+      return { ...n, id: nid };
+    });
+    const edges = JSON.parse(JSON.stringify(spec.edges))
+      .map((e) => {
+        if (!e || !e.from?.node || !e.to?.node) throw new Error('invalid edge entry (need from/to)');
+        return { ...e, id: makeId('ed'), from: { ...e.from, node: idMap.get(e.from.node) }, to: { ...e.to, node: idMap.get(e.to.node) } };
+      })
+      .filter((e) => e.from.node && e.to.node); // 丢弃指向不存在节点的边
+    let name = String(spec.name || 'Imported').trim() || 'Imported';
+    const names = new Set([...this.profiles.values()].map((p) => p.name));
+    if (names.has(name)) {
+      let i = 2;
+      while (names.has(`${name} ${i}`)) i++;
+      name = `${name} ${i}`;
+    }
+    const profile = { id: makeId('prf'), name, nodes, edges, createdAt: Date.now(), updatedAt: Date.now() };
+    this.profiles.set(profile.id, profile);
+    this._changed();
+    return profile;
+  }
+
   getProfile(key) {
     return this.profiles.get(key) || null;
   }
