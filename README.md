@@ -41,7 +41,7 @@ Profile 型 macOS 音频路由工作室：**源 → 处理（自由画布）→ 
 ## 快速开始
 
 ```bash
-npm test                          # 135 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点/多格式插件系统/tone 图构造/画布撤销/配置导入导出）
+npm test                          # 136 个测试（图语义/DSP/Swift 自检/API/CLI/核协议/sysroute/自动节点/多格式插件系统/tone 图构造/画布撤销/配置导入导出）
 npm run test:gui                  # GUI 回归（密闭 fake-helper daemon + Playwright 无头，需 playwright）
 node bin/wavway.js serve          # daemon + GUI: http://127.0.0.1:7788
 wavway plugins                    # 列出已安装的插件（AU 系统组件 + CLAP/LV2/VST3 目录）
@@ -90,7 +90,7 @@ wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--recorder
 wavway node set <profile> <node> [--volume|--mute|--mono|--type|--freq|--x|--y|--ingain PORT,0..1]
 wavway connect <profile> <fromNode[:ch]> <toNode[:ch]>     省略 :ch 时按声道自动对齐（mixer 扇出）
 wavway disconnect <profile> <fromNode[:ch]> <toNode[:ch]>
-wavway sysroute <profile> [--off]   捕获系统音频（切环回 + 自动接线 + 激活该 Profile）
+wavway sysroute <profile> [--off]   捕获系统音频（环回优先自研驱动卡——无卡时自动创建专用卡，BlackHole 回退；切环回 + 自动接线 + 激活该 Profile）
 wavway tone <profile> | tap <profile> | record <profile> <recorderNode> [-o out.wav]   （需生效中）
 wavway graph [profile] [--json]   当前音频流拓扑图（节点/连线 + 录音来源/播放去向归因）
 wavway physical | apps | hardware | dsp-test | doctor

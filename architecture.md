@@ -243,7 +243,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
 | `POST /api/undo`、`POST /api/redo` | 画布撤销/重做（⌘Z/⇧⌘Z）：engine 快照式命令栈 —— 用户图变更（节点/连线增删改·移动·参数，REST 路由层 withUndo 捕获）可逆；600ms 同 profile 合并（批删=一步）；AutoLife/服务端编排不入栈；变更失败自动回退快照不消耗历史 |
 | `GET/POST /api/vdevices`、`PATCH/DELETE /api/vdevices/:uid` | wavway 虚拟声卡 CRUD：创建（name+channels）成功后**自动把 soundcard 节点加到生效（或唯一）Profile 画布**；PATCH 通道数同步节点端口；DELETE 连带移除全部 Profile 内同 uid 节点 |
-| `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile） |
+| `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile）；环回收敛：已有 wavway 虚拟声卡优先 → 无卡但自研驱动在场自动创建「Wavway System Audio」2ch 专用卡（无需 BlackHole）→ 回退传统环回设备 |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |
 | `GET /api/record/files`、`POST /api/record/reveal` `{file}` | 最近录音：recordings 目录新→旧 20 条（名称/大小/mtime）；reveal 在 Finder 定位（仅目录内 .wav，防路径穿越）—— GUI 录音机节点「最近录音」弹层入口 |
 | `GET /api/permissions` | TCC 状态（不弹窗）：`{available, mic, audioCapture}` |

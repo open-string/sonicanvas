@@ -98,9 +98,45 @@ test('sysroute 无环回设备时报告不支持', async () => {
   const { AudioCore } = await import('../src/core/audiocore.js');
   const { RoutingEngine } = await import('../src/core/engine.js');
   const engine = new RoutingEngine({});
-  const core = new AudioCore(engine, { helperCmd: HELPER });
+  // 无驱动的 helper：既无环回卡、va.list 也失败 —— 收敛后这才是真「不支持」
+  const core = new AudioCore(engine, { helperCmd: [process.execPath, '/nonexistent-helper.mjs'] });
   core.devices = [{ id: 60, name: 'Mic Only', inputs: 1, outputs: 0 }];
   assert.equal(core.findLoopbackDevice(), null);
   const status = await (await import('../src/api/server.js')).__systemAudioStatus(engine, core);
   assert.equal(status.supported, false);
+});
+
+test('sysroute 收敛：无环回卡但自研驱动在场 → on 自动创建专用卡（无需 BlackHole）', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const serverMod = await import('../src/api/server.js');
+  // 硬件桩：无环回卡 + va.* 可用（= 驱动在场）；findLoopbackDevice 语义与 AudioCore 同源
+  const created = [];
+  const hardware = {
+    available: true,
+    devices: [{ id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 }],
+    findLoopbackDevice() {
+      return this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) || null;
+    },
+    async vaList() { return created.map((c) => ({ ...c })); },
+    async vaCreate({ name, channels }) {
+      const card = { uid: 'WavwayVA_TESTUID0001_UID', name, channels, id: 99 };
+      created.push(card);
+      this.devices.push({ id: 99, name, inputs: channels, outputs: channels, virtual: true, uid: card.uid });
+      return card;
+    },
+    async getSystemDefaultOutput() { return { id: 51, name: 'Fake Speakers' }; },
+    async setSystemDefaultOutput(id) { this.defaultSet = id; return true; },
+    async setDeviceControl() {},
+  };
+  const engine = new RoutingEngine({});
+  const status0 = await serverMod.__systemAudioStatus(engine, hardware);
+  assert.equal(status0.supported, true, '驱动在场即支持（无环回卡也可建）');
+  const res = await serverMod.__systemAudioOn(engine, hardware, {});
+  assert.equal(res.loopback.name, 'Wavway System Audio', '自动创建专用 2ch 卡作为环回');
+  assert.equal(res.loopback.id, 99, '返回 HAL 设备 id');
+  assert.equal(hardware.defaultSet, 99, '默认输出已切到新卡');
+  // 幂等：再次 on 复用同一张卡（WavwayVA uid 命中 findLoopbackDevice 第一优先级）
+  const res2 = await serverMod.__systemAudioOn(engine, hardware, {});
+  assert.equal(res2.loopback.name, 'Wavway System Audio');
+  assert.equal(created.length, 1, '复用既有卡，不重复创建');
 });

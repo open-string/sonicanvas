@@ -241,91 +241,10 @@ const ROUTES = [
   ['GET', /^\/api\/hardware$/, (c) => ok(c.hardware ? c.hardware.status() : { available: false, started: false })],
   ['GET', /^\/api\/system-audio$/, async (c) => ok(await systemAudioStatus(c.engine, c.hardware))],
   ['POST', /^\/api\/system-audio$/, async (c) => {
-    const { action = 'on', profileId } = c.body || {};
+    const { action = 'on' } = c.body || {};
     if (!c.hardware || !c.hardware.available) throw new Error('hardware helper unavailable');
-    if (action === 'on') {
-      const loopback = c.hardware.findLoopbackDevice();
-      if (!loopback) throw new Error('未找到虚拟环回设备（请安装 BlackHole: brew install blackhole-2ch）');
-      const prev = await c.hardware.getSystemDefaultOutput();
-      if (!c.engine.meta.systemAudioPrev && prev && prev.id !== loopback.id) {
-        c.engine.meta.systemAudioPrev = prev;
-      }
-      const okSet = await c.hardware.setSystemDefaultOutput(loopback.id);
-      c.engine.meta.systemAudioActive = true;
-      c.engine._changed();
-      // 环回设备音量归一：BlackHole 环路的输出侧+输入侧各有一次设备音量（感知曲线），
-      // 实测 0.62 时整环衰减 ~24 倍（-27dB）—— sysroute 期间强制 1.0（真实聆听设备不受影响），
-      // off 时恢复原值。best-effort：失败不阻断 sysroute。
-      let loopbackVolumeNormalized = false;
-      try {
-        const dev = (c.hardware.devices || []).find((d) => Number(d.id) === Number(loopback.id));
-        if (c.engine.meta.systemAudioLoopVol === undefined && dev && typeof dev.outVolume === 'number') {
-          c.engine.meta.systemAudioLoopVol = dev.outVolume;
-        }
-        await c.hardware.setDeviceControl(loopback.id, 'output', { volume: 1 });
-        await c.hardware.setDeviceControl(loopback.id, 'input', { volume: 1 });
-        loopbackVolumeNormalized = true;
-      } catch { /* 音量不可设的环回设备：跳过 */ }
-      let wired = null;
-      if (profileId) {
-        const profile = c.engine.resolveProfile(profileId);
-        if (!profile) throw new Error(`profile not found: ${profileId}`);
-        // 系统音频路由是「要生效的配置」——接线的同时激活该 Profile（全局唯一生效）；
-        // 记住此前生效的 Profile，off 时还原（sysroute 不永久改变用户的生效选择）
-        if (c.engine.activeProfileId !== profile.id) {
-          c.engine.meta.systemAudioPrevProfileId = c.engine.activeProfileId ?? null;
-          c.engine.activate(profile.id);
-          c.engine.meta.systemAudioProfileId = profile.id;
-        }
-        // system 源节点（ref 指向环回输入）+ 原输出设备节点 + 直连声道连线
-        const sysRef = { id: `${slug(loopback.name)}_in`, name: `${loopback.name} (Input)` };
-        let sysNode = profile.nodes.find((n) => n.kind === 'system' && n.ref?.id === sysRef.id);
-        if (!sysNode) sysNode = c.engine.addNode(profile.id, { kind: 'system', ref: sysRef, channels: 2 });
-        const prevOut = c.engine.meta.systemAudioPrev;
-        let outNode = null;
-        if (prevOut) {
-          const outRef = { id: `${slug(prevOut.name)}_out`, name: `${prevOut.name} (Output)` };
-          outNode = profile.nodes.find((n) => n.kind === 'device' && n.ref?.id === outRef.id);
-          if (!outNode) outNode = c.engine.addNode(profile.id, { kind: 'device', device: outRef, channels: 2 });
-          for (let ch = 0; ch < 2; ch++) {
-            try {
-              c.engine.addEdge(profile.id, { from: { node: sysNode.id, ch }, to: { node: outNode.id, ch } });
-            } catch {
-              /* 已连线等情形 */
-            }
-          }
-        }
-        wired = { profileId: profile.id, source: sysNode.id, output: outNode?.id || null };
-      }
-      return ok({ active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: c.engine.meta.systemAudioPrev, wired, loopbackVolumeNormalized });
-    }
-    if (action === 'off') {
-      const prev = c.engine.meta.systemAudioPrev;
-      let restored = null;
-      if (prev) restored = await c.hardware.setSystemDefaultOutput(prev.id);
-      c.engine.meta.systemAudioActive = false;
-      // 恢复 sysroute 前生效的 Profile（仅当当前仍是 sysroute 激活的那个 ——
-      // 用户在 sysroute 期间手动切换过则尊重当前选择）
-      const prevProfileId = c.engine.meta.systemAudioPrevProfileId;
-      const sysProfileId = c.engine.meta.systemAudioProfileId;
-      if (prevProfileId && sysProfileId && c.engine.activeProfileId === sysProfileId
-          && c.engine.profiles.has(prevProfileId)) {
-        c.engine.activate(prevProfileId);
-      }
-      delete c.engine.meta.systemAudioPrevProfileId;
-      delete c.engine.meta.systemAudioProfileId;
-      // 恢复 sysroute 前记录的环回设备音量（真实聆听设备的音量从未被动过）
-      if (c.engine.meta.systemAudioLoopVol !== undefined) {
-        const loop = c.hardware.findLoopbackDevice?.();
-        if (loop) {
-          await c.hardware.setDeviceControl(loop.id, 'output', { volume: c.engine.meta.systemAudioLoopVol }).catch(() => {});
-          await c.hardware.setDeviceControl(loop.id, 'input', { volume: c.engine.meta.systemAudioLoopVol }).catch(() => {});
-        }
-        delete c.engine.meta.systemAudioLoopVol;
-      }
-      c.engine._changed();
-      return ok({ active: false, restoredTo: restored ? prev : null });
-    }
+    if (action === 'on') return ok(await systemAudioOn(c.engine, c.hardware, c.body || {}));
+    if (action === 'off') return ok(await systemAudioOff(c.engine, c.hardware));
     throw new Error('action must be on or off');
   }],
   ['POST', /^\/api\/record\/start$/, async (c) => {
@@ -386,6 +305,10 @@ export async function __systemAudioStatus(engine, hardware) {
   return systemAudioStatus(engine, hardware);
 }
 
+export async function __systemAudioOn(engine, hardware, body) {
+  return systemAudioOn(engine, hardware, body);
+}
+
 /** 删除保护（偏好 allowDeleteActive=false 默认生效）：正在播放/录音的应用、
  *  使用中的设备节点不可删，防止误删正在工作的路由；开启偏好后放行。
  *  无音频核（配置模式）时无活动信息，直接放行。 */
@@ -419,12 +342,128 @@ async function assertNodeDeletable(c) {
   }
 }
 
+/** sysroute 环回决策（路径收敛）：① 已有 wavway 虚拟声卡（uid 前缀）优先 ——
+ *  findLoopbackDevice 第一优先级；② 没有任何环回卡但自研驱动在场 → 现场创建
+ *  专用 2ch 卡「Wavway System Audio」（系统音频完全走自有链路，无需安装 BlackHole，
+ *  卡常驻复用，off 不删）；③ 驱动也不在 → 回退传统环回（BlackHole 类）；
+ *  仍无 → null（报不支持）。 */
+async function ensureSysLoopback(hardware) {
+  const existing = hardware.findLoopbackDevice();
+  if (existing) return existing;
+  if (typeof hardware.vaCreate === 'function') {
+    try {
+      const list = await hardware.vaList();
+      let card = (list || []).find((d) => d.name === 'Wavway System Audio');
+      if (!card) card = await hardware.vaCreate({ name: 'Wavway System Audio', channels: 2 });
+      if (card) {
+        const byUid = (hardware.devices || []).find((d) => d.uid && d.uid === card.uid);
+        const ch = Number(card.channels || card.inputs || 2);
+        return byUid || { id: card.id, name: card.name || 'Wavway System Audio', inputs: ch, outputs: ch, virtual: true, uid: card.uid };
+      }
+    } catch { /* 驱动不在（va.list 报错）→ 回退传统环回 */ }
+  }
+  return hardware.findLoopbackDevice();
+}
+
+/** sysroute on：切默认输出到环回 + （可选 profileId）自动接线并激活该 Profile。 */
+async function systemAudioOn(engine, hardware, body = {}) {
+  const { profileId } = body;
+  const loopback = await ensureSysLoopback(hardware);
+  if (!loopback) throw new Error('未找到虚拟环回设备：可安装 wavway 自研虚拟声卡驱动（WavwayVirtualAudio），或 BlackHole（brew install blackhole-2ch）');
+  const prev = await hardware.getSystemDefaultOutput();
+  if (!engine.meta.systemAudioPrev && prev && prev.id !== loopback.id) {
+    engine.meta.systemAudioPrev = prev;
+  }
+  const okSet = await hardware.setSystemDefaultOutput(loopback.id);
+  engine.meta.systemAudioActive = true;
+  engine._changed();
+  // 环回设备音量归一：环路的输出侧+输入侧各有一次设备音量（感知曲线），
+  // 实测 0.62 时整环衰减 ~24 倍（-27dB）—— sysroute 期间强制 1.0（真实聆听设备不受影响），
+  // off 时恢复原值。best-effort：失败不阻断 sysroute。
+  let loopbackVolumeNormalized = false;
+  try {
+    const dev = (hardware.devices || []).find((d) => Number(d.id) === Number(loopback.id));
+    if (engine.meta.systemAudioLoopVol === undefined && dev && typeof dev.outVolume === 'number') {
+      engine.meta.systemAudioLoopVol = dev.outVolume;
+    }
+    await hardware.setDeviceControl(loopback.id, 'output', { volume: 1 });
+    await hardware.setDeviceControl(loopback.id, 'input', { volume: 1 });
+    loopbackVolumeNormalized = true;
+  } catch { /* 音量不可设的环回设备：跳过 */ }
+  let wired = null;
+  if (profileId) {
+    const profile = engine.resolveProfile(profileId);
+    if (!profile) throw new Error(`profile not found: ${profileId}`);
+    // 系统音频路由是「要生效的配置」——接线的同时激活该 Profile（全局唯一生效）；
+    // 记住此前生效的 Profile，off 时还原（sysroute 不永久改变用户的生效选择）
+    if (engine.activeProfileId !== profile.id) {
+      engine.meta.systemAudioPrevProfileId = engine.activeProfileId ?? null;
+      engine.activate(profile.id);
+      engine.meta.systemAudioProfileId = profile.id;
+    }
+    // system 源节点（ref 指向环回输入）+ 原输出设备节点 + 直连声道连线
+    const sysRef = { id: `${slug(loopback.name)}_in`, name: `${loopback.name} (Input)` };
+    let sysNode = profile.nodes.find((n) => n.kind === 'system' && n.ref?.id === sysRef.id);
+    if (!sysNode) sysNode = engine.addNode(profile.id, { kind: 'system', ref: sysRef, channels: 2 });
+    const prevOut = engine.meta.systemAudioPrev;
+    let outNode = null;
+    if (prevOut) {
+      const outRef = { id: `${slug(prevOut.name)}_out`, name: `${prevOut.name} (Output)` };
+      outNode = profile.nodes.find((n) => n.kind === 'device' && n.ref?.id === outRef.id);
+      if (!outNode) outNode = engine.addNode(profile.id, { kind: 'device', device: outRef, channels: 2 });
+      for (let ch = 0; ch < 2; ch++) {
+        try {
+          engine.addEdge(profile.id, { from: { node: sysNode.id, ch }, to: { node: outNode.id, ch } });
+        } catch {
+          /* 已连线等情形 */
+        }
+      }
+    }
+    wired = { profileId: profile.id, source: sysNode.id, output: outNode?.id || null };
+  }
+  return { active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: engine.meta.systemAudioPrev, wired, loopbackVolumeNormalized };
+}
+
+/** sysroute off：默认输出还原 + Profile 生效还原 + 环回音量还原。 */
+async function systemAudioOff(engine, hardware) {
+  const prev = engine.meta.systemAudioPrev;
+  let restored = null;
+  if (prev) restored = await hardware.setSystemDefaultOutput(prev.id);
+  engine.meta.systemAudioActive = false;
+  // 恢复 sysroute 前生效的 Profile（仅当当前仍是 sysroute 激活的那个 ——
+  // 用户在 sysroute 期间手动切换过则尊重当前选择）
+  const prevProfileId = engine.meta.systemAudioPrevProfileId;
+  const sysProfileId = engine.meta.systemAudioProfileId;
+  if (prevProfileId && sysProfileId && engine.activeProfileId === sysProfileId
+      && engine.profiles.has(prevProfileId)) {
+    engine.activate(prevProfileId);
+  }
+  delete engine.meta.systemAudioPrevProfileId;
+  delete engine.meta.systemAudioProfileId;
+  // 恢复 sysroute 前记录的环回设备音量（真实聆听设备的音量从未被动过）
+  if (engine.meta.systemAudioLoopVol !== undefined) {
+    const loop = hardware.findLoopbackDevice?.();
+    if (loop) {
+      await hardware.setDeviceControl(loop.id, 'output', { volume: engine.meta.systemAudioLoopVol }).catch(() => {});
+      await hardware.setDeviceControl(loop.id, 'input', { volume: engine.meta.systemAudioLoopVol }).catch(() => {});
+    }
+    delete engine.meta.systemAudioLoopVol;
+  }
+  engine._changed();
+  return { active: false, restoredTo: restored ? prev : null };
+}
+
 async function systemAudioStatus(engine, hardware) {
   if (!hardware || !hardware.available) return { supported: false, active: false };
   const loopback = hardware.findLoopbackDevice();
+  // 无环回卡但自研驱动在场：on 时可现场建卡 —— 也算支持
+  let driverAvailable = false;
+  if (!loopback && typeof hardware.vaCreate === 'function') {
+    driverAvailable = await hardware.vaList().then(() => true).catch(() => false);
+  }
   const current = await hardware.getSystemDefaultOutput().catch(() => null);
   return {
-    supported: !!loopback,
+    supported: !!loopback || driverAvailable,
     active: !!(engine.meta?.systemAudioActive && current && loopback && current.id === loopback.id),
     loopback: loopback ? { id: loopback.id, name: loopback.name } : null,
     currentDefaultOutput: current,
