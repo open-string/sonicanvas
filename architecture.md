@@ -99,8 +99,17 @@ wavway/
 │   ├── index.html        # 骨架：topbar + main + 四个浮层（含 onboarding）
 │   ├── app.js            # 状态、渲染、画布连线（红/绿对象化）、meters 策略、
 │   │                     #   Profile 胶囊下拉、权限授权引导（onboarding）、
-│   │                     #   主题（dark/light/auto）与语言（zh/en）偏好
+│   │                     #   主题（dark/light/auto）与语言（zh/en）偏好；
+│   │                     #   renderMain = NodePool retained 化（卡片按 node.id 键控
+│   │                     #   HTML 串比对，未变化的卡片跨渲染保留 —— SSE 高频刷新
+│   │                     #   不再整块重建：悬停/拖拽状态、电平动画相位、滚动位置
+│   │                     #   天然保留）；⌘Z/⇧⌘Z 撤销重做走服务端命令栈
 │   ├── i18n.js           # zh/en 双语词典 + t() 取值（{xxx} 插值，缺失回退 zh→key）
+│   ├── lib/              # 无 DOM 依赖的纯逻辑模块（依赖经参数/live-binding 注入）
+│   │   ├── dom/net/icons # $/$$/esc、api 信封、图标常量
+│   │   ├── zoom.js       # 缩放状态与指针锚定算法（live binding + 重绘回调注入）
+│   │   └── place.js      # 落位纯几何（NODE_GAP/重叠判定/findFreeSpot/尺寸估计）——
+│   │                     #   GUI 与服务端 placement.js 共用的单一来源
 │   └── style.css         # 设计 token（:root dark / [data-theme=light] 整组覆盖）+ 组件样式
 ├── bin/ww-audio          # swiftc -O 产物（npm run build:native）
 ├── bin/wavway.js         # CLI 入口
@@ -232,6 +241,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
+| `POST /api/undo`、`POST /api/redo` | 画布撤销/重做（⌘Z/⇧⌘Z）：engine 快照式命令栈 —— 用户图变更（节点/连线增删改·移动·参数，REST 路由层 withUndo 捕获）可逆；600ms 同 profile 合并（批删=一步）；AutoLife/服务端编排不入栈；变更失败自动回退快照不消耗历史 |
 | `GET/POST /api/vdevices`、`PATCH/DELETE /api/vdevices/:uid` | wavway 虚拟声卡 CRUD：创建（name+channels）成功后**自动把 soundcard 节点加到生效（或唯一）Profile 画布**；PATCH 通道数同步节点端口；DELETE 连带移除全部 Profile 内同 uid 节点 |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile） |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |
@@ -250,10 +260,10 @@ SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `l
 ```
 state = { profiles, activeId, physical:{inputs,outputs}, apps, selectedId,
           connected, hardware, sysAudio, recordings, levels, addTab }
-+ 会话级： flowEls / meterTargets      // 连线动画与电平目标（连线对象化：type ∈ user|vsys|live）
++ 会话级： flowEls / meterTargets / nodeHtmlCache   // 连线动画、电平目标、NodePool 卡片串缓存
 ```
 
-自动节点生命周期**不在 GUI**（服务端 AutoLife 裁决，`profiles` SSE 带新图）；GUI 的 ambient 刷新统一为单一 `onAmbientChange()`（节流 500ms）。
+自动节点生命周期**不在 GUI**（服务端 AutoLife 裁决，`profiles` SSE 带新图）；GUI 的 ambient 刷新统一为单一 `onAmbientChange()`（节流 500ms）。**撤销/重做是服务端命令栈**（engine 快照式：用户图变更经 withUndo 捕获，600ms 合并；`/api/undo` `/api/redo` → SSE profiles 事件回放，GUI 仅绑定 ⌘Z/⇧⌘Z）。
 
 ## 4. 关键数据流
 

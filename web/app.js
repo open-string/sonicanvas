@@ -21,6 +21,7 @@ import { $, $$, esc } from './lib/dom.js';
 import { api } from './lib/net.js';
 import { ICON, kindIcon, tiny } from './lib/icons.js';
 import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_STEP } from './lib/zoom.js';
+import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } from './lib/place.js';
 
 const state = {
   profiles: [],
@@ -303,16 +304,14 @@ function nodePos(p, n) {
 }
 
 /* ---------------- 画布占位：新增不重叠 / 拖放挤开 ---------------- */
+/* 纯几何（NODE_GAP/rectsOverlap/findFreeSpot/尺寸估计）单一来源在 web/lib/place.js
+ *（服务端 placement.js 同引 —— 两端不再各持一份算法）；此处只剩 DOM/Profile 相关包装。 */
 
-const NODE_GAP = 14; // 节点间呼吸间距
-
-/** 节点尺寸：已渲染用实际值，未渲染按类型估高。 */
+/** 节点尺寸：已渲染用实际值，未渲染按类型估高（estW/estH 与服务端同源）。 */
 function nodeSize(n) {
   const el = $(`.card[data-node="${n.id}"], .pnode[data-node="${n.id}"]`);
   if (el?.offsetWidth) return { w: el.offsetWidth, h: el.offsetHeight };
-  const h = n.kind === 'application' ? 230 : n.kind === 'mixer' ? 150 + (n.inChannels || 2) * 26
-    : n.kind === 'recorder' ? 140 : n.kind === 'filter' ? 170 : 160;
-  return { w: n.type === 'processor' ? 216 : 230, h };
+  return { w: estW(n), h: estH(n) };
 }
 
 /** p 内（不含 excludeIds）全部节点矩形（field 坐标）。 */
@@ -327,27 +326,7 @@ function nodeRects(p, excludeIds = []) {
     });
 }
 
-const rectsOverlap = (a, b, gap = NODE_GAP) =>
-  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
-
-/** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列。 */
-function findFreeSpot(x, y, others, size) {
-  const want = { x, y, ...size };
-  if (!others.some((o) => rectsOverlap(want, o))) return { x, y };
-  for (let d = 40; d <= 4000; d += 40) {
-    for (const cand of [
-      { x, y: y + d },
-      { x: x + size.w + NODE_GAP + 220, y: y + Math.max(0, d - 40) },
-      { x: Math.max(0, x - size.w - NODE_GAP - 220), y: y + Math.max(0, d - 40) },
-    ]) {
-      if (cand.x < 0 || cand.y < 0) continue;
-      if (!others.some((o) => rectsOverlap({ ...want, x: cand.x, y: cand.y }, o))) {
-        return { x: Math.round(cand.x), y: Math.round(cand.y) };
-      }
-    }
-  }
-  return { x, y: y + 4000 };
-}
+/** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列（web/lib/place.js）。 */
 
 /** 新增节点的落点：期望位置被占则自动找空位（不覆盖既有节点）。 */
 function placeFree(p, x, y, selfId = null) {
