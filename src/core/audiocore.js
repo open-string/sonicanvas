@@ -811,7 +811,7 @@ export class AudioCore {
         if (dev) this._defInputPrev = { id: dev.id, name: dev.name };
       }
       if (this._defInputPrev && this.engine.meta?.inputFeedPrev?.id !== this._defInputPrev.id) {
-        this.engine.meta.inputFeedPrev = this._defInputPrev;
+        this.engine.setMeta('inputFeedPrev', this._defInputPrev);
         this.engine._changed();
       }
       const okSet = await this.setSystemDefaultInput(loop.id);
@@ -823,7 +823,7 @@ export class AudioCore {
       this._defInputOn = false;
       this._defInputPrev = null;
       if (this.engine.meta?.inputFeedPrev) {
-        this.engine.meta.inputFeedPrev = null;
+        this.engine.setMeta('inputFeedPrev', null);
         this.engine._changed();
       }
       this.log(prev ? `default input 恢复 -> ${prev.name}` : '送音模式关闭');
@@ -835,7 +835,7 @@ export class AudioCore {
         if (dev && dev.id !== loop.id) {
           const ok = await this.setSystemDefaultInput(dev.id);
           if (ok) {
-            this.engine.meta.inputFeedPrev = null;
+            this.engine.setMeta('inputFeedPrev', null);
             this.engine._changed();
             this.log(`default input 恢复 -> ${dev.name}（上次送音遗留）`);
           }

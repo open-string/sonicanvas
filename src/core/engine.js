@@ -79,14 +79,14 @@ export class RoutingEngine extends EventEmitter {
   activate(profileKey) {
     const profile = this._profile(profileKey);
     if (this.meta.activeProfileId === profile.id) return profile;
-    this.meta.activeProfileId = profile.id;
+    this.setMeta('activeProfileId', profile.id);
     this._changed();
     return profile;
   }
 
   deactivate() {
     if (!this.meta.activeProfileId) return;
-    this.meta.activeProfileId = null;
+    this.setMeta('activeProfileId', null);
     this._changed();
   }
 
@@ -100,6 +100,34 @@ export class RoutingEngine extends EventEmitter {
     pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true };
   /** 撤销历史上限（每步一个 profile 深拷贝，均 KB 级）。 */
   static UNDO_LIMIT = 50;
+
+  /** meta 持久化字段白名单（v4：跨模块写 meta 一律经 setMeta —— 拼写漂移在写入时暴露，
+   *  而不是静默落库成无人消费的死字段）。 */
+  static META_KEYS = [
+    'activeProfileId',          // engine：生效 Profile
+    'preferences',              // engine：服务端同步偏好
+    'systemAudioActive',        // server(sysroute)：系统音频捕获进行中
+    'systemAudioPrev',          //   切换前的原默认输出（off 恢复）
+    'systemAudioLoopVol',       //   环回设备原音量（off 恢复）
+    'systemAudioPrevProfileId', //   切换前的生效 Profile（off 恢复）
+    'systemAudioProfileId',     //   sysroute 激活的 Profile
+    'inputFeedPrev',            // audiocore：送音模式历史遗留的原默认输入
+  ];
+
+  setMeta(key, value) {
+    if (!RoutingEngine.META_KEYS.includes(key)) {
+      throw new Error(`unknown meta key "${key}"（白名单见 RoutingEngine.META_KEYS）`);
+    }
+    this.meta[key] = value;
+    return value;
+  }
+
+  deleteMeta(key) {
+    if (!RoutingEngine.META_KEYS.includes(key)) {
+      throw new Error(`unknown meta key "${key}"（白名单见 RoutingEngine.META_KEYS）`);
+    }
+    delete this.meta[key];
+  }
 
   getPreferences() {
     const stored = this.meta.preferences || {};
@@ -115,7 +143,7 @@ export class RoutingEngine extends EventEmitter {
     for (const k of RoutingEngine.PREFERENCE_KEYS) {
       if (patch[k] !== undefined) cur[k] = patch[k] === true;
     }
-    this.meta.preferences = cur;
+    this.setMeta('preferences', cur);
     this._changed(); // 持久化 + 图快照事件（幂等，安全）
     this.emit('preferences', this.getPreferences());
     return this.getPreferences();

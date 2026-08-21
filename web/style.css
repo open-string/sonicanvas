@@ -351,13 +351,11 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .flow-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
 .flow-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 /* 键盘焦点指示：不加色命中区（14px 会显示成大矩形），改为可见线条加粗（与 hover 同视觉） */
-.flow-g:focus-within .flow-path, .flow-g:focus-within.flowing .flow-path { stroke-width: 3; }
 input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 input[type="checkbox"]:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 点击/键盘聚焦命中区都不着色（14px 宽的命中区会显示成大矩形框）；选中反馈只加粗可见线条 */
 .flow-hit:focus, .flow-hit:focus-visible { outline: none; stroke: transparent; }
 .flow-temp { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 5; opacity: 0.85; }
-.flow-g.hovered .flow-path, .flow-g.flowing.hovered .flow-path { stroke-width: 3; }
 .flow-tip {
   position: fixed; z-index: 70; background: var(--overlay); border: 1px solid var(--line-strong);
   border-radius: 7px; padding: 4px 9px; font-size: 11px; pointer-events: none;
@@ -374,17 +372,23 @@ html[data-theme="light"] .flow-tip { background: var(--text); color: var(--bg); 
 html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba(254, 202, 202, 0.5); }
 .flow-tip .tip-del:hover { background: rgba(240, 78, 94, 0.18); }
 
-/* ===== 连线统一显示规则 =====
+/* ===== 连线统一显示规则（v4：三维语义 + 宽度优先级表 + 色弱冗余编码） =====
  * 颜色 = 类型（绿 = 用户连线 / 红 = 系统默认流），与状态无关；
  * 虚实 = 有无音频数据（实线 = 有流；虚线 = 仅连接配置，待命无动画圆点）；
- * 深浅 = mute（节点或连线静音 → 同色变浅：线/辉光/圆点透明度降低，仍保持颜色与虚实） */
+ * 深浅 = mute（同色变浅：透明度降低，仍保持颜色与虚实）。
+ * 冗余编码：系统流恒比用户流粗 1px 且圆头 —— 不依赖颜色也可区分（色弱可及）。
+ * 宽度优先级表（唯一裁决，低 → 高）：基础 < flowing < hover/键盘聚焦 < selected；
+ * 选中规则见下方 .selected 块（!important 恒最强 —— 类叠加次序不再影响结果）。 */
 .flow-path { fill: none; stroke: var(--ok); stroke-width: 2; }
-.flow-path.flow-vsys, .flow-path.flow-live { stroke: var(--rec); }
+.flow-path:is(.flow-vsys, .flow-live) { stroke: var(--rec); stroke-width: 3; stroke-linecap: round; }
 .flow-g.flowing .flow-path { stroke-width: 2.5; }
+.flow-g.flowing .flow-path:is(.flow-vsys, .flow-live) { stroke-width: 3.5; }
+.flow-g:is(.hovered, :focus-within) .flow-path { stroke-width: 3; }
+.flow-g:is(.hovered, :focus-within) .flow-path:is(.flow-vsys, .flow-live) { stroke-width: 3.5; }
 .flow-g.no-stream .flow-path { stroke-dasharray: 4 5; }
 .flow-g.line-muted .flow-path { opacity: 0.42; }
 .flow-glow.flow-user { stroke: var(--ok); }
-.flow-glow.flow-vsys, .flow-glow.flow-live { stroke: var(--rec); }
+.flow-glow:is(.flow-vsys, .flow-live) { stroke: var(--rec); }
 
 /* 流动圆点：淡入淡出平滑（停止时原地隐去，不回跳）；静音时透明度由 JS 压低 */
 .flow-dot { transition: opacity 0.35s ease; }
@@ -985,7 +989,7 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 @keyframes sync-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 
 /* 空画布一键试听 */
-.canvas-empty .btn { margin-top: 10px; }
+.canvas-empty .btn { margin-top: 10px; pointer-events: auto; } /* 空态容器 none 不挡画布，按钮单独可点 */
 .canvas-empty .ce-hint { margin-top: 8px; font-size: 11.5px; color: var(--text-3); max-width: 320px; }
 .toast kbd { font: 11px var(--mono); background: var(--tile-bg); border: 1px solid var(--line-strong);
   border-radius: 4px; padding: 0 4px; margin-left: 2px; }

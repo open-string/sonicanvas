@@ -135,7 +135,7 @@ wavway/
 
 ## 3. 数据结构
 
-### 3.1 持久化：`~/.wavway/config.json`
+### 3.1 持久化：`~/.wavway/config.json`（v4：只加载当前版本，旧版本直接拒绝；meta 字段白名单 RoutingEngine.META_KEYS，跨模块写经 setMeta/deleteMeta）
 
 ```jsonc
 {
@@ -242,7 +242,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
-| `POST /api/undo`、`POST /api/redo` | 画布撤销/重做（⌘Z/⇧⌘Z）：engine 快照式命令栈 —— 用户图变更（节点/连线增删改·移动·参数，REST 路由层 withUndo 捕获）可逆；600ms 同 profile 合并（批删=一步）；AutoLife/服务端编排不入栈；变更失败自动回退快照不消耗历史 |
+| `POST /api/undo`、`POST /api/redo`、SSE `recordings`（record start/stop 广播——前端零轮询：perms/recordings 全事件化） | 画布撤销/重做（⌘Z/⇧⌘Z）：engine 快照式命令栈 —— 用户图变更（节点/连线增删改·移动·参数，REST 路由层 withUndo 捕获）可逆；600ms 同 profile 合并（批删=一步）；AutoLife/服务端编排不入栈；变更失败自动回退快照不消耗历史 |
 | `GET/POST /api/vdevices`、`PATCH/DELETE /api/vdevices/:uid` | wavway 虚拟声卡 CRUD：创建（name+channels）成功后**自动把 soundcard 节点加到生效（或唯一）Profile 画布**；PATCH 通道数同步节点端口；DELETE 连带移除全部 Profile 内同 uid 节点 |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile）；环回收敛：已有 wavway 虚拟声卡优先 → 无卡但自研驱动在场自动创建「Wavway System Audio」2ch 专用卡（无需 BlackHole）→ 回退传统环回设备 |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |

@@ -677,6 +677,54 @@ await page.keyboard.press('Escape');
   tf = await page.$eval('#field', el => el.style.transform);
   zl = (await page.textContent('#zoom-level')).trim();
   ok('[缩放] 重置 100%', zl === '100%' && tf === '', `${zl} '${tf}'`);
+
+// v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
+ok('[编辑] 撤销/重做按钮（工具条）', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
+ok('[编辑] 胶囊同步点元素（SSE 回证熄灭）', (await page.locator('.pc-btn .sync-dot').count()) === 1);
+{
+  const widths = await page.$$eval('.flow-path', (els) => els.slice(0, 40).map((el) => {
+    const cs = getComputedStyle(el);
+    const cls = el.getAttribute('class') || '';
+    return { sys: /flow-(vsys|live)/.test(cls), w: parseFloat(cs.strokeWidth), cap: cs.strokeLinecap };
+  }));
+  const sys = widths.filter((x) => x.sys);
+  const user = widths.filter((x) => !x.sys);
+  ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
+    sys.length > 0 && user.length > 0 && sys.every((x) => x.w >= 3 && x.cap === 'round') && user.every((x) => x.w < 3),
+    `sys=${sys.length}@${sys[0] && sys[0].w}/${sys[0] && sys[0].cap} user=${user.length}@${user[0] && user[0].w}`);
+}
+// 空画布一键试听：新建空 Profile → 引导按钮 → tone(on)+输出+连线落库
+{
+  await page.evaluate(async () => {
+    await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'EmptyDemo' }) });
+  });
+  await page.click('#profile-select');
+  await page.waitForTimeout(300);
+  await page.locator('.pr-row', { hasText: 'EmptyDemo' }).click({ force: true }); // 选中即重渲染关弹层，actionability 重试会自我干扰
+  await page.waitForTimeout(700);
+  const btn = page.locator('[data-action="demo-listen"]');
+  ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
+  await btn.click();
+  await page.waitForTimeout(1100);
+  const demo = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const p = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
+    return { nodes: p.nodes.length, edges: p.edges.length,
+      toneOn: p.nodes.find((n) => n.kind === 'tone')?.params?.on === true,
+      hasOut: p.nodes.some((n) => n.kind === 'device') };
+  });
+  ok('[引导] 一键试听落库（tone(on)+输出+连线）', demo.nodes === 2 && demo.edges === 2 && demo.toneOn && demo.hasOut, JSON.stringify(demo));
+  // 清理：删试验 Profile，回到 Demo（净状态）
+  await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const ed = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
+    if (ed) await fetch(`/api/profiles/${ed.id}`, { method: 'DELETE' });
+  });
+  await page.click('#profile-select');
+  await page.waitForTimeout(300);
+  await page.locator('.pr-row', { hasText: 'Demo' }).first().click({ force: true });
+  await page.waitForTimeout(700);
+}
 }
 
 /* ---- v10.5：节点标题两行显示（长设备名不再截断） ---- */
@@ -697,7 +745,7 @@ await page.evaluate(async () => {
 await page.waitForTimeout(900); // SSE：Demo 变为未生效
 await page.click('#profile-select');
 await page.waitForTimeout(300);
-await page.locator('.pr-row', { hasText: 'Demo' }).first().click();
+await page.locator('.pr-row', { hasText: 'Demo' }).first().click({ force: true });
 await page.waitForTimeout(800);
 const offOpacity = await page.$eval('.card', (el) => getComputedStyle(el).opacity);
 ok('[停用] 节点不变灰', offOpacity === '1', offOpacity);

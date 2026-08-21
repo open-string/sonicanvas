@@ -375,10 +375,10 @@ async function systemAudioOn(engine, hardware, body = {}) {
   if (!loopback) throw new Error('未找到虚拟环回设备：可安装 wavway 自研虚拟声卡驱动（WavwayVirtualAudio），或 BlackHole（brew install blackhole-2ch）');
   const prev = await hardware.getSystemDefaultOutput();
   if (!engine.meta.systemAudioPrev && prev && prev.id !== loopback.id) {
-    engine.meta.systemAudioPrev = prev;
+    engine.setMeta('systemAudioPrev', prev);
   }
   const okSet = await hardware.setSystemDefaultOutput(loopback.id);
-  engine.meta.systemAudioActive = true;
+  engine.setMeta('systemAudioActive', true);
   engine._changed();
   // 环回设备音量归一：环路的输出侧+输入侧各有一次设备音量（感知曲线），
   // 实测 0.62 时整环衰减 ~24 倍（-27dB）—— sysroute 期间强制 1.0（真实聆听设备不受影响），
@@ -387,7 +387,7 @@ async function systemAudioOn(engine, hardware, body = {}) {
   try {
     const dev = (hardware.devices || []).find((d) => Number(d.id) === Number(loopback.id));
     if (engine.meta.systemAudioLoopVol === undefined && dev && typeof dev.outVolume === 'number') {
-      engine.meta.systemAudioLoopVol = dev.outVolume;
+      engine.setMeta('systemAudioLoopVol', dev.outVolume);
     }
     await hardware.setDeviceControl(loopback.id, 'output', { volume: 1 });
     await hardware.setDeviceControl(loopback.id, 'input', { volume: 1 });
@@ -400,9 +400,9 @@ async function systemAudioOn(engine, hardware, body = {}) {
     // 系统音频路由是「要生效的配置」——接线的同时激活该 Profile（全局唯一生效）；
     // 记住此前生效的 Profile，off 时还原（sysroute 不永久改变用户的生效选择）
     if (engine.activeProfileId !== profile.id) {
-      engine.meta.systemAudioPrevProfileId = engine.activeProfileId ?? null;
+      engine.setMeta('systemAudioPrevProfileId', engine.activeProfileId ?? null);
       engine.activate(profile.id);
-      engine.meta.systemAudioProfileId = profile.id;
+      engine.setMeta('systemAudioProfileId', profile.id);
     }
     // system 源节点（ref 指向环回输入）+ 原输出设备节点 + 直连声道连线
     const sysRef = { id: `${slug(loopback.name)}_in`, name: `${loopback.name} (Input)` };
@@ -432,7 +432,7 @@ async function systemAudioOff(engine, hardware) {
   const prev = engine.meta.systemAudioPrev;
   let restored = null;
   if (prev) restored = await hardware.setSystemDefaultOutput(prev.id);
-  engine.meta.systemAudioActive = false;
+  engine.setMeta('systemAudioActive', false);
   // 恢复 sysroute 前生效的 Profile（仅当当前仍是 sysroute 激活的那个 ——
   // 用户在 sysroute 期间手动切换过则尊重当前选择）
   const prevProfileId = engine.meta.systemAudioPrevProfileId;
@@ -441,8 +441,8 @@ async function systemAudioOff(engine, hardware) {
       && engine.profiles.has(prevProfileId)) {
     engine.activate(prevProfileId);
   }
-  delete engine.meta.systemAudioPrevProfileId;
-  delete engine.meta.systemAudioProfileId;
+  engine.deleteMeta('systemAudioPrevProfileId');
+  engine.deleteMeta('systemAudioProfileId');
   // 恢复 sysroute 前记录的环回设备音量（真实聆听设备的音量从未被动过）
   if (engine.meta.systemAudioLoopVol !== undefined) {
     const loop = hardware.findLoopbackDevice?.();
@@ -450,7 +450,7 @@ async function systemAudioOff(engine, hardware) {
       await hardware.setDeviceControl(loop.id, 'output', { volume: engine.meta.systemAudioLoopVol }).catch(() => {});
       await hardware.setDeviceControl(loop.id, 'input', { volume: engine.meta.systemAudioLoopVol }).catch(() => {});
     }
-    delete engine.meta.systemAudioLoopVol;
+    engine.deleteMeta('systemAudioLoopVol');
   }
   engine._changed();
   return { active: false, restoredTo: restored ? prev : null };
