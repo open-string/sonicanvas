@@ -543,6 +543,64 @@ async function duplicateSelection() {
   });
 }
 
+/* ---------------- 壳命令（Chrome 式 unified toolbar：Profile/偏好入菜单栏） ---------------- */
+
+/** 菜单栏原生命令入口：动作全部转发为网页动作（画布/弹层/REST 单源都在本页）。 */
+async function handleShellCommand(cmd) {
+  if (cmd.startsWith('activate:')) {
+    const id = cmd.slice('activate:'.length);
+    if (id) await doAction(async () => { await api('PATCH', `/api/profiles/${id}`, { active: true }); });
+    return;
+  }
+  if (cmd.startsWith('pref:')) {
+    const key = cmd.slice('pref:'.length);
+    if (['meters', 'flowAnim', 'selfNode'].includes(key)) await togglePref(key);
+    return;
+  }
+  switch (cmd) {
+    case 'settings': openSettings(); break;
+    case 'perms': openPermsDialog(false); break;
+    case 'new-profile':
+      await doAction(async () => {
+        const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) });
+        state.selectedId = p.id;
+        toast(t('toast.blankCreated'));
+      });
+      break;
+    case 'toggle-active': {
+      const p = selectedProfile();
+      if (p) await doAction(async () => { await api('PATCH', `/api/profiles/${p.id}`, { active: !isActive(p) }); });
+      break;
+    }
+    case 'add-node': openAddPopover('.fab'); break;
+    case 'zoom-in': setZoom(canvasZoom + ZOOM_STEP); break;
+    case 'zoom-out': setZoom(canvasZoom - ZOOM_STEP); break;
+    case 'zoom-reset': setZoom(1); break;
+  }
+}
+
+/** 偏好开关翻转（菜单栏「显示」菜单）：与设置弹层同一逻辑（本地 + 服务端 + SSE 多端）。 */
+async function togglePref(key) {
+  settings[key] = !settings[key];
+  saveSettings();
+  pushPreference(key, settings[key]);
+  if (key === 'meters' && settings.meters) startMeters();
+  if (key === 'selfNode') render();
+  renderTopbar(); // 推送新状态回菜单（打勾跟随）
+}
+
+/** 向壳推送菜单栏数据（profiles/选中/偏好）：renderTopbar 尾部调用，无壳零开销。 */
+function pushUiState() {
+  const shell = window.webkit?.messageHandlers?.wavwayShell;
+  if (!shell || !window.__WAVWAY_APP_SHELL__) return;
+  shell.postMessage({
+    cmd: 'uiState',
+    selectedId: state.selectedId,
+    profiles: (state.profiles || []).map((p) => ({ id: p.id, name: p.name, active: isActive(p) })),
+    prefs: { meters: !!settings.meters, flowAnim: !!settings.flowAnim, selfNode: !!settings.selfNode },
+  });
+}
+
 /* ---------------- 节点搜索定位（⌘F）：过滤当前 Profile → 居中 + 选中 ---------------- */
 
 let nodeSearchIdx = 0;
@@ -723,6 +781,18 @@ function renderTopbar() {
   renderProfileActions();
   renderProfileCapsule();
   renderSettingsBtn();
+  const cap = $('#profile-capsule');
+  if (cap) {
+    let dot = cap.querySelector('.sync-dot');
+    if (!dot) {
+      dot = document.createElement('span');
+      dot.className = 'sync-dot';
+      dot.title = t('profile.syncing');
+      cap.appendChild(dot); // 容器级同步点：app 模式胶囊按钮隐藏（Profile 入菜单栏）后仍显示
+    }
+    dot.hidden = !(state.pending > 0);
+  }
+  pushUiState(); // 菜单栏数据源（app 壳）：无壳时零开销直接返回
 }
 
 /** Profile 胶囊：当前配置（绿点 = 启用中）+ 下拉切换；新建入口在下拉底部。 */
@@ -734,7 +804,6 @@ function renderProfileCapsule() {
       title="${p ? esc(t('profile.capsuleTitle', { name: p.name })) : t('profile.capsuleEmpty')}">
       <span class="pp-dot ${p && isActive(p) ? 'on' : ''}"></span>
       <span class="pc-name">${esc(p?.name || t('profile.none'))}</span>
-      <span class="sync-dot" ${state.pending > 0 ? '' : 'hidden'} title="${t('profile.syncing')}"></span>
       ${ICON.chevDown.replace('width="15"', 'width="12"').replace('height="15"', 'height="12"')}
     </button>`;
 }
@@ -3918,6 +3987,8 @@ async function boot() {
   const shell = window.webkit?.messageHandlers?.wavwayShell;
   if (shell) {
     document.documentElement.classList.add('app-shell');
+    window.__shellCommand = (cmd) => { handleShellCommand(cmd).catch(() => {}); };
+    window.__WAVWAY_APP_SHELL__ = true;
     const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action]');
     $('#topbar')?.addEventListener('pointerdown', (e) => {
       if (e.isPrimary && e.button === 0 && blank(e)) shell.postMessage({ cmd: 'windowDrag' });

@@ -244,6 +244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var terminating = false
     var booting = true // 首次加载完成前显示启动页
     var daemonRestarts = 0 // daemon 连续意外退出次数（成功就绪后清零）
+    // 菜单栏（Chrome 式 unified toolbar 配套）：网页推送 uiState（profiles/selected/prefs），
+    // 原生命令经 window.__shellCommand 转发回网页执行 —— 数据单源在网页，壳只做呈现与入口
+    var uiState: [String: Any]?
+    var profileMenu: NSMenu?
+    var prefMenuItems: [String: NSMenuItem] = [:]
 
     func applicationDidFinishLaunching(_ n: Notification) {
         makeMenu()
@@ -274,6 +279,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appMenu = NSMenu(title: "wavway")
         appMenu.addItem(withTitle: "关于 wavway", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "设置…", action: #selector(cmdSettings(_:)), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "权限引导…", action: #selector(cmdPerms(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "H")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -281,13 +289,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         appMenu.addItem(withTitle: "退出 wavway", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let appItem = NSMenuItem(); appItem.submenu = appMenu; main.addItem(appItem)
 
+        // 配置菜单：Profile 移入菜单栏（工具栏腾空）—— 静态命令 + 动态列表
+        let pm = NSMenu(title: "配置")
+        pm.delegate = self
+        pm.addItem(withTitle: "新建 Profile…", action: #selector(cmdNewProfile(_:)), keyEquivalent: "n")
+        let toggle = pm.addItem(withTitle: "启用/停用当前 Profile", action: #selector(cmdToggleActive(_:)), keyEquivalent: "a")
+        toggle.keyEquivalentModifierMask = [.command, .shift]
+        pm.addItem(.separator())
+        pm.addItem(withTitle: "（等待连接…）", action: nil, keyEquivalent: "")
+        let profileItem = NSMenuItem(); profileItem.submenu = pm; main.addItem(profileItem)
+        profileMenu = pm
+
+        // 显示：偏好开关（服务端同步）+ 缩放 + 重载
         let viewMenu = NSMenu(title: "显示")
+        viewMenu.addItem(withTitle: "添加节点…", action: #selector(cmdAddNode(_:)), keyEquivalent: "N")
+        viewMenu.addItem(.separator())
+        for (key, title) in [("meters", "能量条"), ("flowAnim", "连线流动动画"), ("selfNode", "显示 wavway 自身节点")] {
+            let it = NSMenuItem(title: title, action: #selector(prefToggled(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = key
+            viewMenu.addItem(it)
+            prefMenuItems[key] = it
+        }
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "放大画布", action: #selector(cmdZoomIn(_:)), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "缩小画布", action: #selector(cmdZoomOut(_:)), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: "重置缩放", action: #selector(cmdZoomReset(_:)), keyEquivalent: "0")
+        viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "重新载入", action: #selector(reload(_:)), keyEquivalent: "r")
-        viewMenu.addItem(withTitle: "强制重新载入", action: #selector(reloadIgnoringCache(_:)), keyEquivalent: "r").keyEquivalentModifierMask = [.command, .shift]
         let viewItem = NSMenuItem(); viewItem.submenu = viewMenu; main.addItem(viewItem)
+
+        let winMenu = NSMenu(title: "窗口")
+        winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let winItem = NSMenuItem(); winItem.submenu = winMenu; main.addItem(winItem)
 
         app.mainMenu = main
     }
+
+    // ----- 菜单栏命令转发（画布/弹层/REST 单源都在网页，壳只发命令字符串） -----
+
+    /** 原生命令 → 网页入口 window.__shellCommand。启动页阶段网页未就绪，静默丢弃。 */
+    func sendCommand(_ cmd: String) {
+        guard !booting else { return }
+        webView?.evaluateJavaScript("window.__shellCommand && window.__shellCommand('\(cmd)')", completionHandler: nil)
+    }
+    @objc func cmdSettings(_ s: Any?) { sendCommand("settings") }
+    @objc func cmdPerms(_ s: Any?) { sendCommand("perms") }
+    @objc func cmdNewProfile(_ s: Any?) { sendCommand("new-profile") }
+    @objc func cmdToggleActive(_ s: Any?) { sendCommand("toggle-active") }
+    @objc func cmdAddNode(_ s: Any?) { sendCommand("add-node") }
+    @objc func cmdZoomIn(_ s: Any?) { sendCommand("zoom-in") }
+    @objc func cmdZoomOut(_ s: Any?) { sendCommand("zoom-out") }
+    @objc func cmdZoomReset(_ s: Any?) { sendCommand("zoom-reset") }
+    @objc func prefToggled(_ sender: NSMenuItem) {
+        if let key = sender.representedObject as? String { sendCommand("pref:\(key)") }
+    }
+    @objc func profilePicked(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { sendCommand("activate:\(id)") }
+    }
+
+    /** 网页推送的 UI 状态落地：配置菜单标记 + 偏好开关打勾状态。 */
+    func applyUiState(_ body: [String: Any]) {
+        uiState = body
+        let profiles = uiStateProfiles()
+        let prefs = body["prefs"] as? [String: Bool] ?? [:]
+        for (key, item) in prefMenuItems {
+            item.state = (prefs[key] == true) ? .on : .off
+        }
+        // 启用/停用可用性跟随有无 Profile
+        if let pm = profileMenu, pm.items.count > 1 {
+            pm.items[1].isEnabled = !profiles.isEmpty
+        }
+    }
+    func uiStateProfiles() -> [[String: Any]] { (uiState?["profiles"] as? [[String: Any]]) ?? [] }
 
     @objc func reload(_ s: Any?) { webView?.reload() }
     @objc func reloadIgnoringCache(_ s: Any?) {
@@ -441,6 +516,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
      *  系统音频录制 TCC 请求（裸 helper 的请求会被 tccd 拒绝弹窗）。结果异步回推。 */
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
+        if cmd == "uiState" {
+            // 菜单栏数据源：网页在每次 topbar 渲染后推送 profiles/selected/prefs
+            DispatchQueue.main.async { [weak self] in self?.applyUiState(body) }
+        }
         if cmd == "windowDrag" {
             // 工具栏空白处拖动移窗：用 ShellWebView 暂存的 mouseDown 发起窗口拖拽
             DispatchQueue.main.async { [weak self] in
@@ -502,6 +581,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func logLine(_ msg: String, to fh: FileHandle? = nil) {
         NSLog("wavway-app: %@", msg)
         if let fh { fh.write(Data((msg + "\n").utf8)) }
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    /** 配置菜单打开时重建 Profile 列表（前 3 项静态：新建/切换/分隔）。 */
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === profileMenu else { return }
+        while menu.items.count > 3 { menu.removeItem(at: 3) }
+        let profiles = uiStateProfiles()
+        guard !profiles.isEmpty else {
+            menu.addItem(withTitle: "（等待连接…）", action: nil, keyEquivalent: "")
+            return
+        }
+        for p in profiles {
+            let it = NSMenuItem(title: (p["name"] as? String) ?? "?", action: #selector(profilePicked(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = p["id"] as? String
+            if (p["active"] as? Bool) == true { it.state = .on }
+            menu.addItem(it)
+        }
     }
 }
 

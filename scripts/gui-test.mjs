@@ -680,7 +680,7 @@ await page.keyboard.press('Escape');
 
 // v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
 ok('[编辑] 撤销/重做按钮（工具条）', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
-ok('[编辑] 胶囊同步点元素（SSE 回证熄灭）', (await page.locator('.pc-btn .sync-dot').count()) === 1);
+ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示）', (await page.locator('#profile-capsule .sync-dot').count()) === 1);
 {
   const widths = await page.$$eval('.flow-path', (els) => els.slice(0, 40).map((el) => {
     const cs = getComputedStyle(el);

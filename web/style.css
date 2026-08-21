@@ -192,6 +192,14 @@ html.app-shell #topbar {
   height: var(--topbar-h);
   padding-left: calc(78px + 16px); /* 红绿灯（关/缩/放 三钮约 70px）安全留位 */
   user-select: none; -webkit-user-select: none;
+  position: relative;
+}
+/* Profile 移入菜单栏 → 胶囊隐藏；brand 绝对居中作窗口标题（Safari 式），
+   左红绿灯/右控件，中间整行都是拖拽区 */
+html.app-shell #topbar #profile-capsule { display: none; }
+html.app-shell #topbar .brand {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding-right: 0; opacity: 0.85;
 }
 
 /* Profile 胶囊：当前 Profile + 下拉切换（新建/重命名/删除在下拉里） */
@@ -994,9 +1002,9 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .pop-item .pi-extra:hover svg { opacity: 1; }
 
 /* 同步指示（胶囊上的小脉冲点）：操作已受理 → SSE profiles 回证熄灭 */
-.pc-btn .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
+#topbar .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
   animation: sync-pulse 0.9s ease-in-out infinite; }
-.pc-btn .sync-dot[hidden] { display: none; }
+#topbar .sync-dot[hidden] { display: none; }
 @keyframes sync-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 
 /* 空画布一键试听 */
