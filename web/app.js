@@ -105,6 +105,8 @@ function applyLang() {
     sb.setAttribute('aria-label', t('topbar.settings'));
   }
   $('#profile-capsule')?.setAttribute('aria-label', t('topbar.profilesAria'));
+  const mmA = $('#minimap');
+  if (mmA) mmA.setAttribute('aria-label', t('minimap.aria'));
   const ub = $('#undo-btn'), rb = $('#redo-btn');
   if (ub) { ub.innerHTML = ICON.undo; ub.title = t('edit.undoTitle'); ub.setAttribute('aria-label', t('edit.undoTitle')); }
   if (rb) { rb.innerHTML = ICON.redo; rb.title = t('edit.redoTitle'); rb.setAttribute('aria-label', t('edit.redoTitle')); }
@@ -433,6 +435,7 @@ function render() {
 
 function afterRender() {
   drawFlows();
+  updateMinimap();
   markConnectedPorts();
   bindMeterDom();
   startMeters(); // 重渲染后恢复动画循环（闲置期间录音/播放开始时也能立即流动）
@@ -632,9 +635,77 @@ function bindCanvasScroll() {
   sc._flowBound = true;
   sc.addEventListener('scroll', () => {
     if (sc._flowT) return;
-    sc._flowT = requestAnimationFrame(() => { sc._flowT = 0; drawFlows(); });
+    sc._flowT = requestAnimationFrame(() => { sc._flowT = 0; drawFlows(); updateMinimap(); });
   }, { passive: true });
   bindZoomWheel(sc); // ⌘/Ctrl + 滚轮 = 以指针为锚缩放画布（普通滚轮仍是滚动）
+}
+
+/* ---------------- minimap：画布概览（右下角；点击/拖动跳转） ----------------
+ * SVG 缩略图：节点 = 类型色小矩形、连线 = 细线、视口 = 强调蓝框。
+ * 范围只按节点并集计算（视口矩形越界被 SVG 裁掉）—— 导航拖动时比例尺稳定不抖。
+ * 重建挂 afterRender（节点集/位置变化）；scroll/zoom 只需重算（同一函数，量小）。 */
+const MINIMAP_W = 180, MINIMAP_H = 120, MINIMAP_PAD = 40;
+
+function updateMinimap() {
+  const mm = $('#minimap');
+  if (!mm) return;
+  const p = selectedProfile();
+  const sc = $('#canvas-scroll');
+  const nodes = p ? visibleNodes(p) : [];
+  if (!sc || !nodes.length) { mm.style.display = 'none'; return; }
+  mm.style.display = 'block';
+  mm.setAttribute('width', MINIMAP_W);
+  mm.setAttribute('height', MINIMAP_H);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const rects = nodes.map((n) => {
+    const pos = nodePos(p, n);
+    const s = nodeSize(n);
+    x0 = Math.min(x0, pos.x); y0 = Math.min(y0, pos.y);
+    x1 = Math.max(x1, pos.x + s.w); y1 = Math.max(y1, pos.y + s.h);
+    return { id: n.id, kind: n.kind, x: pos.x, y: pos.y, w: s.w, h: s.h };
+  });
+  x0 -= MINIMAP_PAD; y0 -= MINIMAP_PAD; x1 += MINIMAP_PAD; y1 += MINIMAP_PAD;
+  const scale = Math.min(MINIMAP_W / (x1 - x0), MINIMAP_H / (y1 - y0));
+  const mx = (v) => ((v - x0) * scale).toFixed(1);
+  const my = (v) => ((v - y0) * scale).toFixed(1);
+  const byId = new Map(rects.map((r) => [r.id, r]));
+  let html = '';
+  for (const e of p.edges) {
+    const a = byId.get(e.from.node), b = byId.get(e.to.node);
+    if (!a || !b) continue;
+    html += `<line x1="${mx(a.x + a.w)}" y1="${my(a.y + a.h / 2)}" x2="${mx(b.x)}" y2="${my(b.y + b.h / 2)}" />`;
+  }
+  for (const r of rects) {
+    html += `<rect class="mm-node kind-${r.kind}" x="${mx(r.x)}" y="${my(r.y)}" width="${Math.max(2.5, r.w * scale).toFixed(1)}" height="${Math.max(2.5, r.h * scale).toFixed(1)}" rx="1" />`;
+  }
+  const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
+  const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
+  html += `<rect class="mm-view" x="${mx(vx)}" y="${my(vy)}" width="${(vw * scale).toFixed(1)}" height="${(vh * scale).toFixed(1)}" rx="1.5" />`;
+  mm.innerHTML = html;
+  mm._map = { x0, y0, scale };
+}
+
+/** minimap 点击/拖动 → 画布滚动到对应 field 坐标（视口居中）。 */
+function minimapNavigate(e) {
+  const mm = $('#minimap');
+  const sc = $('#canvas-scroll');
+  const map = mm?._map;
+  if (!mm || !sc || !map) return;
+  const r = mm.getBoundingClientRect();
+  const to = (ev) => {
+    const fx = (ev.clientX - r.left) / map.scale + map.x0;
+    const fy = (ev.clientY - r.top) / map.scale + map.y0;
+    sc.scrollLeft = fx * canvasZoom - sc.clientWidth / 2;
+    sc.scrollTop = fy * canvasZoom - sc.clientHeight / 2;
+  };
+  to(e);
+  const move = (ev) => to(ev);
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
 }
 
 /* 画布缩放 → web/lib/zoom.js（live binding：canvasZoom/setZoom/applyZoomDom/bindZoomWheel） */
@@ -1835,7 +1906,7 @@ function marqueeHits(rect, fieldRect) {
 
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || nodeDrag || connectDrag || marquee) return;
-  if (e.target.closest('.card, .pnode, .port, .flow-hit, .fab, [data-action], #topbar, .popover, .modal, #flow-tip, input, select, textarea, button')) return;
+  if (e.target.closest('.card, .pnode, .port, .flow-hit, .fab, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, input, select, textarea, button')) return;
   const field = $('#field');
   if (!field) return;
   const fr = field.getBoundingClientRect();
@@ -2573,7 +2644,7 @@ document.addEventListener('click', async (e) => {
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap')) {
     setSelection(null);
   }
 
@@ -3845,7 +3916,8 @@ async function boot() {
   connectSSE();
   startMeters();
   // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
-  setZoomRedraw(() => drawFlows());
+  setZoomRedraw(() => { drawFlows(); updateMinimap(); });
+  $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
   $('#undo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/undo'); }));
   $('#redo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/redo'); }));
   $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));

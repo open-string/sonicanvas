@@ -704,8 +704,39 @@ ok('[编辑] 胶囊同步点元素（SSE 回证熄灭）', (await page.locator('
   await page.waitForTimeout(700);
   const btn = page.locator('[data-action="demo-listen"]');
   ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
+  ok('[minimap] 空画布隐藏', (await page.evaluate(() => document.getElementById('minimap').style.display)) === 'none');
   await btn.click();
   await page.waitForTimeout(1100);
+  // minimap：有节点即显示，节点矩形/连线/视口框齐备
+  {
+    const mm = await page.evaluate(() => {
+      const el = document.getElementById('minimap');
+      return { display: el.style.display, nodes: el.querySelectorAll('.mm-node').length,
+        lines: el.querySelectorAll('line').length, view: !!el.querySelector('.mm-view') };
+    });
+    ok('[minimap] 节点后显示（节点矩形+连线+视口框）',
+      mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
+    // 滚动联动：视口框位移跟随画布滚动
+    // 制造水平溢出（节点 PATCH 到远处）→ 滚动可生效
+    await page.evaluate(async () => {
+      const snap = await (await fetch('/api/profiles')).json();
+      const ep = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
+      const tone = ep.nodes.find((n) => n.kind === 'tone');
+      await fetch(`/api/profiles/${ep.id}/nodes/${tone.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x: 2200, y: 60 }) });
+    });
+    await page.waitForTimeout(900);
+    await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollLeft = 260; });
+    await page.waitForTimeout(400);
+    const vx = await page.$eval('#minimap .mm-view', (el) => parseFloat(el.getAttribute('x')));
+    ok('[minimap] 视口框随画布滚动联动', vx > 10, `x=${vx}`);
+    // 点击跳转：点 minimap 左上角 → 画布滚回内容区（scrollLeft 减小）
+    const before = await page.evaluate(() => document.querySelector('#canvas-scroll').scrollLeft);
+    const bb = await page.locator('#minimap').boundingBox();
+    await page.mouse.click(bb.x + 14, bb.y + 14);
+    await page.waitForTimeout(400);
+    const after = await page.evaluate(() => document.querySelector('#canvas-scroll').scrollLeft);
+    ok('[minimap] 点击跳转画布', after < before, `${before} -> ${after}`);
+  }
   const demo = await page.evaluate(async () => {
     const snap = await (await fetch('/api/profiles')).json();
     const p = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
