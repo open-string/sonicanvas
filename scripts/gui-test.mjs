@@ -707,17 +707,11 @@ ok('[编辑] 胶囊同步点元素（SSE 回证熄灭）', (await page.locator('
   ok('[minimap] 空画布隐藏', (await page.evaluate(() => document.getElementById('minimap').style.display)) === 'none');
   await btn.click();
   await page.waitForTimeout(1100);
-  // minimap：有节点即显示，节点矩形/连线/视口框齐备
+  // minimap 显隐：全部节点在视野内 → 隐藏（全可见时概览无信息量）
   {
-    const mm = await page.evaluate(() => {
-      const el = document.getElementById('minimap');
-      return { display: el.style.display, nodes: el.querySelectorAll('.mm-node').length,
-        lines: el.querySelectorAll('line').length, view: !!el.querySelector('.mm-view') };
-    });
-    ok('[minimap] 节点后显示（节点矩形+连线+视口框）',
-      mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
-    // 滚动联动：视口框位移跟随画布滚动
-    // 制造水平溢出（节点 PATCH 到远处）→ 滚动可生效
+    const hiddenWhenVisible = await page.evaluate(() => document.getElementById('minimap').style.display);
+    ok('[minimap] 全部节点可见时隐藏', hiddenWhenVisible === 'none', hiddenWhenVisible);
+    // 制造水平溢出（节点 PATCH 到远处）→ 出视野后显示；节点矩形/连线/视口框齐备
     await page.evaluate(async () => {
       const snap = await (await fetch('/api/profiles')).json();
       const ep = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
@@ -725,6 +719,15 @@ ok('[编辑] 胶囊同步点元素（SSE 回证熄灭）', (await page.locator('
       await fetch(`/api/profiles/${ep.id}/nodes/${tone.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x: 2200, y: 60 }) });
     });
     await page.waitForTimeout(900);
+    {
+      const mm = await page.evaluate(() => {
+        const el = document.getElementById('minimap');
+        return { display: el.style.display, nodes: el.querySelectorAll('.mm-node').length,
+          lines: el.querySelectorAll('line').length, view: !!el.querySelector('.mm-view') };
+      });
+      ok('[minimap] 节点出视野后显示（节点矩形+连线+视口框）',
+        mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
+    }
     await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollLeft = 260; });
     await page.waitForTimeout(400);
     const vx = await page.$eval('#minimap .mm-view', (el) => parseFloat(el.getAttribute('x')));

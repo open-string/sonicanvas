@@ -644,7 +644,7 @@ function bindCanvasScroll() {
  * SVG 缩略图：节点 = 类型色小矩形、连线 = 细线、视口 = 强调蓝框。
  * 范围只按节点并集计算（视口矩形越界被 SVG 裁掉）—— 导航拖动时比例尺稳定不抖。
  * 重建挂 afterRender（节点集/位置变化）；scroll/zoom 只需重算（同一函数，量小）。 */
-const MINIMAP_W = 180, MINIMAP_H = 120, MINIMAP_PAD = 40;
+const MINIMAP_W = 180, MINIMAP_H = 120, MINIMAP_PAD = 40, MINIMAP_VIS_MARGIN = 32;
 
 function updateMinimap() {
   const mm = $('#minimap');
@@ -652,10 +652,10 @@ function updateMinimap() {
   const p = selectedProfile();
   const sc = $('#canvas-scroll');
   const nodes = p ? visibleNodes(p) : [];
-  if (!sc || !nodes.length) { mm.style.display = 'none'; return; }
-  mm.style.display = 'block';
-  mm.setAttribute('width', MINIMAP_W);
-  mm.setAttribute('height', MINIMAP_H);
+  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; return; }
+  // 视口（field 坐标）
+  const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
+  const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const rects = nodes.map((n) => {
     const pos = nodePos(p, n);
@@ -664,6 +664,17 @@ function updateMinimap() {
     x1 = Math.max(x1, pos.x + s.w); y1 = Math.max(y1, pos.y + s.h);
     return { id: n.id, kind: n.kind, x: pos.x, y: pos.y, w: s.w, h: s.h };
   });
+  // 显隐（带死区防边界闪烁）：有节点严格出视野才显示；全部节点收入视野
+  //（带余量）才隐藏 —— 全可见时概览无信息量，不占角落地让位画布。
+  const strictlyOutside = x0 < vx || y0 < vy || x1 > vx + vw || y1 > vy + vh;
+  const insideWithMargin = x0 >= vx - MINIMAP_VIS_MARGIN && y0 >= vy - MINIMAP_VIS_MARGIN
+    && x1 <= vx + vw + MINIMAP_VIS_MARGIN && y1 <= vy + vh + MINIMAP_VIS_MARGIN;
+  if (strictlyOutside) mm._show = true;
+  else if (insideWithMargin) mm._show = false;
+  if (!mm._show) { mm.style.display = 'none'; return; }
+  mm.style.display = 'block';
+  mm.setAttribute('width', MINIMAP_W);
+  mm.setAttribute('height', MINIMAP_H);
   x0 -= MINIMAP_PAD; y0 -= MINIMAP_PAD; x1 += MINIMAP_PAD; y1 += MINIMAP_PAD;
   const scale = Math.min(MINIMAP_W / (x1 - x0), MINIMAP_H / (y1 - y0));
   const mx = (v) => ((v - x0) * scale).toFixed(1);
@@ -678,8 +689,6 @@ function updateMinimap() {
   for (const r of rects) {
     html += `<rect class="mm-node kind-${r.kind}" x="${mx(r.x)}" y="${my(r.y)}" width="${Math.max(2.5, r.w * scale).toFixed(1)}" height="${Math.max(2.5, r.h * scale).toFixed(1)}" rx="1" />`;
   }
-  const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
-  const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
   html += `<rect class="mm-view" x="${mx(vx)}" y="${my(vy)}" width="${(vw * scale).toFixed(1)}" height="${(vh * scale).toFixed(1)}" rx="1.5" />`;
   mm.innerHTML = html;
   mm._map = { x0, y0, scale };
