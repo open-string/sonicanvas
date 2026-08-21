@@ -3913,6 +3913,19 @@ async function boot() {
   setLang(settings.lang);
   applyLang();
   applyTheme();
+  // 统一标题栏（Wavway.app 壳内）：壳已 fullSizeContentView + 透明标题栏，网页 topbar 即工具栏。
+  // 探测壳消息桥 → 打 app-shell 标记（CSS 留红绿灯位/禁换行）；空白处按下 = 拖动移窗，双击 = 缩放。
+  const shell = window.webkit?.messageHandlers?.wavwayShell;
+  if (shell) {
+    document.documentElement.classList.add('app-shell');
+    const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action]');
+    $('#topbar')?.addEventListener('pointerdown', (e) => {
+      if (e.isPrimary && e.button === 0 && blank(e)) shell.postMessage({ cmd: 'windowDrag' });
+    });
+    $('#topbar')?.addEventListener('dblclick', (e) => {
+      if (blank(e)) shell.postMessage({ cmd: 'windowZoom' });
+    });
+  }
   saveSettings(); // 应用 no-meters class 等初始状态
   try {
     await loadAll();

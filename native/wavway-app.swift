@@ -219,6 +219,19 @@ func shellTriggerTapFallback() -> Bool {
     return tccPreflightAudioCapture() == 0
 }
 
+// ---------------- ShellWebView ----------------
+
+/// 统一标题栏：窗口 fullSizeContentView + 透明标题栏后，网页 topbar 即工具栏。
+/// 空白处拖动移窗需要原生 NSEvent 调 performDrag —— 暂存最近一次 mouseDown，
+/// 等网页桥消息 'windowDrag' 到达时取用（按钮仍按住的瞬间）。
+final class ShellWebView: WKWebView {
+    var lastMouseDown: NSEvent?
+    override func mouseDown(with event: NSEvent) {
+        lastMouseDown = event
+        super.mouseDown(with: event)
+    }
+}
+
 // ---------------- AppDelegate ----------------
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
@@ -291,12 +304,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if ProcessInfo.processInfo.environment["WAVWAY_DEV"] != nil {
             config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         }
-        let wv = WKWebView(frame: .zero, configuration: config)
+        let wv = ShellWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = self
         let minSize = NSSize(width: 980, height: 620)
         let rect = NSRect(x: 0, y: 0, width: 1360, height: 860)
-        let win = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let win = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        // 统一标题栏：原生标题栏隐去（标题/背景），网页 topbar 顶到窗口上沿充当工具栏，
+        // 红绿灯浮在工具栏留白上；窗口标题仍保留（Mission Control 使用）
         win.title = "wavway"
+        win.titlebarAppearsTransparent = true
+        win.titleVisibility = .hidden
         win.minSize = minSize
         win.contentView = wv
         win.setFrameAutosaveName("WavwayMainWindow")
@@ -424,6 +441,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
      *  系统音频录制 TCC 请求（裸 helper 的请求会被 tccd 拒绝弹窗）。结果异步回推。 */
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
+        if cmd == "windowDrag" {
+            // 工具栏空白处拖动移窗：用 ShellWebView 暂存的 mouseDown 发起窗口拖拽
+            DispatchQueue.main.async { [weak self] in
+                guard let ev = (self?.webView as? ShellWebView)?.lastMouseDown else { return }
+                _ = self?.window?.performDrag(with: ev)
+            }
+        }
+        if cmd == "windowZoom" {
+            // 工具栏空白处双击 = 缩放窗口（macOS 标题栏惯例）
+            DispatchQueue.main.async { [weak self] in self?.window?.zoom(nil) }
+        }
         if cmd == "requestTapPermission" {
             DispatchQueue.global().async { [weak self] in
                 let granted = shellRequestTapPermission()

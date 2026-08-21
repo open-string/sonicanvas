@@ -821,6 +821,21 @@ await page.waitForTimeout(400);
 await page.keyboard.press('Escape');
 await page2.close();
 
+/* ---- 统一标题栏（浏览器模式）：无壳标记、52px 单行、无红绿灯留位 ---- */
+{
+  const isShell = await page.evaluate(() => document.documentElement.classList.contains('app-shell'));
+  ok('[标题栏] 浏览器模式无 app-shell 标记（壳内才启用统一标题栏）', isShell === false, `app-shell=${isShell}`);
+  const bar = await page.evaluate(() => {
+    const el = document.querySelector('#topbar');
+    const brand = el.querySelector('.brand').getBoundingClientRect();
+    const btn = el.querySelector('#settings-btn').getBoundingClientRect();
+    return { h: getComputedStyle(el).minHeight, sameRow: Math.abs(brand.top - btn.top) < 2, padL: getComputedStyle(el).paddingLeft };
+  });
+  ok('[标题栏] 52px 统一高度', bar.h === '52px', bar.h);
+  ok('[标题栏] brand 与右侧按钮同行（单行布局）', bar.sameRow === true);
+  ok('[标题栏] 浏览器模式无红绿灯留位', bar.padL === '16px', bar.padL);
+}
+
 ok('[全局] 无页面 JS 错误', errors.length === 0, errors.slice(0, 3).join(' | '));
 await browser.close();
 await cleanupServer?.();
