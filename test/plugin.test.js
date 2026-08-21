@@ -88,13 +88,15 @@ test('createNode(plugin)：端口来自插件元数据，ref 记 path+pluginId',
   assert.notEqual(n.id, n2.id);
 });
 
-test('createNode(plugin)：缺 path/id 与乐器（0 输入）被拒绝', () => {
-  assert.throws(() => createNode({ kind: 'plugin' }), /plugin \{path/);
-  assert.throws(() => createNode({ kind: 'plugin', plugin: { path: '/x.clap' } }), /plugin \{path/);
+test('createNode(plugin)：缺 format/path/id 与乐器（0 输入）被拒绝', () => {
+  assert.throws(() => createNode({ kind: 'plugin' }), /format/);
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { path: '/x.clap' } }), /format/); // v4：format 必填
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, format: undefined } }), /format/);
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'clap', path: '/x.clap' } }), /plugin \{path/);
   assert.throws(() => createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, inChannels: 0 } }), /乐器/);
 });
 
-test('createNode(plugin)：AU 无需 path，ref 记格式身份；未知格式回落 clap', () => {
+test('createNode(plugin)：AU 无需 path，ref 记格式身份；未知格式拒绝', () => {
   const au = createNode({ kind: 'plugin', plugin: FAKE_AU });
   assert.equal(au.ref.format, 'au');
   assert.equal(au.ref.pluginId, 'aufx:lpas:appl');
@@ -115,9 +117,8 @@ test('createNode(plugin)：AU 无需 path，ref 记格式身份；未知格式�
   assert.equal(vst3.ref.id, `vst3:${FAKE_VST3.path}#${FAKE_VST3.id}`);
   assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'vst3', id: 'abc' } }), /plugin \{path/);
 
-  // 未知格式回落 clap（存量兼容）
-  const legacy = createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, format: undefined } });
-  assert.equal(legacy.ref.format, 'clap');
+  // v4：未知格式直接拒绝（回落 clap 的存量兼容已移除）
+  assert.throws(() => createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, format: 'unknown' } }), /format/);
 });
 
 test('createNode(plugin)：pluginParams 非数值被过滤', () => {
@@ -297,8 +298,8 @@ test('POST node(plugin) + PATCH pluginParams 全链路（REST）', async () => {
   const bad = await api('PATCH', `/api/profiles/${prof.id}/nodes/${node.id}`, { pluginParams: { 101: 'loud' } });
   assert.equal(bad.status, 400);
 
-  // 缺插件元数据的请求（直接 POST path+id）也可建（最小信息集）
-  const add2 = await api('POST', `/api/profiles/${prof.id}/nodes`, { kind: 'plugin', plugin: { path: '/x.clap', id: 'x.y', outChannels: 2, inChannels: 2 } });
+  // 最小信息集（v4：format 必填）
+  const add2 = await api('POST', `/api/profiles/${prof.id}/nodes`, { kind: 'plugin', plugin: { format: 'clap', path: '/x.clap', id: 'x.y', outChannels: 2, inChannels: 2 } });
   assert.equal(add2.status, 201);
 });
 

@@ -1,23 +1,21 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 
-/** Tiny atomic JSON store for profile configuration (v2: profiles graph). */
+/** Tiny atomic JSON store for profile configuration（v4 图模型）。 */
 export class Store {
   constructor(home) {
     this.home = home;
     this.file = join(home, 'config.json');
   }
 
+  /** 读 config.json：缺失/损坏返回 null（调用方按全新环境处理）。 */
   load() {
     try {
-      if (!existsSync(this.file)) return { version: 2, profiles: [], meta: {} };
+      if (!existsSync(this.file)) return null;
       const parsed = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (!parsed) return { version: 2, profiles: [], meta: {} };
-      if (Array.isArray(parsed.profiles)) return parsed; // v2
-      if (Array.isArray(parsed.devices)) return parsed; // v1 — engine migrates
-      return { version: 2, profiles: [], meta: {} };
-    } catch (err) {
-      return { version: 2, profiles: [], meta: {} };
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
     }
   }
 

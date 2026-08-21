@@ -207,7 +207,7 @@ test('doctor passes all end-to-end checks', async () => {
   assert.ok(!stdout.includes('✖'), stdout);
 });
 
-test('errors: unknown profile, bad flags, unreachable daemon, 旧命令提示', async () => {
+test('errors: unknown profile, bad flags, unreachable daemon, unknown command', async () => {
   const e1 = await cliFails(['profile', 'info', 'nope']);
   assert.match(e1.stderr, /not found/);
 
@@ -220,8 +220,8 @@ test('errors: unknown profile, bad flags, unreachable daemon, 旧命令提示', 
   const e4 = await cliFails(['bogus-command']);
   assert.match(e4.stderr, /unknown command/);
 
-  const e5 = await cliFails(['device', 'list']);
-  assert.match(e5.stderr, /profile\/node\/connect/);
+  const e5 = await cliFails(['device', 'list']); // v1 命令组提示已移除：同 unknown command
+  assert.match(e5.stderr, /unknown command/);
 
   const e6 = await exec('node', [BIN, 'status'], { env: { ...env, WAVWAY_URL: 'http://127.0.0.1:1' } }).catch((e) => e);
   assert.notEqual(e6.code, 0);

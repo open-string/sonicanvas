@@ -571,10 +571,10 @@ export class AudioCore {
         core.kind = 'filter';
         core.filter = { type: node.params.filterType || 'gain', freq: Math.round(node.params.freq || 1000) };
       } else if (node.kind === 'plugin') {
-        // 第三方插件（clap/au/lv2）：核内按格式实例化（按节点键采纳复用）。
-        // format 缺省 clap（存量图兼容，核内同规则）
+        // 第三方插件（clap/au/lv2/vst3）：核内按格式实例化（按节点键采纳复用）。
+        // v4：ref.format 必填（模型层已校验）
         core.kind = 'plugin';
-        core.plugin = { format: node.ref?.format || 'clap', path: node.ref?.path || '', id: node.ref?.pluginId };
+        core.plugin = { format: node.ref?.format, path: node.ref?.path || '', id: node.ref?.pluginId };
         core.pluginParams = node.params.pluginParams || {};
       } else if (node.kind === 'recorder') {
         core.kind = 'recorder';

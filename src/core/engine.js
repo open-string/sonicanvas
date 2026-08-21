@@ -46,30 +46,18 @@ export class RoutingEngine extends EventEmitter {
     this._redoStack = [];
 
     if (this.store) {
+      // v4：只加载当前版本 —— 旧版本（v1/v2/v3）直接报错，不做任何兼容变换
+      //（历史兼容代码已彻底移除；升级前请用旧版本导出 Profile JSON 再导入）。
       const state = this.store.load();
-      // 运行时只加载当前版本：旧格式（v1 devices / v2 profiles）直接报错指路，
-      // 不再内嵌迁移链（一次性工具 `wavway migrate-config` 负责，见 legacy-migrate.js）。
-      const hasLegacyContent = (Array.isArray(state.devices) && state.devices.length > 0)
-        || (Array.isArray(state.profiles) && state.profiles.length > 0 && state.version !== CONFIG_VERSION);
-      if (hasLegacyContent) {
-        throw new Error(`配置文件为旧版格式（v1/v2），拒绝加载以避免覆盖：请先运行 wavway migrate-config 升级（目录：${this.home}）`);
+      if (state && state.version !== CONFIG_VERSION) {
+        throw new Error(`配置文件版本不兼容（v${state.version ?? '?'}，需要 v${CONFIG_VERSION}）：${this.store.file} —— 请删除该文件重新配置，或先用旧版本经 Profile 导出/导入迁移`);
       }
-      if (state.version === CONFIG_VERSION && Array.isArray(state.profiles)) {
+      if (state && Array.isArray(state.profiles)) {
         for (const p of state.profiles) {
           if (p && p.id && Array.isArray(p.nodes) && Array.isArray(p.edges)) this.profiles.set(p.id, p);
         }
         if (state.meta && typeof state.meta === 'object') this.meta = state.meta;
       }
-      // 清理遗留的送音连线（指向应用输入端口的边 —— 直连不可实现，已整体禁用）
-      let pruned = false;
-      for (const p of this.profiles.values()) {
-        const kept = p.edges.filter((e) => this.profiles.has(p.id) && !this._isAppNode(p, e.to.node));
-        if (kept.length !== p.edges.length) {
-          p.edges = kept;
-          pruned = true;
-        }
-      }
-      if (pruned) this._changed();
     }
 
     this._saveTimer = null;
@@ -514,10 +502,6 @@ export class RoutingEngine extends EventEmitter {
 
   /* ---------------- internals ---------------- */
 
-  /** 目标节点是否为应用节点（送音连线清理用）。 */
-  _isAppNode(profile, nodeId) {
-    return profile.nodes.some((n) => n.id === nodeId && n.kind === 'application');
-  }
 
   /** True if `from` 经由现有连线可达 `to`（用于加边防环）。 */
   _reaches(profile, fromId, toId) {

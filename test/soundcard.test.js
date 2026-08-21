@@ -99,43 +99,8 @@ test('mapNativeDevices：虚拟双向设备单条进 cards（不再拆两行）'
   assert.equal(r.inputs.length, 1, '单向设备维持拆分形态');
 });
 
-test('normalizeSoundcards：拆分节点合并为合一节点（边重挂 + 幂等）', () => {
-  const engine = new RoutingEngine({});
-  const profile = { id: 'prf_1', name: 't', nodes: [], edges: [], createdAt: 0, updatedAt: 0 };
-  engine.profiles.set(profile.id, profile);
-  const dev53 = { id: 53, name: 'WavwayVA Fake Card', inputs: 6, outputs: 6, virtual: true, uid: 'WavwayVA_FAKEUID0001_UID' };
-
-  const sink = createNode({ kind: 'mixer', inChannels: 2 });
-  const inNode = createNode({ kind: 'input', device: { id: 'hw_wavwayva_fake_card_in', name: 'WavwayVA Fake Card (Input)' }, channels: 6 });
-  const outNode = createNode({ kind: 'device', device: { id: 'hw_wavwayva_fake_card_out', name: 'WavwayVA Fake Card (Output)' }, channels: 6 });
-  profile.nodes.push(sink, inNode, outNode);
-  // 边：卡出端口 → mixer；mixer → 卡入端口
-  const e1 = { id: 'ed_1', from: { node: inNode.id, ch: 0 }, to: { node: sink.id, ch: 0 } };
-  const e2 = { id: 'ed_2', from: { node: sink.id, ch: 0 }, to: { node: outNode.id, ch: 0 } };
-  profile.edges.push(e1, e2);
-
-  let changed = false;
-  let events = 0;
-  engine.on('profiles', () => events++);
-  engine._changed = () => { events++; };
-  changed = normalizeSoundcards(engine, [dev53]);
-  assert.ok(changed, '发生合并');
-  assert.equal(profile.nodes.filter((n) => n.kind === 'soundcard').length, 1, '合一节点');
-  assert.equal(profile.nodes.filter((n) => n.kind === 'input' || n.kind === 'device').length, 0, '拆分节点移除');
-  const card = profile.nodes.find((n) => n.kind === 'soundcard');
-  assert.equal(card.id, outNode.id, '以播放侧节点为骨架（入边不动）');
-  assert.equal(card.ref.id, 'hw_wavwayva_fake_card');
-  assert.equal(card.ref.uid, 'WavwayVA_FAKEUID0001_UID');
-  assert.equal(card.channels, 6);
-  assert.equal(card.inChannels, 6);
-  // 边重挂
-  assert.ok(profile.edges.some((e) => e.id === 'ed_1' && e.from.node === card.id), '采集侧出边改挂合一节点');
-  assert.ok(profile.edges.some((e) => e.id === 'ed_2' && e.to.node === card.id), '播放侧入边保持');
-  // 幂等
-  const changed2 = normalizeSoundcards(engine, [dev53]);
-  assert.ok(!changed2, '再次运行无变化');
-  assert.ok(events >= 1);
-});
+/* v4：拆分节点（input+device）→ soundcard 的历史合并已移除 ——
+   模型单一形态，虚拟双向设备只经声卡入口创建合一节点 */
 
 /* ---------------- 编译（双端点） ---------------- */
 

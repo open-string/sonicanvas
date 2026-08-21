@@ -228,31 +228,11 @@ test('应用录音检测；送音连线（进入应用节点）被拒绝 —— 
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
-test('引擎加载时清理遗留的送音连线（指向应用输入端的边）', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'wavway-prune-'));
-  const legacy = {
-    version: 3,
-    profiles: [{
-      id: 'prf_x', name: 'Legacy', nodes: [
-        { id: 'nd_mic', type: 'source', kind: 'input', ref: { id: 'hw_mic_in', name: 'M' }, channels: 2, inChannels: 0, params: { volume: 1, muted: false, origin: 'manual' } },
-        { id: 'nd_app', type: 'source', kind: 'application', ref: { id: 'app:X', name: 'X' }, channels: 2, inChannels: 2, params: { volume: 1, muted: false, origin: 'manual' } },
-        { id: 'nd_mix', type: 'processor', kind: 'mixer', ref: null, channels: 1, inChannels: 4, params: { volume: 1, muted: false, origin: 'manual', name: 'Mix', inputGains: [1, 1, 1, 1] } },
-      ],
-      edges: [
-        { id: 'ed_1', from: { node: 'nd_mic', ch: 0 }, to: { node: 'nd_app', ch: 0 } }, // 送音 → 清理
-        { id: 'ed_2', from: { node: 'nd_mic', ch: 0 }, to: { node: 'nd_mix', ch: 0 } }, // 保留
-      ],
-      createdAt: 1, updatedAt: 1,
-    }],
-    meta: {},
-  };
-  writeFileSync(join(home, 'config.json'), JSON.stringify(legacy));
+test('v4：旧版本 config（v3）被直接拒绝，不再做兼容变换', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'wavway-v4-'));
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ version: 3, profiles: [], meta: {} }));
   const { RoutingEngine } = await import('../src/core/engine.js');
-  const e = new RoutingEngine({ home });
-  const p = e.getProfile('prf_x');
-  assert.equal(p.edges.length, 1, '遗留送音边被清理');
-  assert.equal(p.edges[0].to.node, 'nd_mix');
-  e.flushSync();
+  assert.throws(() => new RoutingEngine({ home }), /版本不兼容.*v3.*v4/);
   rmSync(home, { recursive: true, force: true });
 });
 

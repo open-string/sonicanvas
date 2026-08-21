@@ -2388,8 +2388,11 @@ function addBodyHtml() {
     return items.join('') || `<div class="pop-empty">${t('sc.tabEmpty')}</div>`;
   }
   // 设备 tab：物理输出 / 输入分行列出（虚拟声卡在独立 tab）
-  const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q));
-  const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q));
+  // v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
+  // 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
+  const cardIds = new Set((state.physical.cards || []).map((c) => c.id));
+  const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
+  const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
   const devNode = (refId) => d.nodes.find((n) => (n.kind === 'device' || n.kind === 'input') && n.ref?.id === refId);
   const devState = (nodes) => {
     if (!nodes.every(Boolean)) return { state: 'add', nodes: nodes.filter(Boolean) };

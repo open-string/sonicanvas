@@ -1,7 +1,7 @@
 import { id, clamp } from './util.js';
 
 export const MAX_CHANNELS = 64;
-export const CONFIG_VERSION = 3;
+export const CONFIG_VERSION = 4;
 
 /** 节点类型：源（只有输出端口）/ 处理（输入+输出端口）/ 输出（只有输入端口）/
  * 声卡（输入+输出端口 —— 虚拟双向设备合一节点）。 */
@@ -77,9 +77,15 @@ export function createNode(spec = {}) {
   if (!NODE_KINDS.includes(kind)) throw new Error(`node kind must be one of ${NODE_KINDS.join(', ')}`);
   const type = KIND_TYPE[kind];
   const pluginSpec = kind === 'plugin' ? (spec.plugin || spec.ref) : null;
-  const pluginFormat = kind === 'plugin' ? (PLUGIN_FORMATS.includes(pluginSpec?.format) ? pluginSpec.format : 'clap') : null;
-  if (kind === 'plugin' && (!pluginSpec || !pluginSpec.id || (pluginFormat !== 'au' && !pluginSpec.path))) {
-    throw new Error(`plugin node requires plugin {${pluginFormat === 'au' ? 'id' : 'path, id'}}`);
+  const pluginFormat = kind === 'plugin' ? pluginSpec?.format : null;
+  if (kind === 'plugin') {
+    // v4：format 必填（不再回退 clap —— 兼容缺省已随 v4 清除）
+    if (!PLUGIN_FORMATS.includes(pluginFormat)) {
+      throw new Error(`plugin node requires format ∈ ${PLUGIN_FORMATS.join('/')}`);
+    }
+    if (!pluginSpec.id || (pluginFormat !== 'au' && !pluginSpec.path)) {
+      throw new Error(`plugin node requires plugin {${pluginFormat === 'au' ? 'id' : 'path, id'}}`);
+    }
   }
 
   // mixer：全部输入端口混到唯一输出端口（单声道总线）
