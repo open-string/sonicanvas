@@ -977,3 +977,15 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .pop-item .pi-extra { flex: none; margin-left: auto; }
 .pop-item .pi-extra svg { opacity: 0.75; }
 .pop-item .pi-extra:hover svg { opacity: 1; }
+
+/* 同步指示（胶囊上的小脉冲点）：操作已受理 → SSE profiles 回证熄灭 */
+.pc-btn .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
+  animation: sync-pulse 0.9s ease-in-out infinite; }
+.pc-btn .sync-dot[hidden] { display: none; }
+@keyframes sync-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+/* 空画布一键试听 */
+.canvas-empty .btn { margin-top: 10px; }
+.canvas-empty .ce-hint { margin-top: 8px; font-size: 11.5px; color: var(--text-3); max-width: 320px; }
+.toast kbd { font: 11px var(--mono); background: var(--tile-bg); border: 1px solid var(--line-strong);
+  border-radius: 4px; padding: 0 4px; margin-left: 2px; }

@@ -30,6 +30,8 @@ export const ICON = {
   filter: I('<path d="M4 5h16l-6.2 7.4v5.1L10.2 20v-7.6L4 5z"/>'),
   folder: I('<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h3.6a1.5 1.5 0 0 1 1.1.5l1 1.2H19A1.5 1.5 0 0 1 20.5 8.7v8A1.5 1.5 0 0 1 19 18.2H5a1.5 1.5 0 0 1-1.5-1.5z"/>'),
   knobs: I('<path d="M6 4v6.5"/><circle cx="6" cy="13.5" r="2.6"/><path d="M12 4v2.5"/><circle cx="12" cy="9.5" r="2.6"/><path d="M18 4v10.5"/><circle cx="18" cy="17.5" r="2.6"/><path d="M6 20v-1M12 20v-4.5"/>'),
+  undo: I('<path d="M8 5.5L3.5 10 8 14.5"/><path d="M4 10h9a6 6 0 0 1 0 12h-2"/>'),
+  redo: I('<path d="M16 5.5L20.5 10 16 14.5"/><path d="M20 10h-9a6 6 0 0 0 0 12h2"/>'),
   download: I('<path d="M12 4v10.5"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>'),
   upload: I('<path d="M12 15V4.5"/><path d="M7.5 9L12 4.5 16.5 9"/><path d="M4.5 19.5h15"/>'),
 };

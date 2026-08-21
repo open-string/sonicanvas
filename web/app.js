@@ -26,6 +26,7 @@ import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } f
 const state = {
   profiles: [],
   activeId: null,
+  pending: 0, // 已发出未回证的操作数（SSE profiles 到达清零）—— 胶囊同步点
   physical: { inputs: [], outputs: [] },
   apps: [],
   selectedId: null,
@@ -104,6 +105,9 @@ function applyLang() {
     sb.setAttribute('aria-label', t('topbar.settings'));
   }
   $('#profile-capsule')?.setAttribute('aria-label', t('topbar.profilesAria'));
+  const ub = $('#undo-btn'), rb = $('#redo-btn');
+  if (ub) { ub.innerHTML = ICON.undo; ub.title = t('edit.undoTitle'); ub.setAttribute('aria-label', t('edit.undoTitle')); }
+  if (rb) { rb.innerHTML = ICON.redo; rb.title = t('edit.redoTitle'); rb.setAttribute('aria-label', t('edit.redoTitle')); }
   $('#zoom-out')?.setAttribute('aria-label', t('canvas.zoomOut'));
   $('#zoom-out')?.setAttribute('title', t('canvas.zoomOut'));
   $('#zoom-in')?.setAttribute('aria-label', t('canvas.zoomIn'));
@@ -205,6 +209,8 @@ function confirmModal({ title, body, confirmText, danger = true }) {
 }
 
 async function doAction(fn) {
+  state.pending++;
+  renderTopbar(); // 胶囊同步点亮（操作已受理、等待服务端回证）
   try {
     return await fn();
   } catch (err) {
@@ -477,7 +483,7 @@ async function deleteSelection() {
     for (const id of edgeIds) {
       try { await api('DELETE', `/api/profiles/${p.id}/edges/${id}`); ed++; } catch { /* 已随节点删除 */ }
     }
-    toast(t('toast.deletedMulti', { n: nd, m: ed }));
+    toast(t('toast.deletedUndoable', { n: nd, m: ed }) + ' <kbd>⌘Z</kbd>');
   });
   setSelection(null);
 }
@@ -648,6 +654,7 @@ function renderProfileCapsule() {
       title="${p ? esc(t('profile.capsuleTitle', { name: p.name })) : t('profile.capsuleEmpty')}">
       <span class="pp-dot ${p && isActive(p) ? 'on' : ''}"></span>
       <span class="pc-name">${esc(p?.name || t('profile.none'))}</span>
+      <span class="sync-dot" ${state.pending > 0 ? '' : 'hidden'} title="${t('profile.syncing')}"></span>
       ${ICON.chevDown.replace('width="15"', 'width="12"').replace('height="15"', 'height="12"')}
     </button>`;
 }
@@ -735,10 +742,13 @@ function renderMain() {
 }
 
 function canvasEmptyHtml() {
+  const hasOut = (state.physical.outputs || []).some((x) => !x.virtual);
   return `
   <div class="canvas-empty">
     <b>${t('canvas.emptyTitle')}</b><br/>
-    ${t('canvas.emptyBody')}
+    ${t('canvas.emptyBody')}<br/>
+    <button class="btn sm primary" data-action="demo-listen">${ICON.wave} ${t('canvas.demoListen')}</button>
+    <div class="ce-hint">${hasOut ? t('canvas.demoHint') : t('canvas.demoNoOut')}</div>
   </div>`;
 }
 
@@ -2962,6 +2972,21 @@ document.addEventListener('click', async (e) => {
     if (node) { node.params.mono = !node.params.mono; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { mono: node.params.mono })); }
     return;
   }
+  if (action === 'demo-listen') {
+    // 空画布一键试听：信号发生器 → 默认输出设备，连线并播放（第一条通路的教学捷径）
+    await doAction(async () => {
+      const out = (state.physical.outputs || []).find((x) => !x.virtual);
+      if (!out) throw new Error(t('canvas.demoNoOut'));
+      const spot1 = placeVisible(p, 60, 60);
+      const tone = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'tone', on: true, x: spot1.x, y: spot1.y });
+      const spot2 = placeVisible(p, 420, 60);
+      const outNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: out.id, name: out.name }, pinned: true, x: spot2.x, y: spot2.y });
+      await connectAll(p.id, tone, outNode);
+      toast(t('toast.demoListen'));
+      await refreshProfiles();
+    });
+    return;
+  }
   if (action === 'tone-play') {
     // 信号发生器播放开关：翻转 params.on → 图重编译（tone.start/source.stop 端点启停）
     const node = p?.nodes.find((x) => x.id === el.dataset.node);
@@ -3404,6 +3429,7 @@ function connectSSE() {
     }
   });
   es.addEventListener('profiles', (ev) => {
+    state.pending = 0; // 服务端回证：同步点熄灭
     applySnapshot(JSON.parse(ev.data));
     ensureSelection();
     render();
@@ -3820,6 +3846,8 @@ async function boot() {
   startMeters();
   // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
   setZoomRedraw(() => drawFlows());
+  $('#undo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/undo'); }));
+  $('#redo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/redo'); }));
   $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
   $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
