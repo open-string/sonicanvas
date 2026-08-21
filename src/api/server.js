@@ -251,7 +251,9 @@ const ROUTES = [
     const nodeId = c.body?.nodeId;
     if (!nodeId) throw new Error('nodeId is required（录音机节点）');
     if (!c.hardware?.recordStart) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
-    return ok(await c.hardware.recordStart(nodeId), 201);
+    const r = await c.hardware.recordStart(nodeId);
+    c.broadcast?.('recordings', c.hardware.recordingStatus ? c.hardware.recordingStatus() : []);
+    return ok(r, 201);
   }],
   ['GET', /^\/api\/record\/status$/, (c) => ok(c.hardware?.recordingStatus ? c.hardware.recordingStatus() : [])],
   ['POST', /^\/api\/record\/stop$/, async (c) => {
@@ -270,6 +272,7 @@ const ROUTES = [
         r.wav.file = named;
       }
     }
+    c.broadcast?.('recordings', c.hardware.recordingStatus ? c.hardware.recordingStatus() : []);
     return ok(r);
   }],
   // 最近录音文件（新→旧；录音保不住路径时的找回入口）
@@ -571,6 +574,7 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plu
       }
       const ctx = {
         engine,
+        broadcast: (event, data) => broadcast(event, data),
         body,
         hardware,
         homeDir,

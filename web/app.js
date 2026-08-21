@@ -2086,9 +2086,10 @@ function recTimeText(ms) {
   const s = Math.floor((ms || 0) / 1000);
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
-setInterval(async () => {
-  const recs = await api('GET', '/api/record/status').catch(() => null);
-  if (!recs) return;
+/** 录音状态更新（SSE 'recordings' 事件——record start/stop 时服务端广播；前端零轮询）：
+ *  刷新 REC 徽标/计时，进行中的计时每秒本地推进（毫秒字段只随事件到，UI 走本地时钟）。 */
+function applyRecordings(recs) {
+  if (!Array.isArray(recs)) return;
   const prev = JSON.stringify(state.recordings);
   state.recordings = recs;
   for (const r of recs) {
@@ -2096,7 +2097,14 @@ setInterval(async () => {
     if (el && el.closest('.pnode')?.dataset.node === r.nodeId) el.textContent = recTimeText(r.ms);
   }
   if (JSON.stringify(state.recordings) !== prev) render();
-}, 1500);
+}
+setInterval(() => { // 计时推进（纯本地时钟，不发请求）
+  if (!state.recordings.length) return;
+  const r = state.recordings[0];
+  const el = $('[data-rec-time]');
+  if (el && el.closest('.pnode')?.dataset.node === r.nodeId) el.textContent = recTimeText((r.ms || 0) + 1000);
+  if (r.ms !== undefined) r.ms += 1000;
+}, 1000);
 
 /* ---------------- popover（分类添加：设备 / 应用 / 插件） ---------------- */
 
@@ -3424,6 +3432,10 @@ function connectSSE() {
   es.addEventListener('perms', (ev) => {
     try { applyPermsPayload(JSON.parse(ev.data)); } catch { /* 瞬态 */ }
   });
+  // 录音状态推送（record start/stop 广播）→ REC 徽标/计时（前端零轮询）
+  es.addEventListener('recordings', (ev) => {
+    try { applyRecordings(JSON.parse(ev.data)); } catch { /* 瞬态 */ }
+  });
   es.onerror = () => {
     hadError = true;
     state.connected = false;
@@ -3480,26 +3492,7 @@ function trapFocusIn(layer) {
   };
 }
 
-/** 权限轮询：两个弹层打开期间共用；状态变化时刷新对应 UI，全部就绪时提示。 */
-function startPermPolling() {
-  clearInterval(settingsTimer);
-  settingsTimer = setInterval(async () => {
-    if (permRequesting) return;
-    const pm = await api('GET', '/api/permissions').catch(() => null);
-    if (!pm) return;
-    const wasMissing = permsMissing();
-    const changed = JSON.stringify(pm) !== JSON.stringify(state.perms);
-    state.perms = pm;
-    renderSettingsBtn();
-    if (changed) updatePermUI();
-    if (wasMissing && !permsMissing()) toast(t('toast.permsReady'));
-  }, 3000);
-}
-
-function stopPermPolling() {
-  clearInterval(settingsTimer);
-  settingsTimer = null;
-}
+/* 权限状态纯事件驱动（SSE 'perms'，applyPermsPayload 全处理）——3s 轮询已移除 */
 
 /* 后台权限更新改为事件驱动：服务端监视 TCC 库 mtime（fs.watch / vnode 事件源被
  * macOS 隐私保护拒绝，唯一免费信号是 stat），变更时经 SSE 'perms' 事件推送 ——
@@ -3552,11 +3545,9 @@ function openSettings(focusSection) {
   trapFocusIn(layer);
   const card = layer.querySelector('.settings-card');
   if (card) { card.setAttribute('tabindex', '-1'); card.focus({ preventScroll: true }); }
-  startPermPolling();
 }
 
 function closeSettings() {
-  stopPermPolling();
   const layer = $('#settings-layer');
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
@@ -3575,7 +3566,6 @@ function openPermsDialog(fromSettings = false) {
   trapFocusIn(layer);
   const card = layer.querySelector('.perms-card');
   if (card) { card.setAttribute('tabindex', '-1'); card.focus({ preventScroll: true }); }
-  startPermPolling();
 }
 
 function closePermsDialog() {
@@ -3586,7 +3576,6 @@ function closePermsDialog() {
   layer.onkeydown = null;
   // 设置弹层还开着 → 轮询继续；否则引导收起即停
   if ($('#settings-layer').getAttribute('aria-hidden') === 'false') return;
-  stopPermPolling();
   $('#settings-btn')?.focus();
 }
 
