@@ -1,7 +1,7 @@
 {
   "name": "wavway",
   "version": "1.0.0",
-  "description": "Profile-based audio routing studio: virtual audio devices, sources, mixing, monitoring. Web GUI + CLI.",
+  "description": "macOS audio routing studio: virtual audio devices, per-app capture, mixing, effects. Web GUI + CLI.",
   "type": "module",
   "bin": {
     "wavway": "bin/wavway.js"
