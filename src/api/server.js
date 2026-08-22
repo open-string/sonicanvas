@@ -42,6 +42,26 @@ const MIME = {
 
 const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
 
+/** 新建/首启 Profile 的默认画布：虚拟声卡 + 信号发生器 + 录音机，连线成演示回路
+ *  （tone → 声卡播放侧：其他 App 选 wavway 输入设备即可录到测试音；声卡采集侧 → 录音机）。
+ *  驱动不可用（vaCreate 失败）→ 跳过声卡及其连线，其余节点照常（开箱即有可玩内容）。 */
+async function seedProfileCanvas({ engine, hardware }, profile) {
+  const pid = profile.id;
+  let card = null;
+  try { card = hardware?.vaCreate ? await hardware.vaCreate({ name: 'Wavway 虚拟声卡', channels: 2 }) : null; } catch { /* 驱动不可用：无卡继续 */ }
+  const tone = engine.addNode(pid, { kind: 'tone', pinned: true, ...freeSpot(profile.nodes, 36, 36) });
+  const rec = engine.addNode(pid, { kind: 'recorder', pinned: true, ...freeSpot(profile.nodes, 390, 36) });
+  if (card) {
+    const sc = engine.addNode(pid, {
+      kind: 'soundcard',
+      device: { id: slug(card.name), name: card.name, uid: card.uid },
+      channels: card.channels, pinned: true, ...freeSpot(profile.nodes, 780, 36),
+    });
+    engine.addEdge(pid, { from: { node: tone.id, ch: 0 }, to: { node: sc.id, ch: 0 } });
+    engine.addEdge(pid, { from: { node: sc.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
+  }
+}
+
 const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 /** 用户图变更统一包裹：变更前捕获撤销快照，抛错则回退栈（失败的操作不消耗撤销历史、
@@ -76,7 +96,11 @@ const ROUTES = [
     console.log(`[gui ${level}] ${msg}${st ? '  ' + st : ''}`);
     return ok({ logged: true });
   }],
-  ['POST', /^\/api\/profiles$/, (c) => ok(c.engine.addProfile(c.body), 201)],
+  ['POST', /^\/api\/profiles$/, async (c) => {
+    const p = c.engine.addProfile(c.body);
+    if (c.body?.seed) await seedProfileCanvas(c, p); // seed:true → 新建即带默认画布（声卡/tone/录音）
+    return ok(p, 201);
+  }],
   ['GET', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.profile())],
   ['PATCH', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.updateProfile(c.params[0], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)$/, (c) => ok(c.engine.removeProfile(c.params[0]))],
@@ -639,7 +663,7 @@ function respond(res, result) {
 }
 
 /** Convenience: create engine + server bound to a port. */
-export async function startServer({ port = 7788, host = '127.0.0.1', home, webRoot, useHardware = true, helperCmd, autolife = true, plugins }) {
+export async function startServer({ port = 7788, host = '127.0.0.1', home, webRoot, useHardware = true, helperCmd, autolife = true, plugins, firstRunSeed = true }) {
   const engine = new RoutingEngine({ home });
   const root = webRoot || new URL('../../web/', import.meta.url).pathname;
   const cmd = helperCmd || defaultHelperCmd(new URL('../..', import.meta.url).pathname);
@@ -654,6 +678,15 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
     }
   }
   const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins });
+  // 首启引导：全新安装（无任何 Profile）→ 默认画布（虚拟声卡 + 信号发生器 + 录音机）并激活
+  //（firstRunSeed:false 供密闭测试关闭 —— 测试自带种子数据，见 scripts/gui-test.mjs）
+  if (firstRunSeed && hardware && engine.profiles.size === 0) {
+    try {
+      const p = engine.addProfile({ name: 'Profile 1' });
+      await seedProfileCanvas({ engine, hardware }, p);
+      engine.activate(p.id);
+    } catch { /* 种子失败不阻断启动 */ }
+  }
   // 虚拟声卡归一化：设备表就绪/变化时，把拆分形态的虚拟双向设备节点合并为 soundcard 节点
   if (hardware) {
     const syncCards = () => {

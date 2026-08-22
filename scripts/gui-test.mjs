@@ -113,6 +113,7 @@ if (!daemonUrl) {
   };
   const { server, url, engine } = await startServer({
     port: 0, home, webRoot: join(ROOT, 'web'), helperCmd: HELPER, plugins: catalog,
+    firstRunSeed: false, // 密闭环境用自带 seedDemo；首启默认画布会另建带 tone 的 Profile，干扰断言
   });
   daemonUrl = url;
   seedDemo(engine);
@@ -821,7 +822,7 @@ await page.waitForTimeout(400);
 await page.keyboard.press('Escape');
 await page2.close();
 
-/* ---- 统一标题栏（浏览器模式）：无壳标记、52px 单行、无红绿灯留位 ---- */
+/* ---- 统一标题栏（浏览器模式）：无壳标记、44px 单行、无红绿灯留位 ---- */
 {
   const isShell = await page.evaluate(() => document.documentElement.classList.contains('app-shell'));
   ok('[标题栏] 浏览器模式无 app-shell 标记（壳内才启用统一标题栏）', isShell === false, `app-shell=${isShell}`);
@@ -829,10 +830,10 @@ await page2.close();
     const el = document.querySelector('#topbar');
     const brand = el.querySelector('.brand').getBoundingClientRect();
     const btn = el.querySelector('#settings-btn').getBoundingClientRect();
-    return { h: getComputedStyle(el).minHeight, sameRow: Math.abs(brand.top - btn.top) < 2, padL: getComputedStyle(el).paddingLeft };
+    return { h: getComputedStyle(el).minHeight, overlap: brand.top < btn.bottom - 2 && btn.top < brand.bottom - 2, padL: getComputedStyle(el).paddingLeft };
   });
-  ok('[标题栏] 52px 统一高度', bar.h === '52px', bar.h);
-  ok('[标题栏] brand 与右侧按钮同行（单行布局）', bar.sameRow === true);
+  ok('[标题栏] 44px 统一高度', bar.h === '44px', bar.h);
+  ok('[标题栏] brand 与右侧按钮同行（单行布局）', bar.overlap === true); // 44px 下不同高元素 top 天然有差 → 改判垂直区间重叠
   ok('[标题栏] 浏览器模式无红绿灯留位', bar.padL === '16px', bar.padL);
 }
 

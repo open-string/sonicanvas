@@ -1272,7 +1272,7 @@ function emptyStateHtml() {
 async function applyTemplate(id) {
   await doAction(async () => {
     if (id === 'blank') {
-      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) });
+      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }), seed: true });
       state.selectedId = p.id;
       toast(t('toast.blankCreated'));
       return;
@@ -2313,6 +2313,12 @@ async function openAddPopover(selector, tab) {
   if (tab) state.addTab = tab;
   popSearch = '';
   const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover });
+  // 驱动状态可能刚变（如刚装好 WavwayVirtualAudio）——打开时重拉一次，变化才重渲染
+  api('GET', '/api/vdevices').then((vd) => {
+    if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
+    state.vdevices = vd;
+    refreshPopoverBody();
+  }).catch(() => {});
   const search = $('.pop-search', el);
   if (search) search.focus();
 }
@@ -2568,6 +2574,15 @@ function addBodyHtml() {
       : { state: 'pin', nodes };
   };
   const items = [];
+  // 虚拟声卡快捷入口：设备 tab 是默认首页，用户第一眼应看到「可新建 wavway 虚拟声卡」
+  //（创建表单本体在「虚拟声卡」tab —— 此行只负责把人带过去）
+  if (!q || [t('sc.shortcutName'), t('add.tabVCard')].some((s) => s.toLowerCase().includes(q))) {
+    items.push(popoverRow({
+      icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))',
+      name: t('sc.shortcutName'), meta: t('sc.shortcutMeta'),
+      state: 'plus', data: { 'data-action': 'add-tab', 'data-tab': 'vcard' },
+    }));
+  }
   for (const o of outs) {
     const { state: st, nodes } = devState([devNode(o.id)]);
     items.push(popoverRow({
@@ -4018,7 +4033,11 @@ async function boot() {
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
-  if (permsMissing() && settings.autoOnboard) openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
+  if (permsMissing() && settings.autoOnboard) {
+    openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
+    // 麦克风从未询问过 → 直接替用户发起系统授权弹窗（此前还要在弹层里手动点一次「授权」）
+    if (state.perms?.mic === 'notDetermined') requestPermission('mic');
+  }
 }
 
 boot();

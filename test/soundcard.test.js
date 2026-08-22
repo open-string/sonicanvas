@@ -195,3 +195,34 @@ test('findCard：uid 优先解析（HAL id 变化后仍可联）', () => {
   assert.ok(hit && hit.id === 77, '按 uid 找到设备（slug 已失效）');
   assert.equal(core.findCard('hw_nope', 'nope', null), null);
 });
+
+/* ---------------- 首启/新建默认画布（seed） ---------------- */
+
+test('首启引导：全新安装 → 默认画布（声卡+信号发生器+录音机+演示连线）并激活', async () => {
+  const h2 = mkdtempSync(join(tmpdir(), 'wavway-seed-'));
+  const s2 = await startServer({ port: 0, home: h2, helperCmd: HELPER, webRoot: join(h2, 'noweb'), autolife: false });
+  try {
+    const snap = await (await fetch(s2.url + '/api/profiles')).json();
+    const ps = snap.data.profiles;
+    assert.equal(ps.length, 1, '自动建 Profile 1');
+    const p = ps[0];
+    const kinds = p.nodes.map((n) => n.kind).sort();
+    assert.deepEqual(kinds, ['recorder', 'soundcard', 'tone'], '默认三节点');
+    assert.equal(p.edges.length, 2, 'tone→声卡播放侧、声卡采集侧→录音机');
+    assert.equal(snap.data.meta?.activeProfileId, p.id, '默认画布已激活');
+  } finally {
+    s2.server.closeAllConnections?.();
+    await s2.server.shutdown().catch(() => {});
+    rmSync(h2, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/profiles seed:true → 默认画布；不传 seed 保持空（兼容语义）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Seeded', seed: true });
+  const kinds = p.nodes.map((n) => n.kind).sort();
+  assert.deepEqual(kinds, ['recorder', 'soundcard', 'tone']);
+  assert.equal(p.edges.length, 2);
+  const plain = await api('POST', '/api/profiles', { name: 'Plain' });
+  assert.equal(plain.nodes.length, 0);
+  assert.equal(plain.edges.length, 0);
+});
