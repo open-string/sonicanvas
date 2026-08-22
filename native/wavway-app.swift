@@ -393,6 +393,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         win.title = "wavway"
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
+        // 代码创建的单例窗口：红灯关闭只是藏起（对象保留）。默认 releasedWhenClosed=true
+        // 会在 close 时 release 窗口 → strong 引用变僵尸 → 再点 Dock（reopen）即崩
+        //（Wavway-*.ips 两起 SIGSEGV 栈：applicationShouldHandleReopen → objc_retain）。
+        win.isReleasedWhenClosed = false
         win.minSize = minSize
         win.contentView = wv
         win.delegate = self
