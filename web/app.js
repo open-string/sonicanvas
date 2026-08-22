@@ -549,7 +549,11 @@ async function duplicateSelection() {
 async function handleShellCommand(cmd) {
   if (cmd.startsWith('activate:')) {
     const id = cmd.slice('activate:'.length);
-    if (id) await doAction(async () => { await api('PATCH', `/api/profiles/${id}`, { active: true }); });
+    if (id) await doAction(async () => {
+      await api('PATCH', `/api/profiles/${id}`, { active: true });
+      // 菜单切换 Profile：激活（引擎生效）之外画布也要跟过去 —— 否则勾变了、画布停在原处
+      if (state.selectedId !== id) { state.selectedId = id; cancelSticky(); render(); }
+    });
     return;
   }
   if (cmd.startsWith('pref:')) {
@@ -4000,9 +4004,11 @@ async function boot() {
   // 统一标题栏（Wavway.app 壳内）：壳已 fullSizeContentView + 透明标题栏，网页 topbar 即工具栏。
   // 探测壳消息桥 → 打 app-shell 标记（CSS 留红绿灯位/禁换行）；空白处按下 = 拖动移窗，双击 = 缩放。
   const shell = window.webkit?.messageHandlers?.wavwayShell;
+  // 命令入口无条件暴露（壳内 WKWebView evaluateJavaScript 调用；浏览器模式无人触发，
+  // gui-test 借它直接驱动 handleShellCommand 断言菜单命令行为）
+  window.__shellCommand = (cmd) => { handleShellCommand(cmd).catch(() => {}); };
   if (shell) {
     document.documentElement.classList.add('app-shell');
-    window.__shellCommand = (cmd) => { handleShellCommand(cmd).catch(() => {}); };
     window.__WAVWAY_APP_SHELL__ = true;
     const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action]');
     $('#topbar')?.addEventListener('pointerdown', (e) => {

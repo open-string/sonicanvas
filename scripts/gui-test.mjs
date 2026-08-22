@@ -822,6 +822,25 @@ await page.waitForTimeout(400);
 await page.keyboard.press('Escape');
 await page2.close();
 
+/* ---- 壳命令：菜单 Profile 切换 = 激活 + 画布跟随（曾只激活不换画布） ---- */
+{
+  const r = await page.evaluate(async () => {
+    const prevActive = (await (await fetch('/api/profiles')).json()).data.meta.activeProfileId;
+    const mk = await (await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'ShellSwitch' }) })).json();
+    const pid = mk.data.id;
+    await fetch(`/api/profiles/${pid}/nodes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'tone' }) });
+    window.__shellCommand(`activate:${pid}`);
+    await new Promise((res) => setTimeout(res, 700));
+    const snap = await (await fetch('/api/profiles')).json();
+    const out = { id: pid, active: snap.data.meta.activeProfileId, canvasTone: document.querySelectorAll('.card.kind-tone').length };
+    // 还原：删测试 profile、激活回原 profile
+    await fetch(`/api/profiles/${pid}`, { method: 'DELETE' });
+    if (prevActive && prevActive !== pid) await fetch(`/api/profiles/${prevActive}/activate`, { method: 'POST' });
+    return out;
+  });
+  ok('[壳命令] 菜单 activate:Profile → 激活且画布跟随切换', r.active === r.id && r.canvasTone === 1, JSON.stringify(r));
+}
+
 /* ---- 统一标题栏（浏览器模式）：无壳标记、44px 单行、无红绿灯留位 ---- */
 {
   const isShell = await page.evaluate(() => document.documentElement.classList.contains('app-shell'));
