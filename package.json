@@ -8,7 +8,7 @@
   },
   "scripts": {
     "serve": "node bin/wavway.js serve",
-    "test": "node --test test/core.test.js test/dsp.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/autolife.test.js test/sysroute.test.js test/placement.test.js test/plugin.test.js test/soundcard.test.js test/undo.test.js test/exchange.test.js",
+    "test": "node --test test/core.test.js test/dsp.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/autolife.test.js test/sysroute.test.js test/placement.test.js test/plugin.test.js test/soundcard.test.js test/undo.test.js test/exchange.test.js test/driver.test.js test/perms.test.js",
     "test:core": "node --test test/core.test.js",
     "test:dsp": "node --test test/dsp.test.js",
     "test:api": "node --test test/api.test.js",

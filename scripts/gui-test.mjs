@@ -515,7 +515,12 @@ const cvGroup = await page.$$eval('.card, .pnode', (els) => {
   }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
   return u;
 });
-await page.mouse.move(cvGroup.x0 - 15, cvGroup.y0 - 15);
+// 框选起点钳制进画布可视区：上一步拖拽的边缘自动滚动有惯性，scrollTop 可能尚未归零
+//（实测漂移 26~78px），未钳制时起点会落进顶栏 → 框选从未开始（级联假失败）
+const cvRect = await page.$eval('#canvas-scroll', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y }; });
+const mqX0 = Math.max(cvGroup.x0 - 15, cvRect.x + 24);
+const mqY0 = Math.max(cvGroup.y0 - 15, cvRect.y + 24);
+await page.mouse.move(mqX0, mqY0);
 await page.mouse.down();
 await page.mouse.move(cvGroup.x1 + 15, cvGroup.y1 + 15, { steps: 8 });
 await page.mouse.up();

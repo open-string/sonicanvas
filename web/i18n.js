@@ -349,6 +349,7 @@ const zh = {
   'perm.unknown': '未授权',
   'perm.grant': '授权',
   'perm.waiting': '等待授权…',
+  'perm.waitingOther': '正在等待「{name}」的系统弹窗应答，请先处理它',
   'perm.openSettings': '打开系统设置',
 
   'boot.failTitle': '无法连接 wavway 服务',
@@ -701,6 +702,7 @@ const en = {
   'perm.unknown': 'Not granted',
   'perm.grant': 'Grant',
   'perm.waiting': 'Waiting…',
+  'perm.waitingOther': 'Waiting for the “{name}” system dialog — please answer it first',
   'perm.openSettings': 'Open System Settings',
 
   'boot.failTitle': 'Can\u2019t reach the wavway service',

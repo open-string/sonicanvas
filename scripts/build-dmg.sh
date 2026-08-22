@@ -13,6 +13,7 @@
 #   │   ├── node                       # 内嵌 Node 运行时（官方二进制，构建时下载缓存）
 #   │   └── app/                       # 控制面源码树（src/ web/ bin/，零 npm 依赖）
 #   │       ├── bin/{wavway.js,ww-audio}
+#   │       ├── WavwayVirtualAudio.driver  # HAL 驱动（首启自动装到 /Library/Audio/Plug-Ins/HAL）
 #   │       ├── src/ web/ package.json
 #
 # 环境变量：
@@ -41,6 +42,8 @@ echo "==> 编译 ww-audio（音频核）"
 swiftc -swift-version 5 -O -I native/clap -o "$DIST/ww-audio" native/ww-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift
 echo "==> 编译 Wavway 壳（native/wavway-app.swift）"
 swiftc -swift-version 5 -O -o "$DIST/Wavway" native/wavway-app.swift
+echo "==> 编译 WavwayVirtualAudio HAL 驱动（scripts/build-driver.sh）"
+scripts/build-driver.sh   # → build/WavwayVirtualAudio.driver（首启由 daemon 自动装入系统 HAL 目录）
 
 # ---------- 2. 内嵌 Node ----------
 mkdir -p "$CACHE"
@@ -72,6 +75,7 @@ cp "$DIST/ww-audio"    "$APP/Contents/Resources/app/bin/ww-audio"
 cp bin/wavway.js       "$APP/Contents/Resources/app/bin/wavway.js"
 cp -R src              "$APP/Contents/Resources/app/src"
 cp -R web              "$APP/Contents/Resources/app/web"
+cp -R build/WavwayVirtualAudio.driver "$APP/Contents/Resources/app/WavwayVirtualAudio.driver"
 cp package.json        "$APP/Contents/Resources/app/package.json"
 chmod +x "$APP/Contents/MacOS/Wavway" "$APP/Contents/Resources/node" "$APP/Contents/Resources/app/bin/"*
 

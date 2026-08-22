@@ -86,6 +86,9 @@ wavway/
 │   │   │                 #   否则一次性 helper；无核=空表（仅配置模式，无假设备）
 │   │   ├── soundcards.js # 声卡归一化：虚拟双向设备拆分节点(input+device) → soundcard 合一节点
 │   │                 #   （依据真实设备表 transport=virtual；边重挂/幂等）+ 按 uid 删节点
+│   │   ├── driver.js    # 随包 HAL 驱动自动安装（仅打包 App）：checkBundledDriver 同步比对
+│   │                 #   /Library/Audio/Plug-Ins/HAL 主二进制 sha256；不一致 → osascript
+│   │                 #   管理员授权 cp + killall coreaudiod（startServer 编排，首启 seed 等落定）
 │   ├── plugins.js    # PluginCatalog：CLAP 目录服务（spawn plugin-scan 子进程、
 │   │   │                 #   TTL 缓存/并发去重/90s 看门狗；WAVWAY_PLUGIN_DIRS 覆盖目录）
 │   │   ├── perms.js      # TCC 权限查询/请求/系统设置深链（一次性 ww-audio 子进程）
@@ -468,7 +471,7 @@ body
 | 屏幕与系统音频录制 (`kTCCServiceAudioCapture`) | Process Tap | 授权引导 → `ww-audio tap-permission`（系统设置 → 隐私与安全性 → 屏幕与系统音频录制） |
 | 输入静音（设备级） | 红色录音连线点击 | 无需额外权限（`kAudioDevicePropertyMute`） |
 
-- **授权引导（onboarding）**：GUI 启动即查 `GET /api/permissions`（常驻核在线走 `core.perms` 进程内查询零子进程；无核回退一次性 `ww-audio perm-status`：AVFoundation 查麦克风 + TCC SPI preflight 查系统音频录制），缺权限自动弹引导；未决项「授权」→ `POST /api/permissions/request`（阻塞至用户应答）；已拒绝项「打开系统设置」→ 白名单深链。**变更推送**：tccd 授权落库会写 TCC.db —— fs.watch/vnode 事件源被 macOS 隐私保护拒绝（实测 EPERM），daemon 以 stat mtime 监视（每 2s 两个纯 syscall），真实变更时核内重查并经 SSE `perms` 事件直达 GUI（红点/chip 零轮询自愈）；设置/引导弹层打开期间另有 3s 轮询兜底。
+- **授权引导（onboarding）**：GUI 启动即查 `GET /api/permissions`（常驻核在线走 `core.perms` 进程内查询零子进程；无核回退一次性 `ww-audio perm-status`：AVFoundation 查麦克风 + TCC SPI preflight 查系统音频录制），缺权限自动弹引导 + **自动授权链**（`autoRequestPerms`）：mic notDetermined → 自动发起标准弹窗，应答落定后 audioCapture 仍 notDetermined → 自动经壳桥/TCC 发起（此前 audioCapture 的弹窗只靠生效图的 tap.start 触发 —— 全新安装演示画布无应用节点时永远不弹）；请求互斥跨 kind 串行（`perms.request`：同 kind 合并，不同 kind 等在途落定，不再错拿他 kind 结果），GUI 侧另一请求在途时点击「授权」给 toast 提示而非无声吞掉。未决项「授权」→ `POST /api/permissions/request`（阻塞至用户应答）；已拒绝项「打开系统设置」→ 白名单深链。**变更推送**：tccd 授权落库会写 TCC.db —— fs.watch/vnode 事件源被 macOS 隐私保护拒绝（实测 EPERM），daemon 以 stat mtime 监视（每 2s 两个纯 syscall），真实变更时核内重查并经 SSE `perms` 事件直达 GUI（红点/chip 零轮询自愈）；设置/引导弹层打开期间另有 3s 轮询兜底。
 - **系统音频录制弹窗的三个坑（实测 macOS 15，缺一不可）**：
   1. **Info.plist 必须有 `NSAudioCaptureUsageDescription`**（Xcode 下拉列表里没有的隐藏键，AudioCap README 记载）——缺它 TCC 无法构建弹窗，请求被静默吞掉；
   2. **请求进程必须是有效签名身份**：`kTCCServiceAudioCapture` 的弹窗策略校验请求者（tccd 对裸二进制 helper 记为 `InvalidCode`，直接拒绝弹窗、静默无回应；麦克风服务无此门槛，故 helper 可弹）。因此 .app 内的授权按钮经 **WKWebView 消息桥**（`wavwayShell` handler）转由壳进程（com.wavway.app 本体）调用 `TCCAccessRequest`；终端开发模式下 helper 归责 Terminal（有效身份）可直接用 REST；
@@ -484,7 +487,7 @@ body
 
 1. `swiftc -O` 编译音频核 `ww-audio` 与壳 `Wavway`（native/wavway-app.swift，AppKit+WKWebView）。
 2. 下载官方 Node 二进制入 `dist/cache`（可 `SKIP_NODE_DOWNLOAD=1` 离线复用），.app 完全自包含（仓库零 npm 运行时依赖）。
-3. 组装 `.app`：`MacOS/Wavway`（壳）+ `Resources/node` + `Resources/app/{src,web,bin}`（保留仓库目录结构，路径解析零改动）+ `Info.plist`（麦克风用途声明、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
+3. 组装 `.app`：`MacOS/Wavway`（壳）+ `Resources/node` + `Resources/app/{src,web,bin}`（保留仓库目录结构，路径解析零改动）+ `Resources/app/WavwayVirtualAudio.driver`（HAL 驱动随包分发：daemon 启动时 `src/core/driver.js` 与系统 HAL 目录比对主二进制 sha256，缺失/异版 → osascript 管理员授权安装 + 重启 coreaudiod；首启 seed 等安装落定再建声卡）+ `Info.plist`（麦克风用途声明、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
 4. ad-hoc 签名（无开发者证书；对外分发需自签 Developer ID 并公证）。
 5. DMG：显式大小稀疏镜像 → 挂载拷贝（app + /Applications 快捷方式）→ UDZO 压缩（~42MB）。
 

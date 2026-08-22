@@ -73,7 +73,7 @@ function tccDbMtimes() {
  */
 export function createPerms(helperCmd, getCore = () => null) {
   const available = !!(helperCmd && existsSync(helperCmd[0]));
-  let inflight = null; // 请求互斥：避免重复点击堆积 helper 子进程
+  let inflight = null; // 请求互斥：同 kind 去重；不同 kind 串行（TCC 弹窗一次只出一张）
   return {
     available,
 
@@ -127,8 +127,13 @@ export function createPerms(helperCmd, getCore = () => null) {
     async request(kind) {
       if (!available) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
       if (kind !== 'mic' && kind !== 'audioCapture') throw new Error('kind must be mic or audioCapture');
-      if (inflight) return inflight;
-      inflight = (async () => {
+      // 同 kind 重复请求合并为一个；不同 kind 等在途请求落定再发起（此前直接复用在途
+      // Promise —— mic 等待期间到达的 audioCapture 请求会拿到 mic 的结果且从不触发弹窗）
+      while (inflight) {
+        if (inflight.kind === kind) return inflight.promise;
+        await inflight.promise.catch(() => {});
+      }
+      const promise = (async () => {
         const tryHelper = async (args, timeoutMs) => {
           try {
             const out = await runHelper(helperCmd, args, timeoutMs);
@@ -148,10 +153,11 @@ export function createPerms(helperCmd, getCore = () => null) {
           const status = await this.status();
           return { granted, ...status };
         } finally {
-          inflight = null;
+          if (inflight?.promise === promise) inflight = null;
         }
       })();
-      return inflight;
+      inflight = { kind, promise };
+      return promise;
     },
 
     /** 打开系统设置对应隐私面板（白名单两种），供"已被拒绝"时的引导。 */

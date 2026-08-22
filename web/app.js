@@ -3948,7 +3948,11 @@ function updateSettingsDom(focusTab = false) {
 /** 发起授权请求。audioCapture 在 .app 内经壳进程消息桥请求（裸 helper 的 TCC 请求会被
  *  tccd 以无效签名身份拒绝弹窗）；其余/浏览器模式走 REST（由服务端 helper 触发）。 */
 async function requestPermission(kind) {
-  if (permRequesting) return;
+  if (permRequesting) {
+    // 另一项授权正在等系统弹窗应答（TCC 一次只出一张）：告知而不是无声吞掉点击
+    toast(t('perm.waitingOther', { name: permName(permRequesting) }), { err: true });
+    return;
+  }
   const shell = window.webkit?.messageHandlers?.wavwayShell;
   if (kind === 'audioCapture' && shell) {
     permRequesting = kind;
@@ -3993,6 +3997,19 @@ window.__shellPermResult = async (granted) => {
 async function refreshPerms() {
   const pm = await api('GET', '/api/permissions').catch(() => null);
   if (pm) state.perms = pm;
+}
+
+/** 首启自动授权链：从未询问过的权限依次替用户发起系统弹窗 —— 先麦克风（标准弹窗），
+ *  应答落定后再系统音频录制（.app 内经壳进程请求 TCC，浏览器模式走 REST helper）。
+ *  只对 notDetermined 项发起（已授权/已拒绝不打扰）；此前只有 tap.start 触发系统弹窗，
+ *  全新安装的演示画布无应用节点 → 系统音频录制永远不会自动弹（只弹麦克风）。 */
+async function autoRequestPerms() {
+  if (state.perms?.mic === 'notDetermined') await requestPermission('mic');
+  if (state.perms?.audioCapture !== 'notDetermined') return;
+  // mic 弹窗可能等了很久才被应答 —— 期间用户点「稍后再说」= 不再打扰，链式弹窗到此为止
+  if ($('#perms-layer')?.getAttribute('aria-hidden') !== 'false') return;
+  await refreshPerms(); // mic 请求的响应只更新到该次结果；壳桥路径不更新状态，重拉确认仍是未决定
+  if (state.perms?.audioCapture === 'notDetermined') requestPermission('audioCapture');
 }
 
 /* ---------------- boot ---------------- */
@@ -4041,8 +4058,7 @@ async function boot() {
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
   if (permsMissing() && settings.autoOnboard) {
     openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
-    // 麦克风从未询问过 → 直接替用户发起系统授权弹窗（此前还要在弹层里手动点一次「授权」）
-    if (state.perms?.mic === 'notDetermined') requestPermission('mic');
+    autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
 }
 
