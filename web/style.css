@@ -81,7 +81,7 @@
   --r-card: 12px;
   --r-input: 8px;
   --r-btn: 8px;
-  --topbar-h: 52px; /* 统一工具栏高度（macOS unified toolbar 标准）；app 壳内即窗口标题栏 */
+  --topbar-h: 44px; /* 紧凑工具栏；app 壳内即窗口标题栏（壳内红绿灯中线 = 高度一半，见 wavway-app.swift centerTrafficLights） */
 
   /* motion */
   --t-fast: 120ms ease-out;
@@ -183,7 +183,9 @@ body {
   position: relative; z-index: 10; flex-wrap: wrap;
 }
 .brand { display: flex; gap: 8px; align-items: center; padding-right: 6px; }
-.brand-name { font-size: 14.5px; font-weight: 700; letter-spacing: 0.2px; }
+.brand-mark { display: flex; }          /* block 化 svg：消灭行盒 descender 间隙（否则 logo 顶盒上沿、居中错位） */
+.brand-mark svg { display: block; }
+.brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; line-height: 1; }
 
 /* 统一标题栏（Wavway.app 壳内）：topbar 即窗口标题栏 —— 红绿灯浮在左端留白上，
  * 空白处可拖动移窗（JS 消息桥 windowDrag）/ 双击缩放（windowZoom），故单行不换行 */

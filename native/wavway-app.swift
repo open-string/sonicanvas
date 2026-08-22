@@ -234,7 +234,7 @@ final class ShellWebView: WKWebView {
 
 // ---------------- AppDelegate ----------------
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     let launch = parseLaunch()
     var window: NSWindow?
     var webView: WKWebView?
@@ -260,6 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @discardableResult
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // 退出流程中（stopDaemon 在主线程等音频核清理，最长数秒）进程「半死」——
+        // 此时到达的 reopen（Dock 点击 / open -a）在 teardown 后分发会访问已释放的
+        // window（SIGSEGV，崩溃报告实锤）。teardown 窗口期一律拒绝。
+        guard !terminating else { return true }
         window?.centeredMakeKeyAndVisible()
         return true
     }
@@ -391,11 +395,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         win.titleVisibility = .hidden
         win.minSize = minSize
         win.contentView = wv
+        win.delegate = self
         win.setFrameAutosaveName("WavwayMainWindow")
         win.centeredMakeKeyAndVisible()
         window = win
         webView = wv
         wv.loadHTMLString(startupHTML, baseURL: nil)
+        // 首次布局后系统才会摆红绿灯，async 等一拍再居中
+        DispatchQueue.main.async { self.centerTrafficLights() }
+    }
+
+    /// 红绿灯垂直居中于网页工具栏 ——fullSizeContentView 下系统默认
+    /// 只在标准 titlebar 高度（≈28pt）内居中，视觉偏上；手动移到工具栏中线。
+    /// resize/进出全屏后系统会重排按钮，delegate 回调里重设。
+    func centerTrafficLights() {
+        guard let win = window else { return }
+        let centerY: CGFloat = 22 // 网页 --topbar-h 44px 的一半（改工具栏高度须同步这里）
+        for t: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let b = win.standardWindowButton(t), let sv = b.superview else { continue }
+            var f = b.frame
+            f.origin.y = sv.isFlipped ? centerY - f.height / 2 : sv.frame.height - centerY - f.height / 2
+            if f != b.frame { b.frame = f }
+        }
+    }
+
+    func windowDidResize(_ n: Notification) { centerTrafficLights() }
+    func windowDidExitFullscreen(_ n: Notification) {
+        DispatchQueue.main.async { self.centerTrafficLights() } // 全屏动画后系统重排，再等一拍
     }
 
     // ----- daemon 生命周期 -----
