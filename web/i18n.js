@@ -90,7 +90,6 @@ const zh = {
   'toast.vdevDeleted': '虚拟声卡已删除',
   'toast.vdevChannels': '通道数已改为 {n}',
 
-  'plugin.sub': '{i} 进 {o} 出',
   'plugin.paramsBtn': '参数',
   'plugin.paramsTitle': '{name} 参数',
   'plugin.noParams': '该插件没有可调参数',
@@ -179,7 +178,7 @@ const zh = {
   'canvas.emptyBody': '右下角「添加」可加入设备、应用或插件；把一个节点的输出端口拖到另一个节点的输入端口即完成连线。<br/>绿色 = 你创建的连线（点击静音，悬停断开）；红色 = 系统默认播放（点击静音）。<br/>正在播放的应用和使用中的设备会自动出现在画布上。',
 
   'empty.title': '创建你的第一个配置',
-  'empty.sub': '配置（Profile）是一组音频路由：源 → 处理 → 输出。同一时间只有一个配置启用；新建配置不会改变系统当前的音频。从模板开始，或在画布上自由接线。',
+  'empty.sub': '配置（Profile）是一组音频路由：源 → 处理 → 输出。同一时间只有一个配置启用；新建配置会立即切换为当前生效。从模板开始，或在画布上自由接线。',
   'tpl.blank.name': '空白配置',
   'tpl.blank.desc': '从零开始，自由添加节点与连线。',
   'tpl.blank.flow': '空画布',
@@ -229,7 +228,7 @@ const zh = {
   'toast.setDefault': '已将默认{dir}设备切换为 {name}',
   'toast.addApp': '已添加应用 {name}',
   'toast.addPlugin': '已添加{name}，从端口拖出连线开始使用',
-  'toast.blankCreated': '已创建空白配置。右下角「添加」开始接线，顶部「启用」开关开启路由',
+  'toast.blankCreated': '已创建并切换到空白配置。右下角「添加」开始接线',
   'toast.podcastReady': '模板已就绪并启用：麦克风 → 混音器 → 输出。可再添加录音机',
   'toast.appReady': '配置已创建 — 点击要捕获的应用，它会自动接到录音机',
   'toast.sysReady': '系统声音已接入并启用：系统输出已切到环回设备，默认输出保留在画布',
@@ -441,7 +440,6 @@ const en = {
   'toast.vdevDeleted': 'Virtual device deleted',
   'toast.vdevChannels': 'Channel count changed to {n}',
 
-  'plugin.sub': '{i} in {o} out',
   'plugin.paramsBtn': 'Params',
   'plugin.paramsTitle': '{name} parameters',
   'plugin.noParams': 'This plugin has no adjustable parameters',
@@ -530,7 +528,7 @@ const en = {
   'canvas.emptyBody': 'Use "Add" at the bottom-right to add devices, apps, or plugins; drag from a node\u2019s output port to another node\u2019s input port to connect.<br/>Green = your links (click to mute, hover to disconnect); red = system default playback (click to mute).<br/>Apps that are playing and devices in use appear on the canvas automatically.',
 
   'empty.title': 'Create your first profile',
-  'empty.sub': 'A profile is a set of audio routing: sources → processing → outputs. Only one profile is active at a time; creating one never changes your system audio. Start from a template, or wire freely on the canvas.',
+  'empty.sub': 'A profile is a set of audio routing: sources → processing → outputs. Only one profile is active at a time; creating a new one switches to it immediately. Start from a template, or wire freely on the canvas.',
   'tpl.blank.name': 'Blank profile',
   'tpl.blank.desc': 'Start from scratch with your own nodes and links.',
   'tpl.blank.flow': 'Empty canvas',
@@ -580,7 +578,7 @@ const en = {
   'toast.setDefault': 'Default {dir} set to {name}',
   'toast.addApp': 'Added app {name}',
   'toast.addPlugin': 'Added {name} — drag from its ports to use it',
-  'toast.blankCreated': 'Blank profile created. Use "Add" at the bottom-right, then flip the "Active" switch on top',
+  'toast.blankCreated': 'Blank profile created and activated. Use "Add" at the bottom-right to start wiring',
   'toast.podcastReady': 'Template ready and active: mic → mixer → output. Add a recorder if you like',
   'toast.appReady': 'Profile created — click the app to capture and it will be wired to the recorder',
   'toast.sysReady': 'System audio captured and active: system output switched to the loopback device; the default output stays on the canvas',

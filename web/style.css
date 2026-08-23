@@ -589,7 +589,6 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .port.rec .pd { border-color: rgba(240, 78, 94, 0.8); }
 .port.rec:hover .pd { transform: none; background: var(--surface); }
 
-.pnode-sub { font-size: 10px; color: var(--text-3); font-family: var(--mono); padding: 0 11px 2px; }
 .pnode-body { padding: 4px 11px 11px; display: flex; flex-direction: column; gap: 7px; }
 
 .card-icon, .node-head .card-icon {

@@ -277,6 +277,7 @@ await clapRow.click();
 await page.waitForTimeout(900);
 const plugCard = await page.locator('.pnode.kind-plugin').count();
 ok('[插件] 点击添加 → 插件节点上画布', plugCard >= 2, String(plugCard)); // 种子 1 + 新增 1
+ok('[插件] 节点卡无「厂商 · N 进 N 出」副标（通道数看端口端点）', (await page.locator('.pnode.kind-plugin .pnode-sub').count()) === 0);
 // 参数面板：按钮打开 → 滑杆行 → 拖动 → PATCH 落到引擎
 await page.locator('.pnode.kind-plugin [data-action="plug-params"]').first().click();
 await page.waitForTimeout(500);
@@ -600,6 +601,36 @@ ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone))
     (await page.locator('[data-action="prf-export"]').count()) >= 1
     && (await page.locator('[data-action="prf-import"]').count()) === 1);
   await page.keyboard.press('Escape');
+}
+
+// 新建配置（模板 blank）：创建即切换为生效 + 画布/胶囊跟随（曾只选中画布、不激活）
+{
+  const prev = await page.evaluate(async () => {
+    const d = (await (await fetch('/api/profiles')).json()).data;
+    return { active: d.meta.activeProfileId, ids: d.profiles.map((p) => p.id) };
+  });
+  await page.click('#profile-select');
+  await page.waitForTimeout(300);
+  await page.click('[data-action="prf-new"]');
+  await page.waitForTimeout(300);
+  await page.click('.popover [data-action="template"][data-t="blank"]');
+  await page.waitForTimeout(900); // POST(active:true) + SSE 广播 + 重渲染
+  const r = await page.evaluate(async (ids) => {
+    const d = (await (await fetch('/api/profiles')).json()).data;
+    const created = d.profiles.find((p) => !ids.includes(p.id));
+    return {
+      id: created?.id, name: created?.name,
+      active: d.meta.activeProfileId,
+      capsuleName: document.querySelector('#profile-select .pc-name')?.innerText || '',
+      dotOn: !!document.querySelector('#profile-select .pp-dot.on'),
+    };
+  }, prev.ids);
+  ok('[新建] 创建即切换为生效', !!r.id && r.active === r.id, JSON.stringify({ active: r.active, id: r.id }));
+  ok('[新建] 胶囊跟随新配置（名称 + 生效绿点）', !!r.id && r.capsuleName === r.name && r.dotOn, `capsule=${r.capsuleName} name=${r.name} dot=${r.dotOn}`);
+  await page.evaluate(async ([pid, back]) => {
+    await fetch(`/api/profiles/${pid}`, { method: 'DELETE' });
+    if (back && back !== pid) await fetch(`/api/profiles/${back}/activate`, { method: 'POST' });
+  }, [r.id, prev.active]);
 }
 
 /* ---- 连线选中强化 + 新增落在可视区 ---- */

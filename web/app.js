@@ -576,7 +576,7 @@ async function handleShellCommand(cmd) {
     case 'perms': openPermsDialog(false); break;
     case 'new-profile':
       await doAction(async () => {
-        const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) });
+        const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }), active: true }); // 新建即切换为生效配置
         state.selectedId = p.id;
         toast(t('toast.blankCreated'));
       });
@@ -1173,7 +1173,6 @@ function procNodeHtml(n) {
   const vol = n.params.volume;
   const pos = nodePos(selectedProfile(), n);
   let body = '';
-  let sub = '';
   if (n.kind === 'mixer') {
     // 混音器：唯一输出端口；每个输入端口一条音量；只有输出侧有能量条
     const chans = [2, 4, 6, 8];
@@ -1210,9 +1209,8 @@ function procNodeHtml(n) {
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
   } else if (n.kind === 'plugin') {
-    // 第三方/系统插件（clap/au/lv2）：厂商/版本副标 + 参数面板入口；音量=后增益（与滤波器同位）
+    // 第三方/系统插件（clap/au/lv2）：参数面板入口；音量=后增益（与滤波器同位）；通道数看端口端点，不放副标
     const meta = (state.plugins?.plugins || []).find((x) => (x.format || 'clap') === n.ref?.format && (x.path || '') === (n.ref?.path || '') && x.id === n.ref?.pluginId);
-    sub = `${n.ref?.vendor ? esc(n.ref.vendor) + ' · ' : ''}${t('plugin.sub', { i: n.inChannels, o: n.channels })}`;
     body = `
       <div class="card-controls">
         <button class="btn sm" data-action="plug-params" data-node="${n.id}" aria-label="${t('plugin.paramsBtn')}">
@@ -1237,7 +1235,6 @@ function procNodeHtml(n) {
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, nodeLabel(n))}
-    ${sub ? `<div class="pnode-sub">${sub}</div>` : ''}
     <div class="pnode-body">
       ${body}
       ${n.kind !== 'recorder' && n.kind !== 'mixer' ? volRowHtml({
@@ -1285,10 +1282,10 @@ async function applyTemplate(id) {
   await doAction(async () => {
     if (id === 'blank') {
       // 空白 = 真正从零开始（不再 seed 演示节点/另建虚拟声卡）；空画布自带「一键试听」引导
-      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) });
+      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }), active: true }); // 新建即切换为生效配置
       state.selectedId = p.id;
       toast(t('toast.blankCreated'));
-      render(); // 空 Profile 无后续广播，主动重渲染让画布/胶囊立即切到新配置
+      render(); // 不等 SSE 广播，画布/胶囊立即切到新配置
       return;
     }
     if (id === 'podcast') {
@@ -1313,7 +1310,7 @@ async function applyTemplate(id) {
       return;
     }
     if (id === 'app') {
-      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') });
+      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name'), active: true }); // 新建即切换为生效配置
       state.selectedId = p.id;
       const rs = findFreeSpot(390, 36, [], { w: 216, h: 150 });
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });

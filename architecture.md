@@ -238,7 +238,7 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 
 | 路由 | 说明 |
 |---|---|
-| `GET/POST/PATCH/DELETE /api/profiles[/:id][/nodes|/edges]` | 图 CRUD（PATCH profile 支持 `{active}` 生效切换；PATCH edge 支持 `{muted}`） |
+| `GET/POST/PATCH/DELETE /api/profiles[/:id][/nodes|/edges]` | 图 CRUD（POST/PATCH profile 支持 `{active}` 生效切换——GUI 新建即传 active:true 切换到新配置；PATCH edge 支持 `{muted}`） |
 | `POST /api/profiles/:id/activate` | 激活（等价 PATCH {active:true}） |
 | `GET /api/physical?refresh=1` | 设备表（refresh 走核内 `core.devices`；无核=空表） |
 | `GET /api/plugins?refresh=1` | CLAP 插件目录（子进程扫描缓存：描述符/端口/参数/延迟；refresh 重扫） |
@@ -355,7 +355,7 @@ format 缺省 = clap（v11 存量图兼容，控制面与核内同规则）。�
 - **插件 tab 五组**：内置（mixer/滤波器/录音机）+ 「AU 插件（系统）」+ 「CLAP 插件（第三方）」+ 「LV2 插件（第三方）」
   + 「VST3 插件（第三方）」（名称/厂商/端口/参数数，搜索过滤组级隐藏，重扫描按钮；乐器隐藏 + 计数提示；
   空态给安装指引；偏好关闭的格式整组隐藏）。
-- **插件节点卡**：`kind-plugin` 紫色系；头部=插件名（可重命名），副标=厂商 · N 进 M 出；参数按钮 + 音量行（后增益）；
+- **插件节点卡**：`kind-plugin` 紫色系；头部=插件名（可重命名），通道数看端口端点；参数按钮 + 音量行（后增益）；
   参数缺失警示角标（格式感知匹配：format+path+pluginId）。
 - **参数面板**（popover）：每参数一条滑杆（min..max，STEPPED 取整），当前值 = pluginParams 覆盖 ?? 扫描默认；
   去抖 200ms PATCH。
