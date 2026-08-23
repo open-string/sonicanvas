@@ -72,6 +72,7 @@ const zh = {
   'sc.tabEmpty': '没有虚拟声卡',
   'sc.channels': '通道数',
   'sc.chUnit': 'ch',
+  'sc.chSuffix': '通道',
   'sc.play': '播放',
   'sc.capture': '采集',
   'sc.create': '创建虚拟声卡',
@@ -154,11 +155,7 @@ const zh = {
   'mono.title': '将所有声道混合为单声道',
 
   'mixer.inputs': '输入路数',
-  'mixer.sub': '{n} 路输入 → 1 路输出',
   'mixer.gainAria': '输入 {n} 音量',
-
-  'proc.sub': '{i} 路输入 · {o} 路输出',
-  'proc.subIn': '{n} 路输入',
 
   'filter.type': '滤波类型',
   'filter.gain': '增益',
@@ -168,7 +165,6 @@ const zh = {
 
   'rec.button': '录音',
   'rec.recording': '正在录制',
-  'rec.chIn': '{n} 声道输入',
   'rec.started': '正在录制 — 再次点击停止并保存',
   'rec.stopped': '录制已停止',
   'rec.saved': '已保存 {file}',
@@ -427,6 +423,7 @@ const en = {
   'sc.tabEmpty': 'No virtual sound cards',
   'sc.channels': 'Channels',
   'sc.chUnit': 'ch',
+  'sc.chSuffix': 'ch',
   'sc.play': 'Play',
   'sc.capture': 'Capture',
   'sc.create': 'Create virtual device',
@@ -509,11 +506,7 @@ const en = {
   'mono.title': 'Mix all channels down to mono',
 
   'mixer.inputs': 'Inputs',
-  'mixer.sub': '{n} in → 1 out',
   'mixer.gainAria': 'Input {n} volume',
-
-  'proc.sub': '{i} in · {o} out',
-  'proc.subIn': '{n} in',
 
   'filter.type': 'Filter type',
   'filter.gain': 'Gain',
@@ -523,7 +516,6 @@ const en = {
 
   'rec.button': 'Record',
   'rec.recording': 'Recording',
-  'rec.chIn': '{n}-channel input',
   'rec.started': 'Recording — click again to stop and save',
   'rec.stopped': 'Recording stopped',
   'rec.saved': 'Saved {file}',

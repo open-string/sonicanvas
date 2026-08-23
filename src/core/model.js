@@ -102,7 +102,7 @@ export function createNode(spec = {}) {
       throw new Error('该插件没有音频输入端口（乐器插件需要 MIDI，暂不支持）');
     }
     // 滤波器按声道逐一处理，输入声道数固定等于输出声道数；插件端口数来自扫描元数据
-    inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? (kind === 'mixer' ? 4 : (kind === 'plugin' ? (pluginSpec.inChannels ?? ch) : ch))));
+    inChannels = channelsOk(kind === 'filter' ? ch : (spec.inChannels ?? (kind === 'mixer' ? 2 : (kind === 'plugin' ? (pluginSpec.inChannels ?? ch) : ch))));
     if (!inChannels) throw new Error(`inChannels must be an integer between 1 and ${MAX_CHANNELS}`);
   } else if (kind === 'application') {
     // 应用节点常驻输入端口：连线进入 = 送音给正在录音的应用（经虚拟输入设备）

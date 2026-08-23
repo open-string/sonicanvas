@@ -1140,11 +1140,11 @@ function soundcardCardHtml(n) {
   const chOptions = [2, 4, 6, 8, 16, 24, 32, 64];
   const chCtl = managed ? `
     <div class="card-controls sc-ctl">
-      <label class="hint">${t('sc.channels')}
+      <label class="hint sc-ch">
         <select data-action="vdev-ch" data-uid="${esc(n.ref.uid)}" aria-label="${t('sc.channels')}">
           ${chOptions.map((c) => `<option value="${c}" ${c === ch ? 'selected' : ''}>${c}</option>`).join('')}
           ${chOptions.includes(ch) ? '' : `<option value="${ch}" selected>${ch}</option>`}
-        </select>
+        </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
       </label>
       <button class="btn icon sm danger ghost" data-action="vdev-del" data-uid="${esc(n.ref.uid)}" data-node="${n.id}"
         title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.x, 12)}</button>
@@ -1173,18 +1173,17 @@ function procNodeHtml(n) {
   const vol = n.params.volume;
   const pos = nodePos(selectedProfile(), n);
   let body = '';
-  let sub = t('proc.sub', { i: n.inChannels, o: n.channels });
+  let sub = '';
   if (n.kind === 'mixer') {
     // 混音器：唯一输出端口；每个输入端口一条音量；只有输出侧有能量条
     const chans = [2, 4, 6, 8];
     const gains = n.params.inputGains || [];
-    sub = t('mixer.sub', { n: n.inChannels });
     body = `
       <div class="card-controls">
-        <label class="hint">${t('mixer.inputs')}
+        <label class="hint sc-ch">
           <select data-action="proc-inchannels" style="padding:2px 4px;font-size:11px" aria-label="${t('mixer.inputs')}">
             ${chans.map((c) => `<option value="${c}" ${c === n.inChannels ? 'selected' : ''}>${c}</option>`).join('')}
-          </select>
+          </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
         </label>
       </div>
       <div class="mix-gains">
@@ -1223,13 +1222,12 @@ function procNodeHtml(n) {
       </div>`;
   } else if (n.kind === 'recorder') {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
-    sub = t('proc.subIn', { n: n.inChannels });
     body = `
       <div class="card-controls">
         <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}">
           ${rec ? `${ICON.stop}<span class="rec-time" data-rec-time>${recTimeText(rec.ms)}</span>` : `${ICON.rec} ${t('rec.button')}`}
         </button>
-        <span class="rec-state">${rec ? t('rec.recording') : t('rec.chIn', { n: n.inChannels })}</span>
+        ${rec ? `<span class="rec-state">${t('rec.recording')}</span>` : ''}
         <button class="btn sm ghost" data-action="rec-files" data-node="${n.id}" title="${t('rec.files')}" aria-label="${t('rec.files')}">${tiny(ICON.folder, 13)}</button>
       </div>`;
   }
@@ -1239,7 +1237,7 @@ function procNodeHtml(n) {
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, nodeLabel(n))}
-    <div class="pnode-sub">${sub}</div>
+    ${sub ? `<div class="pnode-sub">${sub}</div>` : ''}
     <div class="pnode-body">
       ${body}
       ${n.kind !== 'recorder' && n.kind !== 'mixer' ? volRowHtml({

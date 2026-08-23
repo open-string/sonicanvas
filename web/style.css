@@ -988,6 +988,9 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .card.kind-soundcard { --kind: var(--kind-output); padding-right: 20px; }
 .card.kind-soundcard .sc-ctl { margin-top: 8px; gap: 6px; }
 .card.kind-soundcard .sc-ctl select { padding: 2px 4px; font-size: 11px; }
+/* 通道数下拉 + 单位后缀（前置「通道数/输入路数」标签统一简化为后缀「通道」，混音器/声卡共用） */
+.sc-ch { display: inline-flex; align-items: center; gap: 4px; }
+.sc-ch-unit { font-size: 11px; }
 .sc-meter {
   display: flex; align-items: center; gap: 5px; margin-top: 8px;
 }

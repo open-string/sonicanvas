@@ -98,7 +98,7 @@ test('node CRUD over HTTP（源/处理/输出；同 ref 唯一）', async () => 
   const mixer = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: 'Bus' });
   assert.equal(mixer.status, 201);
   assert.equal(mixer.json.data.channels, 1, 'mixer 输出端口恒 1');
-  assert.equal(mixer.json.data.inChannels, 4, 'mixer 默认 4 路输入');
+  assert.equal(mixer.json.data.inChannels, 2, 'mixer 默认 2 路输入');
 
   const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_spk', name: 'Speakers' } });
   assert.equal(out.status, 201);

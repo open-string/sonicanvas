@@ -1,5 +1,15 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v12.6（节点卡片文案简化 · 2026-08-23）**：用户逐项指出卡片冗余文案，统一「可编辑通道数 = 下拉框 + 通道后缀，固定信息不显示」：
+> - 录音机：去掉「2 路输入」副标与「2 声道输入」静态文字（录音中状态文字保留）
+> - 混音器：去掉「4 路输入 → 1 路输出」副标与「输入路数」前置标签；默认输入路数 4 → 2
+>   （model.js 默认值 + api.test 断言同步）；下拉框后加「通道」后缀
+> - 滤波器：去掉「2 路输入 · 2 路输出」副标
+> - 虚拟声卡：去掉「通道数」前置标签，下拉框后加「通道」后缀（新增 i18n sc.chSuffix，中英）
+> - pnode-sub 空时不再渲染；清理弃用 i18n 键 mixer.sub / proc.sub / proc.subIn / rec.chIn
+> - 全局复查：插件卡保留「厂商 · 2 进 2 出」（插件辨识所需）；设备/应用/信号发生器卡无同类冗余
+> - 验证：后端 144/144；GUI 回归 ALL PASS；实机截图确认四类卡片
+
 > **v12.5（全功能走查改进轮 · 2026-08-23）**：Playwright 连真机 daemon 逐功能走查（添加四类节点/录音+文件面板/AU 参数/Profile 菜单/设置三页签/搜索/复制/撤销/错误路径），按反馈清单逐项落地：
 > - **设为系统默认输入/输出设备**（新特性）：Swift 核新增 `system.setDefault` 命令（`AudioObjectSetPropertyData` 写 `kAudioHardwarePropertyDefault{Input,Output}Device`）→ `AudioCore.setDefaultDevice` → `POST /api/system/default`（scope/hwId 校验）→ 添加弹层物理设备行悬停星标「设为默认」。真机端到端验证：默认输出切到耳机再切回，弹层徽标与画布红线实时跟随。
 > - **应用 tab 降噪**：`collectAudioProcesses` 标注 `isApp`（NSRunningApplication bundleURL 非空），应用 tab 默认只列真实 .app（守护进程 arkaudiod/assistantd 等被收起，23→11 项），「显示系统进程」开关可展开（本地偏好，不多端同步）。
