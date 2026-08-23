@@ -1,0 +1,75 @@
+# build-dmg — 双架构 DMG 编译（x86_64 + arm64）
+#
+# 触发：push 到 main / 手动 / 打 tag（v*）。
+#   - 每次 build 产出两个架构的 DMG，上传为 workflow artifacts（GitHub 页面可下载）。
+#   - tag（v*）额外创建 Release 并附上两个 DMG（公开直链，分发用）。
+#
+# 架构映射（build-dmg.sh 按 uname -m 自动探测，与 runner 匹配即可）：
+#   - macos-15-intel → x86_64（Intel 镜像 2027-08 退役，届时 GitHub 不再提供 x86_64 macOS runner）
+#   - macos-15      → arm64（Apple Silicon）
+#
+# 依赖全部为 macOS runner 自带工具（swiftc / clang / hdiutil / sips / iconutil），
+# 内嵌 Node 由 build-dmg.sh 从 nodejs.org 下载（dist/cache 缓存复用）。
+
+name: build-dmg
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write # tag 构建创建 Release 需要
+
+jobs:
+  build:
+    name: DMG ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build DMG
+        run: scripts/build-dmg.sh
+
+      - name: Sanity check（产物名带架构 + ad-hoc 签名校验）
+        run: |
+          DMG=$(ls dist/Wavway_*_"${{ matrix.arch }}".dmg)
+          echo "DMG=$DMG"
+          codesign --verify dist/Wavway.app
+          test -s "$DMG"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wavway-dmg-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Release（tag）
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true # 两个架构的 DMG 合到同一目录
+
+      - name: Attach DMGs to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh dist/
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg \
+            --title "Wavway $GITHUB_REF_NAME" --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
