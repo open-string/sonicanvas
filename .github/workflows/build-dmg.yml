@@ -68,6 +68,7 @@ jobs:
       - name: Attach DMGs to Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }} # 本 job 无 checkout（无 .git），gh 无法从 remote 推断仓库，必须显式指定
         run: |
           ls -lh dist/
           gh release create "$GITHUB_REF_NAME" dist/*.dmg \
