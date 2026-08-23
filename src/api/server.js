@@ -256,6 +256,17 @@ const ROUTES = [
     if (volume === undefined && mute === undefined) throw new Error('volume or mute is required');
     return ok(await c.hardware.setDeviceControl(Number(hwId), scope === 'input' ? 'input' : 'output', { volume, mute }));
   }],
+  // 系统默认输入/输出设备切换（GUI 设备行「设为默认」）
+  ['POST', /^\/api\/system\/default$/, async (c) => {
+    const { hwId, scope } = c.body || {};
+    if (!c.hardware?.setDefaultDevice) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    const id = Number(hwId);
+    if (!Number.isInteger(id)) throw new Error('hwId is required');
+    if (scope !== 'input' && scope !== 'output') throw new Error('scope must be input or output');
+    const dev = (c.hardware.devices || []).find((d) => d.id === id);
+    if (!dev || (scope === 'input' ? dev.inputs : dev.outputs) <= 0) throw new Error(`device not found: ${id}`);
+    return ok(await c.hardware.setDefaultDevice(id, scope));
+  }],
   ['POST', /^\/api\/audio\/tone$/, async (c) => {
     const { profileId, freq = 440, ms = 1500, amp = 0.85 } = c.body || {};
     if (!profileId) throw new Error('profileId is required');

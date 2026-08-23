@@ -8,6 +8,7 @@ import CoreAudio
 import AudioUnit
 import Darwin
 import AVFoundation
+import AppKit // NSRunningApplication（进程是否为 .app —— collectAudioProcesses 的 isApp 标注）
 
 func die(_ msg: String) -> Never {
     let data = (msg + "\n").data(using: .utf8)!
@@ -870,6 +871,18 @@ final class CoreSession: @unchecked Sendable {
                 "volume": deviceVolume(devID, scope).map { Double($0) } ?? NSNull(),
                 "mute": deviceMuted(devID, scope) ?? NSNull(),
             ])
+        case "system.setDefault":
+            // 系统默认输入/输出设备切换（GUI 设备行「设为默认」；等效 控制中心/系统设置 的切换）
+            guard let hwId = (params["hwId"] as? NSNumber)?.uint32Value else { respond(id, result: [:], error: "hwId required"); return }
+            let scopeStr = params["scope"] as? String ?? "output"
+            guard scopeStr == "input" || scopeStr == "output" else { respond(id, result: [:], error: "scope must be input|output"); return }
+            var dAddr = AudioObjectPropertyAddress(
+                mSelector: scopeStr == "input" ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var dVal = AudioDeviceID(hwId)
+            let dErr = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &dAddr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &dVal)
+            if dErr != noErr { respond(id, result: [:], error: "set default failed (OSStatus \(dErr))"); return }
+            respond(id, result: ["hwId": Int(hwId), "scope": scopeStr])
         case "tap.start":
             let key = params["key"] as? String ?? "?"
             guard let pid = (params["pid"] as? NSNumber)?.int32Value else { respond(id, result: [:], error: "pid required"); return }
@@ -2022,8 +2035,11 @@ func collectAudioProcesses() -> [[String: Any]] {
             guard let nm = devName[d] else { return nil }
             return ["id": Int(d), "name": nm, "channels": devOutCh[d] ?? 0, "rate": devRate[d] ?? 0]
         }
+        // isApp：真 .app  bundle（GUI 应用 tab 默认只显示这些；系统守护进程为 false）
+        let isApp = pid > 0 && NSRunningApplication(processIdentifier: pid)?.bundleURL != nil
         out.append(["pid": Int(pid), "name": procName, "bundleId": bid as String,
                     "audioActive": consuming != 0, "playing": playing != 0, "recording": recording != 0,
+                    "isApp": isApp as NSNumber,
                     "devices": allUsed.map { Int($0) },
                     "inputDevices": inDevs.map { Int($0) },
                     "outputDevices": outDevs.map { Int($0) },

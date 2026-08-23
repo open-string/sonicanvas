@@ -486,6 +486,7 @@ for (let k = 0; k < 2; k++) {
 ok('[占位] 新增节点不重叠', (await cvOverlaps()).length === 0, JSON.stringify(await cvOverlaps()));
 
 // 拖一个节点压到另一个节点上 → 被压节点被挤开且无重叠
+const cvDomOrder = await page.$$eval('.card, .pnode', (els) => els.map((el) => el.dataset.node)); // DOM 序（前两个会被下面框选批删，不能动）
 const cvBefore = await page.$$eval('.card, .pnode', (els) => els
   .map((el) => ({ id: el.dataset.node, x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 }))
   .sort((a, b) => a.x - b.x));
@@ -497,9 +498,22 @@ const dragNode = async (id, tx, ty) => {
   await page.mouse.up();
   await page.waitForTimeout(700);
 };
-const a0 = cvBefore[0], b0 = cvBefore[1];
+// 拖拽源必须从头部的非按钮区域起拖（应用自动节点头部有「原输出」等按钮，落在按钮上 = 点击而非拖拽，
+// 画布布局随 placeVisible 的视口落点非确定 —— 既有抖动）；且 a0/b0 避开 DOM 序前两个节点
+//（它们随后被框选批删用例按位置取框，移动会改变框选范围 → 级联假失败）
 await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 0; }); // 拖拽目标回视口
 await page.waitForTimeout(200);
+const cands = cvBefore.filter((n) => !cvDomOrder.slice(0, 2).includes(n.id));
+const draggables = await page.evaluate((ids) => ids.filter((id) => {
+  const el = document.querySelector(`[data-node="${id}"] .node-head`);
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  if (r.top < 0 || r.bottom > innerHeight) return false;
+  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return !!hit && !hit.closest('button') && !!hit.closest(`[data-node="${id}"]`);
+}), cands.map((n) => n.id));
+const a0 = cands.find((n) => n.id === draggables[0]);
+const b0 = cands.find((n) => n.id !== a0.id);
 await dragNode(a0.id, b0.x - a0.x + 20, b0.y - a0.y + 20);
 const cvAfter1 = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({ id: el.dataset.node, x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 })));
 const bAfter = cvAfter1.find((n) => n.id === b0.id);
@@ -607,7 +621,27 @@ const inView = await page.evaluate(() => {
 });
 ok('[落位] 新增节点出现在当前可视区', inView.inside, JSON.stringify(inView));
 // Shift 点线加选 → 选中 = 强调蓝 + 4px（与静音变淡彻底区分；静音+选中保持半透明蓝）
-await page.locator('.flow-g[data-flow-type="user"] .flow-hit').first().click({ modifiers: ['Shift'] });
+// flow 层随电平推送高频重建，且系统默认流（vsys 红线）可能与用户线交叉压盖（既有抖动，
+// 布局随拖拽时序非确定）——先滚入视区，再按当前视口坐标探测「命中自身」的路径点直接点击
+const flowHit = page.locator('.flow-g[data-flow-type="user"] .flow-hit').first();
+await flowHit.scrollIntoViewIfNeeded();
+await page.keyboard.down('Shift');
+for (let attempt = 0; attempt < 6; attempt++) {
+  if (await page.$('.flow-g.selected')) break;
+  const pt = await flowHit.evaluate((el) => {
+    const ctm = el.getScreenCTM();
+    const L = el.getTotalLength();
+    for (const f of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+      const p = el.getPointAtLength(L * f).matrixTransform(ctm);
+      const hit = document.elementFromPoint(p.x, p.y);
+      if (hit === el || el.contains(hit)) return { x: p.x, y: p.y };
+    }
+    return null;
+  }).catch(() => null);
+  if (pt) await page.mouse.click(pt.x, pt.y);
+  await page.waitForTimeout(300);
+}
+await page.keyboard.up('Shift');
 await page.waitForTimeout(300);
 const selInfo = await page.$eval('.flow-g.selected', (g) => {
   const el = g.querySelector('.flow-path');
@@ -734,10 +768,15 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
       ok('[minimap] 节点出视野后显示（节点矩形+连线+视口框）',
         mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
     }
+    // 联动断言用相对位移：节点落点随 placeVisible 的视口位置非确定（内容原点 x0 不固定），
+    // 绝对阈值 vx>10 会因此假失败 —— 改为「滚 260 → 视口框同步右移」
+    await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollLeft = 0; });
+    await page.waitForTimeout(400);
+    const vx0 = await page.$eval('#minimap .mm-view', (el) => parseFloat(el.getAttribute('x')));
     await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollLeft = 260; });
     await page.waitForTimeout(400);
     const vx = await page.$eval('#minimap .mm-view', (el) => parseFloat(el.getAttribute('x')));
-    ok('[minimap] 视口框随画布滚动联动', vx > 10, `x=${vx}`);
+    ok('[minimap] 视口框随画布滚动联动', vx > vx0 + 5, `x=${vx0} -> ${vx}`);
     // 点击跳转：点 minimap 左上角 → 画布滚回内容区（scrollLeft 减小）
     const before = await page.evaluate(() => document.querySelector('#canvas-scroll').scrollLeft);
     const bb = await page.locator('#minimap').boundingBox();

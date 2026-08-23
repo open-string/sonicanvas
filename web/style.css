@@ -753,10 +753,13 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
   width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; flex: none;
   background: var(--tile-bg); border: 1px solid var(--line); color: var(--text-2);
 }
-.pop-item .pi-name { flex: 1; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* name 与 meta 都以内容宽为基准按比例收缩（basis:auto）—— basis:0 时名称只分剩余空间，
+   长 meta 会把名称挤到只剩两三个字；两者皆可省略，meta 更长时优先让位 */
+.pop-item .pi-name { flex: 1 1 auto; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop-item .pi-name b { display: block; font-size: 12.5px; }
 .pop-item .pi-name .pi-meta { font-size: 10.5px; color: var(--text-3); font-weight: 400; }
-.pop-item .pi-meta { font-size: 10.5px; color: var(--text-3); display: flex; align-items: center; gap: 5px; flex: none; }
+/* meta 可压缩省略（长说明文优先截断，名称保持完整）；须为 block，flex 容器内裸文本无法省略 */
+.pop-item .pi-meta { font-size: 10.5px; color: var(--text-3); display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pi-live { color: var(--ok); font-weight: 600; display: inline-flex; gap: 4px; align-items: center; }
 .pi-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ok); animation: pulse-o 1.6s infinite; }
 /* 右侧操作位：设备/应用 = 固定/已固定（画布唯一）；插件 = 添加（可多个） */
@@ -800,8 +803,9 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .pr-row .pr-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pr-row.selected .pr-name { color: var(--text); }
 .pr-row .pr-meta { font-size: 10px; color: var(--text-3); flex: none; }
-.pr-row .pr-acts { display: none; gap: 2px; flex: none; }
-.pr-row:hover .pr-acts, .pr-row:focus-within .pr-acts { display: inline-flex; }
+/* 行操作常显低透明度（可发现性），悬停/聚焦全亮；不用 display 切换，避免布局跳动 */
+.pr-row .pr-acts { display: inline-flex; gap: 2px; flex: none; opacity: 0.35; transition: opacity var(--t-fast); }
+.pr-row:hover .pr-acts, .pr-row:focus-within .pr-acts { opacity: 1; }
 .pr-row .pr-acts .btn { padding: 3px 5px; }
 .pr-name-input {
   flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; padding: 2px 6px;
@@ -888,7 +892,14 @@ body.no-meters .card-meter { display: none !important; }
 
 /* ================= toast ================= */
 
-#toast-layer { position: fixed; bottom: 18px; right: 18px; z-index: 90; display: flex; flex-direction: column; gap: 8px; }
+/* toast 在画布右上（顶栏下方）：右下角已被「添加」FAB 与小地图占用，且 macOS 通知惯例即右上；
+   新消息出现在最上方（column-reverse + prepend 语义：append 的最后一个渲染在最上） */
+#toast-layer { position: fixed; top: 56px; right: 18px; z-index: 90; display: flex; flex-direction: column-reverse; gap: 8px; transition: right var(--t-fast); }
+/* 弹层（添加/配置等，z 60-61）打开时 toast 左移避让 —— 两者都可能出现在右上/右下同一侧 */
+#popover-layer[aria-hidden="false"] ~ #toast-layer,
+#settings-layer[aria-hidden="false"] ~ #toast-layer,
+#perms-layer[aria-hidden="false"] ~ #toast-layer,
+#modal-layer[aria-hidden="false"] ~ #toast-layer { right: 420px; }
 .toast {
   background: var(--overlay); border: 1px solid var(--line-strong); color: var(--text);
   padding: 10px 14px; border-radius: 10px; font-size: 12.5px; box-shadow: var(--shadow-2);
@@ -908,8 +919,8 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
   display: grid; place-items: center; border-radius: 4px;
 }
 .toast .t-close:hover { color: var(--text); }
-.toast.gone { opacity: 0; transform: translateY(6px); transition: all 240ms; }
-@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.toast.gone { opacity: 0; transform: translateY(-6px); transition: all 240ms; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 
 /* misc */
 .hint { color: var(--text-3); font-size: 11.5px; }
@@ -1002,6 +1013,9 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .pop-item .pi-extra { flex: none; margin-left: auto; }
 .pop-item .pi-extra svg { opacity: 0.75; }
 .pop-item .pi-extra:hover svg { opacity: 1; }
+/* hover 才露面的行内操作（设备行「设为默认」星标） */
+.pop-item .pi-hover { visibility: hidden; }
+.pop-item:hover .pi-hover, .pop-item .pi-hover:focus-visible { visibility: visible; }
 
 /* 同步指示（胶囊上的小脉冲点）：操作已受理 → SSE profiles 回证熄灭 */
 #topbar .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
@@ -1011,7 +1025,7 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 
 /* 空画布一键试听 */
 .canvas-empty .btn { margin-top: 10px; pointer-events: auto; } /* 空态容器 none 不挡画布，按钮单独可点 */
-.canvas-empty .ce-hint { margin-top: 8px; font-size: 11.5px; color: var(--text-3); max-width: 320px; }
+.canvas-empty .ce-hint { margin: 8px auto 0; font-size: 11.5px; color: var(--text-3); max-width: 320px; }
 .toast kbd { font: 11px var(--mono); background: var(--tile-bg); border: 1px solid var(--line-strong);
   border-radius: 4px; padding: 0 4px; margin-left: 2px; }
 

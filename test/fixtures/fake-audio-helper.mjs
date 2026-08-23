@@ -24,8 +24,8 @@ const DEVICES = [
   { id: 54, name: 'Loopback Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'FakeLoopback_UID' }, // 非托管虚拟卡（无 WavwayVA uid → 不可删）
 ];
 const PROCESSES = [
-  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music' },
-  { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, devices: [50], inputDevices: [50], outputDevices: [], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [], bundleId: null },
+  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, isApp: true, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music' },
+  { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, isApp: false, devices: [50], inputDevices: [50], outputDevices: [], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [], bundleId: null },
   // wavway 自身模块（常驻核，播放+录音中）—— 必须被过滤，不作为应用显示
   { pid: 9999, name: 'ww-audio', audioActive: true, playing: true, recording: true, devices: [50, 51, 52], inputDevices: [50], outputDevices: [51], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: null },
 ];
@@ -143,6 +143,19 @@ async function runFakeCore() {
         if (!dev || dev.inputs === 0) return respond(id, null, 'device input mute not supported');
         if (params.mute === false) mutedInputs.delete(hwId); else mutedInputs.add(hwId);
         respond(id, { hwId, inputMuted: mutedInputs.has(hwId) });
+        break;
+      }
+      case 'system.setDefault': {
+        // 默认输入/输出切换：翻转 DEVICES 的 defaultInput/defaultOutput 徽标并广播 defaults.changed
+        const hwId = Number(params.hwId);
+        const scope = params.scope === 'input' ? 'input' : 'output';
+        const dev = DEVICES.find((d) => d.id === hwId);
+        if (!dev || (scope === 'input' ? dev.inputs : dev.outputs) === 0) return respond(id, null, 'device not found');
+        for (const d of DEVICES) {
+          if (scope === 'input') d.defaultInput = d.id === hwId; else d.defaultOutput = d.id === hwId;
+        }
+        emit({ event: 'defaults.changed', data: { input: DEVICES.find((d) => d.defaultInput)?.id ?? 0, output: DEVICES.find((d) => d.defaultOutput)?.id ?? 0 } });
+        respond(id, { hwId, scope });
         break;
       }
       case 'tap.start':

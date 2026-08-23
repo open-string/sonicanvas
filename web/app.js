@@ -47,7 +47,7 @@ const SETTINGS_KEY = 'wavway-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -234,7 +234,11 @@ function reportGuiError(err) {
 /* ---------------- data ---------------- */
 
 async function loadAll() {
-  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, plugins, vdevices] = await Promise.all([
+  // 插件目录扫描需数秒（子进程逐 bundle 探测），不阻塞首屏：后台到达后局部重渲染。
+  api('GET', '/api/plugins')
+    .then((r) => { state.plugins = r; render(); })
+    .catch(() => {});
+  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, vdevices] = await Promise.all([
     api('GET', '/api/profiles'),
     api('GET', '/api/physical'),
     api('GET', '/api/apps'),
@@ -243,7 +247,6 @@ async function loadAll() {
     api('GET', '/api/record/status').catch(() => []),
     api('GET', '/api/permissions').catch(() => null),
     api('GET', '/api/health').catch(() => null),
-    api('GET', '/api/plugins').catch(() => null),
     api('GET', '/api/vdevices').catch(() => null),
   ]);
   applySnapshot(snap);
@@ -256,7 +259,6 @@ async function loadAll() {
   startPermsWatch();
   state.vdevices = vdevices || { driver: false, devices: [] };
   state.appVersion = health?.appVersion || null;
-  state.plugins = plugins;
   ensureSelection();
 }
 
@@ -304,12 +306,15 @@ const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOu
 const nodeLabel = (n) => (n.type === 'processor' ? n.params?.name || kindLabel(n.kind) : n.ref?.name || kindLabel(n.kind));
 const portLabel = (total, c) => (total === 2 && c < 2 ? (c === 0 ? 'L' : 'R') : String(c + 1));
 
-/** 统一画布缺省布局：源靠左、处理居中、输出靠右（未持久化坐标的节点按序堆叠）。 */
+/** 统一画布缺省布局：源靠左、处理居中、输出靠右（未持久化坐标的节点按序堆叠）。
+ * LANE_* 三处共用：nodePos / add-card / add-device（原 168 与 172 漂移已统一）。 */
+const LANE_X = { source: 36, proc: 390, out: 780 };
+const LANE_H = 168;
 function nodePos(p, n) {
   if (n.x !== undefined && n.y !== undefined) return { x: n.x, y: n.y };
-  const lane = n.type === 'source' ? 36 : (n.type === 'output' || n.type === 'soundcard') ? 780 : 390;
+  const lane = n.type === 'source' ? LANE_X.source : (n.type === 'output' || n.type === 'soundcard') ? LANE_X.out : LANE_X.proc;
   const same = p.nodes.filter((m) => m.type === n.type && m.x === undefined).findIndex((m) => m.id === n.id);
-  return { x: lane, y: 36 + Math.max(0, same) * 168 };
+  return { x: lane, y: 36 + Math.max(0, same) * LANE_H };
 }
 
 /* ---------------- 画布占位：新增不重叠 / 拖放挤开 ---------------- */
@@ -342,7 +347,8 @@ function placeFree(p, x, y, selfId = null) {
   return findFreeSpot(x, y, nodeRects(p, selfId ? [selfId] : []), { w: 230, h: 200 });
 }
 
-/** 优先落在画布当前可视区内（从可视区左上角扫描空位）；可视区放不下回退泳道规则。 */
+/** 优先落在画布当前可视区内（列按距视口中心由近及远扫描，新节点落在用户视野中央而非边缘）；
+ *  可视区放不下回退泳道规则。 */
 function placeVisible(p, laneX, laneY, selfId = null) {
   const sc = $('#canvas-scroll');
   const field = $('#field');
@@ -353,8 +359,12 @@ function placeVisible(p, laneX, laneY, selfId = null) {
     const vy = Math.max(0, sc.scrollTop / canvasZoom);
     const vw = Math.min(sc.clientWidth / canvasZoom, field.scrollWidth - vx);
     const vh = Math.min(sc.clientHeight / canvasZoom, field.scrollHeight - vy);
+    const cx = vx + vw / 2;
+    const cols = [];
+    for (let gx = vx; gx <= Math.max(vx, vx + vw - size.w); gx += 60) cols.push(gx);
+    cols.sort((a, b) => Math.abs(a + size.w / 2 - cx) - Math.abs(b + size.w / 2 - cx));
     for (let gy = vy; gy <= Math.max(vy, vy + vh - size.h); gy += 40) {
-      for (let gx = vx; gx <= Math.max(vx, vx + vw - size.w); gx += 60) {
+      for (const gx of cols) {
         if (!others.some((o) => rectsOverlap({ x: gx, y: gy, ...size }, o))) return { x: gx, y: gy };
       }
     }
@@ -1276,9 +1286,11 @@ function emptyStateHtml() {
 async function applyTemplate(id) {
   await doAction(async () => {
     if (id === 'blank') {
-      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }), seed: true });
+      // 空白 = 真正从零开始（不再 seed 演示节点/另建虚拟声卡）；空画布自带「一键试听」引导
+      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) });
       state.selectedId = p.id;
       toast(t('toast.blankCreated'));
+      render(); // 空 Profile 无后续广播，主动重渲染让画布/胶囊立即切到新配置
       return;
     }
     if (id === 'podcast') {
@@ -2500,11 +2512,17 @@ function addBodyHtml() {
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
-      .filter((a) => settings.selfNode || !isSelfApp(a.name));
+      .filter((a) => settings.selfNode || !isSelfApp(a.name))
+      // 系统守护进程（arkaudiod 等非 .app 进程）默认隐藏；缺失标志（旧核）按应用保留
+      .filter((a) => settings.showSystemProcesses || a.isApp !== false);
     return `
     <div class="pop-sys pop-sys-pick" data-action="app-pick" role="button" tabindex="0" title="${t('add.pickHint')}">
       <span>${t('add.notRunningHint')}</span>
       <b>+ ${t('common.add')}</b>
+    </div>
+    <div class="pop-sys" data-action="toggle-sys-procs" role="button" tabindex="0">
+      <span>${t('add.showSystemProcs')}</span>
+      <b>${settings.showSystemProcesses ? t('common.on') : t('common.off')}</b>
     </div>
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
@@ -2550,7 +2568,8 @@ function addBodyHtml() {
       const { state: st, nodes } = devState([devNode(c)]);
       items.push(popoverRow({
         icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))', name: c.name,
-        meta: t('sc.rowMeta', { n: c.channels }) + (c.managed ? ` · ${t('sc.managed')}` : '') + (c.default ? ` · ${t('add.metaDefault')}` : ''),
+        // meta 只保留通道数与「默认」标记；managed 信息本就多余（可删按钮已区分托管卡），长 meta 会把名称挤截断
+        meta: t('sc.rowMeta', { n: c.channels }) + (c.default ? ` · ${t('add.metaDefault')}` : ''),
         state: st,
         data: st === 'add'
           ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
@@ -2587,6 +2606,10 @@ function addBodyHtml() {
       state: 'plus', data: { 'data-action': 'add-tab', 'data-tab': 'vcard' },
     }));
   }
+  // 「设为默认」hover 按钮：仅非默认设备显示（默认徽标已在 meta）
+  const setDefaultBtn = (dev, scope) => (dev.default ? '' : `
+    <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${dev.hwId}" data-scope="${scope}" data-name="${esc(dev.name)}"
+      title="${t('add.setDefault')}" aria-label="${t('add.setDefault')}">${tiny(ICON.star, 13)}</button>`);
   for (const o of outs) {
     const { state: st, nodes } = devState([devNode(o.id)]);
     items.push(popoverRow({
@@ -2595,6 +2618,7 @@ function addBodyHtml() {
       data: st === 'add'
         ? { 'data-action': 'add-device', 'data-cap': 'out', 'data-ref-id': esc(o.id), 'data-ref-name': esc(o.name) }
         : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
+      extra: setDefaultBtn(o, 'output'),
     }));
   }
   for (const i of ins) {
@@ -2605,6 +2629,7 @@ function addBodyHtml() {
       data: st === 'add'
         ? { 'data-action': 'add-device', 'data-cap': 'in', 'data-ref-id': esc(i.id), 'data-ref-name': esc(i.name) }
         : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
+      extra: setDefaultBtn(i, 'input'),
     }));
   }
   return items.join('') || `<div class="pop-empty">${t('add.noDevice')}</div>`;
@@ -2651,6 +2676,443 @@ function markPopoverAdded() {
 }
 
 /* ---------------- events ---------------- */
+
+/* click 分发表：data-action → 处理函数（el = 触发元素，p = 当前 profile，e = 事件）。
+ * EARLY_ACTIONS：弹层/设置/权限等全局交互，不参与「点击弹层外自动关弹层」与 !p 拦截
+ * （与原 if 链中位于 closePopover / if (!p) 之前的分支一一对应）。 */
+const EARLY_ACTIONS = new Set([
+  'open-profiles', 'open-settings', 'close-settings', 'settings-tab', 'open-perms', 'close-perms',
+  'reload-gui', 'set-theme', 'set-lang', 'ob-req', 'ob-settings', 'prf-new', 'prf-export',
+  'prf-import', 'prf-select', 'prf-rename', 'template', 'add-tab', 'app-pick', 'pin-row',
+  'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
+  'add-3p', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs',
+]);
+const ACTIONS = {
+  'open-profiles': () => {
+    if (popover?.kind === 'profile') closePopover();
+    else openProfilePopover();
+  },
+  'open-settings': (el) => {
+    const layer = $('#settings-layer');
+    if (layer.getAttribute('aria-hidden') === 'false') closeSettings();
+    else openSettings(el.dataset.section);
+  },
+  'close-settings': () => closeSettings(),
+  'settings-tab': (el) => {
+    settingsTab = el.dataset.tab || 'general';
+    updateSettingsDom(true); // 只换内容：卡片壳不动，动画不重播
+  },
+  'open-perms': () => openPermsDialog(true),
+  'close-perms': () => closePermsDialog(),
+  'reload-gui': () => location.reload(),
+  'set-theme': (el) => {
+    settings.theme = el.dataset.theme;
+    saveSettings();
+    applyTheme();
+    updateSettingsDom();
+  },
+  'set-lang': (el) => {
+    settings.lang = el.dataset.lang;
+    saveSettings();
+    setLang(settings.lang);
+    applyLang();
+    render();
+    updateSettingsDom();
+  },
+  'ob-req': (el) => requestPermission(el.dataset.kind),
+  'ob-settings': async (el) => {
+    const kind = el.dataset.kind;
+    await doAction(async () => {
+      await api('POST', '/api/permissions/open-settings', { kind });
+      toast(t('toast.settingsOpened'));
+    });
+  },
+  'prf-new': () => {
+    if (popover?.kind === 'profile') renderProfilePopover('new');
+  },
+  'prf-export': async (el) => {
+    const target = state.profiles.find((x) => x.id === el.dataset.id);
+    if (!target) return;
+    await doAction(async () => {
+      const res = await fetch(`/api/profiles/${target.id}/export`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `wavway-${target.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast(t('toast.exported', { name: esc(target.name) }));
+    });
+  },
+  'prf-import': () => {
+    // 导入配置：原生文件选择（wavway 导出 JSON）→ POST 重建为新 Profile
+    let input = $('#prf-import-input');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'prf-import-input';
+      input.accept = 'application/json,.json';
+      input.style.display = 'none';
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        await doAction(async () => {
+          const payload = JSON.parse(await file.text());
+          const created = await api('POST', '/api/profiles/import', { profile: payload.profile || payload });
+          state.selectedId = created.id;
+          toast(t('toast.imported', { name: esc(created.name) }));
+          await refreshProfiles();
+          render();
+        });
+      });
+      document.body.appendChild(input);
+    }
+    input.click();
+  },
+  'prf-select': (el) => {
+    const row = el.closest('.pr-row');
+    if (row && row.dataset.id !== state.selectedId) {
+      state.selectedId = row.dataset.id;
+      cancelSticky();
+      render();
+    }
+    closePopover();
+  },
+  'prf-rename': (el) => {
+    const row = el.closest('.pr-row');
+    const target = state.profiles.find((x) => x.id === el.dataset.id);
+    const nameEl = row?.querySelector('.pr-name');
+    if (!target || !nameEl) return;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'pr-name-input';
+    input.value = target.name;
+    nameEl.replaceWith(input);
+    renaming = true;
+    input.focus();
+    input.select();
+    const commit = async () => {
+      renaming = false;
+      const name = input.value.trim();
+      if (name && name !== target.name) await doAction(() => api('PATCH', `/api/profiles/${target.id}`, { name }));
+      if (popover?.kind === 'profile') renderProfilePopover('list');
+      render();
+    };
+    input.addEventListener('blur', commit);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') input.blur();
+      if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; renderProfilePopover('list'); render(); }
+    });
+  },
+  'template': async (el) => { const tp = el.dataset.t; closePopover(); await applyTemplate(tp); },
+  'add-tab': (el) => {
+    if (!popover) return;
+    state.addTab = el.dataset.tab;
+    popSearch = '';
+    const s = $('.pop-search', popover.el);
+    if (s) s.value = '';
+    renderPopover();
+  },
+  'app-pick': async (el, p) => {
+    if (!popover) return;
+    closePopover();
+    toast(t('add.pickHint'));
+    const res = await doAction(() => api('POST', '/api/apps/pick', {}));
+    if (!res || res.canceled || !res.name || !p) return;
+    await doAction(async () => {
+      const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
+      const spot = placeVisible(p, 36, 36 + cnt * 168);
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
+      toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+    });
+  },
+  'pin-row': async (el, p) => {
+    // 设备/应用弹层行的固定/取消固定（双向设备一次作用于两个节点）
+    const ids = String(el.dataset.ids || '').split(',').filter(Boolean);
+    const toPin = el.dataset.state === 'pin';
+    await doAction(async () => {
+      for (const id of ids) await api('PATCH', `/api/profiles/${p.id}/nodes/${id}`, { pinned: toPin });
+      toast(toPin ? t('toast.pinned') : t('toast.unpinned'));
+    });
+    refreshPopoverBody();
+  },
+  'add-card': async (el, p) => {
+    if (el.dataset.state !== 'add') return;
+    await doAction(async () => {
+      const laneY = 36 + p.nodes.filter((n) => (n.x ?? -1) >= LANE_X.out && (n.x ?? -1) < LANE_X.out + 240).length * LANE_H;
+      const spot = placeVisible(p, LANE_X.out, laneY);
+      const device = { id: el.dataset.refId, name: el.dataset.refName };
+      if (el.dataset.uid) device.uid = el.dataset.uid;
+      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device, pinned: true, x: spot.x, y: spot.y });
+      toast(t('toast.addCard', { name: `<code>${esc(el.dataset.refName)}</code>` }));
+      await refreshProfiles();
+      markPopoverAdded();
+    });
+  },
+  'vdev-create': async (el) => {
+    const row = el.closest('.vd-create');
+    const name = $('.vd-name', row)?.value?.trim() || '';
+    const channels = Number($('.vd-ch', row)?.value || 2);
+    if (!name) { toast(t('sc.nameRequired'), { err: true }); return; }
+    closePopover();
+    await doAction(async () => {
+      await api('POST', '/api/vdevices', { name, channels });
+      toast(t('toast.vdevCreated', { name: `<code>${esc(name)}</code>`, n: channels }));
+      await refreshProfiles();
+      await onAmbientChange();
+    });
+  },
+  'vdev-del-row': async (el) => {
+    const uid = el.dataset.uid;
+    const name = el.dataset.name || '';
+    const okDel = await confirmModal({ title: t('sc.deleteDevice'), body: t('sc.deleteConfirm', { name: esc(name) }), confirmText: t('common.delete') });
+    if (!okDel) return;
+    await doAction(async () => {
+      await api('DELETE', `/api/vdevices/${encodeURIComponent(uid)}`);
+      toast(t('toast.vdevDeleted'));
+      await refreshProfiles();
+      await onAmbientChange();
+    });
+    refreshPopoverBody();
+  },
+  'vdev-del': async (el) => {
+    const uid = el.dataset.uid;
+    const okDel = await confirmModal({ title: t('sc.deleteDevice'), body: t('sc.deleteConfirm', { name: esc(el.dataset.node ? (selectedProfile()?.nodes.find((x) => x.id === el.dataset.node)?.ref?.name || '') : '') }), confirmText: t('common.delete') });
+    if (!okDel) return;
+    await doAction(async () => {
+      await api('DELETE', `/api/vdevices/${encodeURIComponent(uid)}`);
+      toast(t('toast.vdevDeleted'));
+      await refreshProfiles();
+      await onAmbientChange();
+    });
+  },
+  'add-device': async (el, p) => {
+    if (el.dataset.state !== 'add') return;
+    const cap = el.dataset.cap;
+    await doAction(async () => {
+      const laneY = (lane) => 36 + p.nodes.filter((n) => (n.x ?? -1) >= lane && (n.x ?? -1) < lane + 240).length * LANE_H;
+      if (cap === 'in') {
+        const spot = placeVisible(p, LANE_X.source, laneY(LANE_X.source));
+        await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
+        toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
+      } else {
+        // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
+        const spot = placeVisible(p, LANE_X.out, laneY(LANE_X.out));
+        const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
+        toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
+        await refreshProfiles();
+        await autoWire(p.id, node);
+        markPopoverAdded();
+        return;
+      }
+      await refreshProfiles();
+      markPopoverAdded();
+    });
+  },
+  // 设备行 hover 星标：切换系统默认输入/输出（徽标随 physical 刷新移动）
+  'set-default': async (el) => {
+    const hwId = Number(el.dataset.hwId);
+    const scope = el.dataset.scope === 'input' ? 'input' : 'output';
+    const name = el.dataset.name || '';
+    await doAction(async () => {
+      await api('POST', '/api/system/default', { hwId, scope });
+      toast(t('toast.setDefault', { dir: t(scope === 'input' ? 'add.metaIn' : 'add.metaOut'), name: `<code>${esc(name)}</code>` }));
+      // onAmbientChange 有 500ms 节流 —— 这里直接刷新 physical 让默认徽标/按钮即时换位
+      await api('GET', '/api/physical?refresh=1').then((x) => { state.physical = x; }).catch(() => {});
+      refreshPopoverBody();
+    });
+  },
+  // 应用 tab「显示系统进程」开关（本地设置，不入服务端同步键）
+  'toggle-sys-procs': () => {
+    settings.showSystemProcesses = !settings.showSystemProcesses;
+    saveSettings();
+    refreshPopoverBody();
+  },
+  'add-app': async (el, p) => {
+    if (el.dataset.state !== 'add') return;
+    await doAction(async () => {
+      const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
+      const spot = placeVisible(p, 36, 36 + cnt * 168);
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
+      toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+    });
+    markPopoverAdded();
+  },
+  'add-plugin': async (el, p) => {
+    closePopover();
+    await doAction(async () => {
+      const idx = p.nodes.filter((n) => n.type === 'processor').length;
+      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
+      const spec = { kind: el.dataset.kind, pinned: true, x: spot.x, y: spot.y };
+      if (spec.kind === 'filter') spec.filterType = 'lowpass';
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
+      toast(t('toast.addPlugin', { name: kindLabel(spec.kind) }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+    });
+  },
+  'add-3p': async (el, p) => {
+    closePopover();
+    await doAction(async () => {
+      const fmt = el.dataset.format || 'clap';
+      const scanned = state.plugins?.plugins || [];
+      const meta = scanned.find((x) => (x.format || 'clap') === fmt && (x.path || '') === (el.dataset.path || '') && x.id === el.dataset.id);
+      if (!meta) throw new Error(t('add.clapUnavailable'));
+      const idx = p.nodes.filter((n) => n.type === 'processor').length;
+      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
+      // 参数默认值取扫描元数据（插件工厂默认）
+      const defaults = Object.fromEntries((meta.params || []).map((pp) => [String(pp.id), pp.default]));
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, {
+        kind: 'plugin', plugin: meta, pluginParams: defaults, pinned: true, x: spot.x, y: spot.y,
+      });
+      toast(t('toast.addPlugin', { name: esc(meta.name) }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+    });
+  },
+  'plugins-refresh': async (el, p, e) => {
+    e.stopPropagation();
+    await doAction(async () => {
+      state.plugins = null;
+      render();
+      state.plugins = await api('GET', '/api/plugins?refresh=1');
+      if (popover?.kind === 'add') refreshPopoverBody();
+      render();
+    });
+  },
+  'plug-params': (el, p) => {
+    const node = p?.nodes.find((n) => n.id === el.dataset.node);
+    if (node) openPluginParamsPopover(node, el);
+  },
+  'open-add': async () => { await openAddPopover('[data-action="open-add"]'); },
+  'toggle-active': async (el, p) => {
+    await doAction(async () => {
+      await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
+      toast(el.checked ? t('profile.activeOn', { name: esc(p.name) }) : t('profile.activeOff', { name: esc(p.name) }));
+    });
+  },
+  'delete-profile': async (el, p) => {
+    const target = state.profiles.find((x) => x.id === el.dataset.id) || p;
+    if (!target) return;
+    const ok = await confirmModal({
+      title: t('profile.delTitle', { name: target.name }),
+      body: t('profile.delBody', { n: target.nodes.length, m: target.edges.length }),
+    });
+    if (ok) {
+      await doAction(() => api('DELETE', `/api/profiles/${target.id}`));
+      if (popover?.kind === 'profile') renderProfilePopover('list');
+    }
+  },
+  'rm-node': async (el, p) => {
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    await doAction(async () => {
+      await api('DELETE', `/api/profiles/${p.id}/nodes/${el.dataset.node}`);
+      toast(t('toast.nodeRemoved', { name: esc(nodeLabel(node)) }));
+    });
+  },
+  'toggle-pin': async (el, p) => {
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    if (!node) return;
+    const pinned = !node.params?.pinned;
+    await doAction(async () => {
+      await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { pinned });
+      toast(pinned
+        ? t('toast.nodePinned', { name: esc(nodeLabel(node)) })
+        : t('toast.nodeUnpinned', { name: esc(nodeLabel(node)) }));
+    });
+  },
+  'devmute': async (el) => {
+    // 系统设备静音（node ↔ 系统设置双向同步）
+    const hwId = Number(el.dataset.hwid);
+    const scope = el.dataset.scope === 'input' ? 'input' : 'output';
+    const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
+    const muted = scope === 'input' ? !!entry?.inputMuted : !!entry?.outMuted;
+    await doAction(async () => {
+      const res = await api('POST', '/api/devices/control', { hwId, scope, mute: !muted });
+      if (entry) {
+        if (scope === 'input') entry.inputMuted = !!res.mute;
+        else entry.outMuted = !!res.mute;
+      }
+      render();
+      toast(res.mute ? t('toast.devMuted') : t('toast.devUnmuted'));
+    });
+  },
+  'orig': async (el, p) => {
+    // 应用节点上层：默认输出开关（muteOriginal 翻转；与连线静音互不关联）
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    if (node) {
+      node.ref.muteOriginal = !(node.ref.muteOriginal === true); // 乐观更新
+      render();
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: node.ref.muteOriginal }));
+    }
+  },
+  'mute': async (el, p) => {
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    if (node) { node.params.muted = !node.params.muted; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muted: node.params.muted })); }
+  },
+  'mono': async (el, p) => {
+    const node = p.nodes.find((n) => n.id === el.dataset.node);
+    if (node) { node.params.mono = !node.params.mono; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { mono: node.params.mono })); }
+  },
+  'demo-listen': async (el, p) => {
+    // 空画布一键试听：信号发生器 → 默认输出设备，连线并播放（第一条通路的教学捷径）
+    await doAction(async () => {
+      const out = (state.physical.outputs || []).find((x) => !x.virtual);
+      if (!out) throw new Error(t('canvas.demoNoOut'));
+      const spot1 = placeVisible(p, 60, 60);
+      const tone = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'tone', on: true, x: spot1.x, y: spot1.y });
+      const spot2 = placeVisible(p, 420, 60);
+      const outNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: out.id, name: out.name }, pinned: true, x: spot2.x, y: spot2.y });
+      await connectAll(p.id, tone, outNode);
+      toast(t('toast.demoListen'));
+      await refreshProfiles();
+    });
+  },
+  'tone-play': async (el, p) => {
+    // 信号发生器播放开关：翻转 params.on → 图重编译（tone.start/source.stop 端点启停）
+    const node = p?.nodes.find((x) => x.id === el.dataset.node);
+    if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { on: !node.params.on }));
+  },
+  'rec': async (el) => {
+    const nodeId = el.dataset.node;
+    const active = state.recordings.some((r) => r.nodeId === nodeId);
+    if (active) {
+      await doAction(async () => {
+        const pad = (x) => String(x).padStart(2, '0');
+        const d = new Date();
+        const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+        const res = await api('POST', '/api/record/stop', { nodeId, file: `wavway-${stamp}.wav` });
+        state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
+        if (res?.wav) toast(t('rec.saved', { file: `<code>${esc(res.wav.file)}</code>` }));
+        else toast(t('rec.stopped'));
+      });
+      render();
+    } else {
+      await doAction(async () => {
+        await api('POST', '/api/record/start', { nodeId });
+        state.recordings = [...state.recordings, { nodeId, ms: 0 }];
+        toast(t('rec.started'));
+      });
+      render();
+    }
+  },
+  'rec-files': async (el) => {
+    await openRecFilesPopover(el);
+  },
+  'rec-reveal': async (el) => {
+    const file = el.dataset.file;
+    closePopover();
+    await doAction(async () => {
+      await api('POST', '/api/record/reveal', { file });
+    });
+  },
+};
 
 document.addEventListener('click', async (e) => {
   // 连线悬停标签里的「断开」按钮（绿线删除入口）
@@ -2750,453 +3212,15 @@ document.addEventListener('click', async (e) => {
   const action = el.dataset.action;
   const p = selectedProfile();
 
-  if (action === 'open-profiles') {
-    if (popover?.kind === 'profile') closePopover();
-    else openProfilePopover();
-    return;
-  }
-  if (action === 'open-settings') {
-    const layer = $('#settings-layer');
-    if (layer.getAttribute('aria-hidden') === 'false') closeSettings();
-    else openSettings(el.dataset.section);
-    return;
-  }
-  if (action === 'close-settings') { closeSettings(); return; }
-  if (action === 'settings-tab') {
-    settingsTab = el.dataset.tab || 'general';
-    updateSettingsDom(true); // 只换内容：卡片壳不动，动画不重播
-    return;
-  }
-  if (action === 'open-perms') { openPermsDialog(true); return; }
-  if (action === 'close-perms') { closePermsDialog(); return; }
-  if (action === 'reload-gui') { location.reload(); return; }
-  if (action === 'set-theme') {
-    settings.theme = el.dataset.theme;
-    saveSettings();
-    applyTheme();
-    updateSettingsDom();
-    return;
-  }
-  if (action === 'set-lang') {
-    settings.lang = el.dataset.lang;
-    saveSettings();
-    setLang(settings.lang);
-    applyLang();
-    render();
-    updateSettingsDom();
-    return;
-  }
-  if (action === 'ob-req') { requestPermission(el.dataset.kind); return; }
-  if (action === 'ob-settings') {
-    const kind = el.dataset.kind;
-    await doAction(async () => {
-      await api('POST', '/api/permissions/open-settings', { kind });
-      toast(t('toast.settingsOpened'));
-    });
-    return;
-  }
-  if (action === 'prf-new') {
-    if (popover?.kind === 'profile') renderProfilePopover('new');
-    return;
-  }
-  if (action === 'prf-export') {
-    const target = state.profiles.find((x) => x.id === el.dataset.id);
-    if (!target) return;
-    await doAction(async () => {
-      const res = await fetch(`/api/profiles/${target.id}/export`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `wavway-${target.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      toast(t('toast.exported', { name: esc(target.name) }));
-    });
-    return;
-  }
-  if (action === 'prf-import') {
-    // 导入配置：原生文件选择（wavway 导出 JSON）→ POST 重建为新 Profile
-    let input = $('#prf-import-input');
-    if (!input) {
-      input = document.createElement('input');
-      input.type = 'file';
-      input.id = 'prf-import-input';
-      input.accept = 'application/json,.json';
-      input.style.display = 'none';
-      input.addEventListener('change', async () => {
-        const file = input.files?.[0];
-        input.value = '';
-        if (!file) return;
-        await doAction(async () => {
-          const payload = JSON.parse(await file.text());
-          const created = await api('POST', '/api/profiles/import', { profile: payload.profile || payload });
-          state.selectedId = created.id;
-          toast(t('toast.imported', { name: esc(created.name) }));
-          await refreshProfiles();
-          render();
-        });
-      });
-      document.body.appendChild(input);
-    }
-    input.click();
-    return;
-  }
-  if (action === 'prf-select') {
-    const row = el.closest('.pr-row');
-    if (row && row.dataset.id !== state.selectedId) {
-      state.selectedId = row.dataset.id;
-      cancelSticky();
-      render();
-    }
-    closePopover();
-    return;
-  }
-  if (action === 'prf-rename') {
-    const row = el.closest('.pr-row');
-    const target = state.profiles.find((x) => x.id === el.dataset.id);
-    const nameEl = row?.querySelector('.pr-name');
-    if (!target || !nameEl) return;
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'pr-name-input';
-    input.value = target.name;
-    nameEl.replaceWith(input);
-    renaming = true;
-    input.focus();
-    input.select();
-    const commit = async () => {
-      renaming = false;
-      const name = input.value.trim();
-      if (name && name !== target.name) await doAction(() => api('PATCH', `/api/profiles/${target.id}`, { name }));
-      if (popover?.kind === 'profile') renderProfilePopover('list');
-      render();
-    };
-    input.addEventListener('blur', commit);
-    input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') input.blur();
-      if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; renderProfilePopover('list'); render(); }
-    });
-    return;
-  }
-  if (action === 'template') { const tp = el.dataset.t; closePopover(); await applyTemplate(tp); return; }
-  if (action === 'add-tab') {
-    if (!popover) return;
-    state.addTab = el.dataset.tab;
-    popSearch = '';
-    const s = $('.pop-search', popover.el);
-    if (s) s.value = '';
-    renderPopover();
-    return;
-  }
-  if (action === 'app-pick') {
-    if (!popover) return;
-    closePopover();
-    toast(t('add.pickHint'));
-    const res = await doAction(() => api('POST', '/api/apps/pick', {}));
-    if (!res || res.canceled || !res.name || !p) return;
-    await doAction(async () => {
-      const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const spot = placeVisible(p, 36, 36 + cnt * 168);
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
-      toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
-      await refreshProfiles();
-      await autoWire(p.id, node);
-    });
-    return;
-  }
-  if (action === 'pin-row') {
-    // 设备/应用弹层行的固定/取消固定（双向设备一次作用于两个节点）
-    const ids = String(el.dataset.ids || '').split(',').filter(Boolean);
-    const toPin = el.dataset.state === 'pin';
-    await doAction(async () => {
-      for (const id of ids) await api('PATCH', `/api/profiles/${p.id}/nodes/${id}`, { pinned: toPin });
-      toast(toPin ? t('toast.pinned') : t('toast.unpinned'));
-    });
-    refreshPopoverBody();
-    return;
-  }
-  if (action === 'add-card') {
-    if (el.dataset.state !== 'add') return;
-    await doAction(async () => {
-      const laneY = 36 + p.nodes.filter((n) => (n.x ?? -1) >= 780 && (n.x ?? -1) < 1020).length * 172;
-      const spot = placeVisible(p, 780, laneY);
-      const device = { id: el.dataset.refId, name: el.dataset.refName };
-      if (el.dataset.uid) device.uid = el.dataset.uid;
-      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device, pinned: true, x: spot.x, y: spot.y });
-      toast(t('toast.addCard', { name: `<code>${esc(el.dataset.refName)}</code>` }));
-      await refreshProfiles();
-      markPopoverAdded();
-    });
-    return;
-  }
-  if (action === 'vdev-create') {
-    const row = el.closest('.vd-create');
-    const name = $('.vd-name', row)?.value?.trim() || '';
-    const channels = Number($('.vd-ch', row)?.value || 2);
-    if (!name) { toast(t('sc.nameRequired'), { err: true }); return; }
-    closePopover();
-    await doAction(async () => {
-      await api('POST', '/api/vdevices', { name, channels });
-      toast(t('toast.vdevCreated', { name: `<code>${esc(name)}</code>`, n: channels }));
-      await refreshProfiles();
-      await onAmbientChange();
-    });
-    return;
-  }
-  if (action === 'vdev-del-row') {
-    const uid = el.dataset.uid;
-    const name = el.dataset.name || '';
-    const okDel = await confirmModal({ title: t('sc.deleteDevice'), body: t('sc.deleteConfirm', { name: esc(name) }), confirmText: t('common.delete') });
-    if (!okDel) return;
-    await doAction(async () => {
-      await api('DELETE', `/api/vdevices/${encodeURIComponent(uid)}`);
-      toast(t('toast.vdevDeleted'));
-      await refreshProfiles();
-      await onAmbientChange();
-    });
-    refreshPopoverBody();
-    return;
-  }
-  if (action === 'vdev-del') {
-    const uid = el.dataset.uid;
-    const okDel = await confirmModal({ title: t('sc.deleteDevice'), body: t('sc.deleteConfirm', { name: esc(el.dataset.node ? (selectedProfile()?.nodes.find((x) => x.id === el.dataset.node)?.ref?.name || '') : '') }), confirmText: t('common.delete') });
-    if (!okDel) return;
-    await doAction(async () => {
-      await api('DELETE', `/api/vdevices/${encodeURIComponent(uid)}`);
-      toast(t('toast.vdevDeleted'));
-      await refreshProfiles();
-      await onAmbientChange();
-    });
-    return;
-  }
-  if (action === 'add-device') {
-    if (el.dataset.state !== 'add') return;
-    const cap = el.dataset.cap;
-    await doAction(async () => {
-      const laneY = (lane) => 36 + p.nodes.filter((n) => (n.x ?? -1) >= lane && (n.x ?? -1) < lane + 240).length * 172;
-      if (cap === 'in') {
-        const spot = placeVisible(p, 36, laneY(36));
-        await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
-        toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
-      } else {
-        // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
-        const spot = placeVisible(p, 780, laneY(780));
-        const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
-        toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
-        await refreshProfiles();
-        await autoWire(p.id, node);
-        markPopoverAdded();
-        return;
-      }
-      await refreshProfiles();
-      markPopoverAdded();
-    });
-    return;
-  }
-  if (action === 'add-app') {
-    if (el.dataset.state !== 'add') return;
-    await doAction(async () => {
-      const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
-      const spot = placeVisible(p, 36, 36 + cnt * 168);
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
-      toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
-      await refreshProfiles();
-      await autoWire(p.id, node);
-    });
-    markPopoverAdded();
-    return;
-  }
-  if (action === 'add-plugin') {
-    closePopover();
-    await doAction(async () => {
-      const idx = p.nodes.filter((n) => n.type === 'processor').length;
-      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
-      const spec = { kind: el.dataset.kind, pinned: true, x: spot.x, y: spot.y };
-      if (spec.kind === 'filter') spec.filterType = 'lowpass';
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
-      toast(t('toast.addPlugin', { name: kindLabel(spec.kind) }));
-      await refreshProfiles();
-      await autoWire(p.id, node);
-    });
-    return;
-  }
-  if (action === 'add-3p') {
-    closePopover();
-    await doAction(async () => {
-      const fmt = el.dataset.format || 'clap';
-      const scanned = state.plugins?.plugins || [];
-      const meta = scanned.find((x) => (x.format || 'clap') === fmt && (x.path || '') === (el.dataset.path || '') && x.id === el.dataset.id);
-      if (!meta) throw new Error(t('add.clapUnavailable'));
-      const idx = p.nodes.filter((n) => n.type === 'processor').length;
-      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
-      // 参数默认值取扫描元数据（插件工厂默认）
-      const defaults = Object.fromEntries((meta.params || []).map((pp) => [String(pp.id), pp.default]));
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, {
-        kind: 'plugin', plugin: meta, pluginParams: defaults, pinned: true, x: spot.x, y: spot.y,
-      });
-      toast(t('toast.addPlugin', { name: esc(meta.name) }));
-      await refreshProfiles();
-      await autoWire(p.id, node);
-    });
-    return;
-  }
-  if (action === 'plugins-refresh') {
-    e.stopPropagation();
-    await doAction(async () => {
-      state.plugins = null;
-      render();
-      state.plugins = await api('GET', '/api/plugins?refresh=1');
-      if (popover?.kind === 'add') refreshPopoverBody();
-      render();
-    });
-    return;
-  }
-  if (action === 'plug-params') {
-    const node = p?.nodes.find((n) => n.id === el.dataset.node);
-    if (node) openPluginParamsPopover(node, el);
-    return;
-  }
+  // 早段 action（弹层/设置/权限等全局交互）：跳过自动关弹层与 !p 拦截，直接分发
+  if (EARLY_ACTIONS.has(action)) { await ACTIONS[action](el, p, e); return; }
+
   if (popover && !e.target.closest('.popover')) closePopover();
 
-  if (action === 'open-add') { await openAddPopover('[data-action="open-add"]'); return; }
+  if (!p && action !== 'open-add') return; // open-add 不依赖当前 profile（与原 if 链落点一致）
 
-  if (!p) return;
-
-  if (action === 'toggle-active') {
-    await doAction(async () => {
-      await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
-      toast(el.checked ? t('profile.activeOn', { name: esc(p.name) }) : t('profile.activeOff', { name: esc(p.name) }));
-    });
-    return;
-  }
-  if (action === 'delete-profile') {
-    const target = state.profiles.find((x) => x.id === el.dataset.id) || p;
-    if (!target) return;
-    const ok = await confirmModal({
-      title: t('profile.delTitle', { name: target.name }),
-      body: t('profile.delBody', { n: target.nodes.length, m: target.edges.length }),
-    });
-    if (ok) {
-      await doAction(() => api('DELETE', `/api/profiles/${target.id}`));
-      if (popover?.kind === 'profile') renderProfilePopover('list');
-    }
-    return;
-  }
-  if (action === 'rm-node') {
-    const node = p.nodes.find((n) => n.id === el.dataset.node);
-    await doAction(async () => {
-      await api('DELETE', `/api/profiles/${p.id}/nodes/${el.dataset.node}`);
-      toast(t('toast.nodeRemoved', { name: esc(nodeLabel(node)) }));
-    });
-    return;
-  }
-  if (action === 'toggle-pin') {
-    const node = p.nodes.find((n) => n.id === el.dataset.node);
-    if (!node) return;
-    const pinned = !node.params?.pinned;
-    await doAction(async () => {
-      await api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { pinned });
-      toast(pinned
-        ? t('toast.nodePinned', { name: esc(nodeLabel(node)) })
-        : t('toast.nodeUnpinned', { name: esc(nodeLabel(node)) }));
-    });
-    return;
-  }
-  if (action === 'devmute') {
-    // 系统设备静音（node ↔ 系统设置双向同步）
-    const hwId = Number(el.dataset.hwid);
-    const scope = el.dataset.scope === 'input' ? 'input' : 'output';
-    const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
-    const muted = scope === 'input' ? !!entry?.inputMuted : !!entry?.outMuted;
-    await doAction(async () => {
-      const res = await api('POST', '/api/devices/control', { hwId, scope, mute: !muted });
-      if (entry) {
-        if (scope === 'input') entry.inputMuted = !!res.mute;
-        else entry.outMuted = !!res.mute;
-      }
-      render();
-      toast(res.mute ? t('toast.devMuted') : t('toast.devUnmuted'));
-    });
-    return;
-  }
-  if (action === 'orig') {
-    // 应用节点上层：默认输出开关（muteOriginal 翻转；与连线静音互不关联）
-    const node = p.nodes.find((n) => n.id === el.dataset.node);
-    if (node) {
-      node.ref.muteOriginal = !(node.ref.muteOriginal === true); // 乐观更新
-      render();
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: node.ref.muteOriginal }));
-    }
-    return;
-  }
-  if (action === 'mute') {
-    const node = p.nodes.find((n) => n.id === el.dataset.node);
-    if (node) { node.params.muted = !node.params.muted; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muted: node.params.muted })); }
-    return;
-  }
-  if (action === 'mono') {
-    const node = p.nodes.find((n) => n.id === el.dataset.node);
-    if (node) { node.params.mono = !node.params.mono; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { mono: node.params.mono })); }
-    return;
-  }
-  if (action === 'demo-listen') {
-    // 空画布一键试听：信号发生器 → 默认输出设备，连线并播放（第一条通路的教学捷径）
-    await doAction(async () => {
-      const out = (state.physical.outputs || []).find((x) => !x.virtual);
-      if (!out) throw new Error(t('canvas.demoNoOut'));
-      const spot1 = placeVisible(p, 60, 60);
-      const tone = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'tone', on: true, x: spot1.x, y: spot1.y });
-      const spot2 = placeVisible(p, 420, 60);
-      const outNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: out.id, name: out.name }, pinned: true, x: spot2.x, y: spot2.y });
-      await connectAll(p.id, tone, outNode);
-      toast(t('toast.demoListen'));
-      await refreshProfiles();
-    });
-    return;
-  }
-  if (action === 'tone-play') {
-    // 信号发生器播放开关：翻转 params.on → 图重编译（tone.start/source.stop 端点启停）
-    const node = p?.nodes.find((x) => x.id === el.dataset.node);
-    if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { on: !node.params.on }));
-    return;
-  }
-  if (action === 'rec') {
-    const nodeId = el.dataset.node;
-    const active = state.recordings.some((r) => r.nodeId === nodeId);
-    if (active) {
-      await doAction(async () => {
-        const pad = (x) => String(x).padStart(2, '0');
-        const d = new Date();
-        const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
-        const res = await api('POST', '/api/record/stop', { nodeId, file: `wavway-${stamp}.wav` });
-        state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
-        if (res?.wav) toast(t('rec.saved', { file: `<code>${esc(res.wav.file)}</code>` }));
-        else toast(t('rec.stopped'));
-      });
-      render();
-    } else {
-      await doAction(async () => {
-        await api('POST', '/api/record/start', { nodeId });
-        state.recordings = [...state.recordings, { nodeId, ms: 0 }];
-        toast(t('rec.started'));
-      });
-      render();
-    }
-    return;
-  }
-  if (action === 'rec-files') {
-    await openRecFilesPopover(el);
-    return;
-  }
-  if (action === 'rec-reveal') {
-    const file = el.dataset.file;
-    closePopover();
-    await doAction(async () => {
-      await api('POST', '/api/record/reveal', { file });
-    });
-    return;
-  }
+  const fn = ACTIONS[action];
+  if (fn) await fn(el, p, e);
 });
 
 /** 最近录音弹层：列 recordings 目录新→旧前 20 条，点击行 = 在 Finder 中定位。 */
@@ -3243,6 +3267,21 @@ async function toggleOriginal(node) {
 }
 
 /* sliders：即时标签 + 去抖 PATCH */
+
+/** 滑杆去抖 PATCH：label/--fill 即时更新留在各分支，此处统一 clearTimeout → setTimeout → doAction(api)。
+ *  build(pid) 返回 { method?, url, body }；返回空则跳过本次写入（等价原来的 if (!p) return）。
+ *  修复：pid 在输入时捕获（原先在定时器内 selectedProfile()）——卡片随渲染重建，旧定时器触发时
+ *  用户可能已切换 profile，PATCH 会打到错误配置；现在闭包锁定编辑时的 profile。 */
+function debouncedPatch(el, ms, build) {
+  const pid = selectedProfile()?.id; // 输入时锁定 profile（见上方修复说明）
+  clearTimeout(el._t);
+  el._t = setTimeout(async () => {
+    const req = build(pid);
+    if (!req) return;
+    await doAction(() => api(req.method || 'PATCH', req.url, req.body));
+  }, ms);
+}
+
 document.addEventListener('pointerdown', (e) => {
   if (e.target.matches('input[type="range"]')) interactingUntil = Date.now() + 800;
 });
@@ -3271,10 +3310,7 @@ document.addEventListener('input', (e) => {
       if (scope === 'input') entry.inVolume = Number(el.value) / 100;
       else entry.outVolume = Number(el.value) / 100;
     }
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      await doAction(() => api('POST', '/api/devices/control', { hwId, scope, volume: Number(el.value) / 100 }));
-    }, 180);
+    debouncedPatch(el, 180, () => ({ method: 'POST', url: '/api/devices/control', body: { hwId, scope, volume: Number(el.value) / 100 } }));
     return;
   }
   if (el.dataset.action === 'plug-param') {
@@ -3287,14 +3323,7 @@ document.addEventListener('input', (e) => {
     const min = Number(el.min) || 0;
     const max = Number(el.max) || 1;
     el.style.setProperty('--fill', (max > min ? ((raw - min) / (max - min) * 100).toFixed(1) : 0) + '%');
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      const p = selectedProfile();
-      if (!p) return;
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, {
-        pluginParams: { [el.dataset.param]: raw },
-      }));
-    }, 200);
+    debouncedPatch(el, 200, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { pluginParams: { [el.dataset.param]: raw } } });
     return;
   }
   if (el.dataset.action === 'mixgain') {
@@ -3303,12 +3332,7 @@ document.addEventListener('input', (e) => {
     const val = row && row.querySelector('.mg-v');
     if (val) val.textContent = el.value + '%';
     el.style.setProperty('--fill', el.value + '%');
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      const p = selectedProfile();
-      if (!p) return;
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { inputGain: { port: Number(el.dataset.port), volume: Number(el.value) / 100 } }));
-    }, 140);
+    debouncedPatch(el, 140, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { inputGain: { port: Number(el.dataset.port), volume: Number(el.value) / 100 } } });
     return;
   }
   if (el.dataset.action === 'vol') {
@@ -3316,12 +3340,7 @@ document.addEventListener('input', (e) => {
     const val = box && box.querySelector('.vol-val');
     if (val) val.textContent = el.value + '%';
     el.style.setProperty('--fill', el.value + '%');
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      const p = selectedProfile();
-      if (!p) return;
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { volume: Number(el.value) / 100 }));
-    }, 140);
+    debouncedPatch(el, 140, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { volume: Number(el.value) / 100 } });
     return;
   }
   if (el.dataset.action === 'filter-freq') {
@@ -3330,12 +3349,7 @@ document.addEventListener('input', (e) => {
     const fr = el.closest('.filter-row');
     const val = fr && fr.querySelector('.fr-val');
     if (val) val.textContent = freqText(Number(el.value));
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      const p = selectedProfile();
-      if (!p) return;
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { freq: Number(el.value) }));
-    }, 160);
+    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: Number(el.value) } });
   }
   if (el.dataset.action === 'tone-freq') {
     // 信号发生器频率：对数刻度（与卡片渲染同一公式）；播放中变更经端点重启生效
@@ -3343,12 +3357,7 @@ document.addEventListener('input', (e) => {
     const fr = el.closest('.filter-row');
     const val = fr && fr.querySelector('.fr-val');
     if (val) val.textContent = freqText(Number(el.value));
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      const p = selectedProfile();
-      if (!p) return;
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { freq: Number(el.value) }));
-    }, 160);
+    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: Number(el.value) } });
   }
   if (el.dataset.action === 'tone-amp') {
     // 信号发生器幅度（0..100% → 0..1）
@@ -3357,12 +3366,7 @@ document.addEventListener('input', (e) => {
     const row = el.closest('.vol');
     const val = row && row.querySelector('.vol-val');
     if (val) val.textContent = `${v}%`;
-    clearTimeout(el._t);
-    el._t = setTimeout(async () => {
-      const p = selectedProfile();
-      if (!p) return;
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { amp: v / 100 }));
-    }, 160);
+    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { amp: v / 100 } });
   }
 });
 

@@ -152,6 +152,34 @@ test('连线技术可行性校验：不存在的设备拒绝建立（提示无�
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
+test('设为系统默认设备：POST /api/system/default（校验 + 默认徽标全链路移动）', async () => {
+  const raw = (body) => fetch(base + '/api/system/default', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await raw({ hwId: 51, scope: 'sideways' })).status, 400, '非法 scope → 400');
+  assert.equal((await raw({ hwId: 9999, scope: 'output' })).status, 404, '未知设备 → 404');
+  assert.equal((await raw({ hwId: 50, scope: 'output' })).status, 404, '无输出能力的设备 → 404');
+
+  const done = await api('POST', '/api/system/default', { hwId: 52, scope: 'output' });
+  assert.equal(done.hwId, 52, '核确认切换');
+  const phys = await api('GET', '/api/physical?refresh=1');
+  assert.equal(phys.outputs.find((x) => x.hwId === 52)?.default, true, '默认徽标移到 BlackHole Fake');
+  assert.ok(!phys.outputs.some((x) => x.hwId === 51 && x.default), '原默认输出让位');
+
+  // 输入方向同理（Fake Mic=50 → BlackHole=52），结束后恢复，避免影响其他用例
+  await api('POST', '/api/system/default', { hwId: 52, scope: 'input' });
+  const phys2 = await api('GET', '/api/physical?refresh=1');
+  assert.ok(!phys2.inputs.some((x) => x.hwId === 50 && x.default), '默认输入徽标移走');
+  await api('POST', '/api/system/default', { hwId: 51, scope: 'output' });
+  await api('POST', '/api/system/default', { hwId: 50, scope: 'input' });
+});
+
+test('/api/apps 透传 isApp 标志（GUI 应用 tab 系统进程过滤）', async () => {
+  const apps = await api('GET', '/api/apps');
+  assert.equal(apps.find((a) => a.name === 'FakeMusic')?.isApp, true, '.app 进程标志透传');
+  assert.equal(apps.find((a) => a.name === 'FakeCall')?.isApp, false, '非 .app 进程标志原样透传（默认隐藏的判据）');
+});
+
 test('tone 经音频核注入（仅生效 Profile），整条链路电平上升', async () => {
   const profiles = (await api('GET', '/api/profiles')).profiles;
   const p = profiles.find((x) => x.name === 'HW Pass');

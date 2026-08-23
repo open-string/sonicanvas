@@ -1,5 +1,29 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v12.5（全功能走查改进轮 · 2026-08-23）**：Playwright 连真机 daemon 逐功能走查（添加四类节点/录音+文件面板/AU 参数/Profile 菜单/设置三页签/搜索/复制/撤销/错误路径），按反馈清单逐项落地：
+> - **设为系统默认输入/输出设备**（新特性）：Swift 核新增 `system.setDefault` 命令（`AudioObjectSetPropertyData` 写 `kAudioHardwarePropertyDefault{Input,Output}Device`）→ `AudioCore.setDefaultDevice` → `POST /api/system/default`（scope/hwId 校验）→ 添加弹层物理设备行悬停星标「设为默认」。真机端到端验证：默认输出切到耳机再切回，弹层徽标与画布红线实时跟随。
+> - **应用 tab 降噪**：`collectAudioProcesses` 标注 `isApp`（NSRunningApplication bundleURL 非空），应用 tab 默认只列真实 .app（守护进程 arkaudiod/assistantd 等被收起，23→11 项），「显示系统进程」开关可展开（本地偏好，不多端同步）。
+> - **新增节点落在视野中央**：placeVisible 列扫描从「左上起」改为「按距视口中心距离排序」，新节点不再贴右边缘/压 toast 区。
+> - **Profile 行操作可发现性**：导出/重命名/删除从 hover 才显示（display:none）改为常显 35% 透明度、悬停全亮（opacity 切换无布局跳动）。
+> - **toast 与弹层互撞**：弹层/设置/权限/确认框打开时 toast 层左移 420px 避让（纯 CSS `~` 兄弟选择器，依赖各 layer 的 aria-hidden 状态）。
+> - **小项**：虚拟声卡行 meta 去掉冗余「wavway」段（名称不再被挤成「Wavway 虚…」，弃用 i18n 键 sc.managed 已清理）；⌘F 搜索占位文本精简（原完整提示被截断）。
+> - **测试**：fake helper 支持 `system.setDefault` + `isApp`；+2 后端用例（路由校验/默认徽标全链路/isApp 透传）→ 144 全绿；gui-test 三处既有抖动加固（Shift 点线命中重试、拖拽源避开头部按钮、minimap 相对断言）→ 连跑 3 次 ALL PASS。
+> - 验证：build:native 编译通过；真机截图逐轮比对；改动未提交。
+
+> **v12.4（UX/架构迭代轮 · 2026-08-23）**：分支 `improve/ux-arch-iteration`，以用户+产品经理视角实机走查（Playwright 连真 daemon 截图评估），逐轮修复：
+> - **toast 移至画布右上**（用户反馈）：原右下角与「添加」FAB、小地图同角互挡（截图实测 toast 直接盖住 FAB）；改顶栏下方右上角（top:56px），符合 macOS 通知惯例；层叠方向反转（column-reverse，最新在最上），入场/退场动画改为自上而下。
+> - **首屏 3.5s 空白**：boot 的 loadAll 把 `/api/plugins`（子进程逐 bundle 探测，实测 3.5s）与首屏关键数据一起 await —— 全部渲染被最慢请求阻塞。改为插件目录后台懒加载（到达后局部重渲染；添加弹层/参数面板本就容忍 plugins=null），首屏 4.4s → 0.2s。
+> - **插件目录 SWR**：`PluginCatalog.list` 缓存过期即阻塞重扫（TTL 120s，每个 GUI 冷启动/CLI 调用都可能命中）。改 stale-while-revalidate：有缓存先返回，后台重扫；仅无缓存或 refresh=1 阻塞。
+> - **「空白配置」名不副实**：模板点击后 `seed:true` 会在系统里**额外创建一块虚拟声卡**并塞入演示节点 —— 与描述「从零开始」直接矛盾，且每次点击都泄漏一块声卡设备。改为真正空白（空画布自带「一键试听」引导）；连带修复空 Profile 无二次广播导致胶囊/画布不切到新配置的时序 bug（selectedId 赋值后补 render()）。
+> - **添加弹层名称被长说明挤没**：`.pi-name` flex-basis:0 只分剩余空间，长 meta（如信号发生器行）把名称挤成「新…/信号…」。两处修复：name/meta 都改 basis:auto 按比例收缩（皆可省略、长者先让），meta 须 display:block（flex 容器内裸文本无法 ellipsis）；并精简两条过长文案（信号发生器描述、虚拟声卡快捷入口 meta）。
+> - **车道布局公式漂移**：节点纵向堆叠步长 168（nodePos）与 172（add-card/add-device）并存，同栏节点越加越错位。统一 LANE_X/LANE_H 常量。
+> - **过期文案**：模板「捕获系统声音」仍写「需要 BlackHole」—— 自研驱动早已自动建卡，改为「自动创建虚拟声卡」（中英）。
+> - **空画布引导说明左偏**：.ce-hint max-width 限宽后未 margin:auto，说明文字跑到画布左侧。
+> - **架构（web/app.js 评审 P1）**：① ~550 行点击处理 if 链（53 个 data-action）重构为 ACTIONS 分发表 + EARLY_ACTIONS 保序，handler 收至 ~12 行；② 五处滑杆防抖复制粘贴收敛为 debouncedPatch(el, ms, build)（保留各自原间隔）；③ 修正真实正确性 bug —— 防抖回调在触发时重新 selectedProfile()，用户在防抖窗口内切换配置会把参数 PATCH 到错误的 Profile，改为输入时捕获 profile id。
+> - **CLI `graph` 端口数与 GUI 模型不一致**：录音机显示「2入/2出」，但录音机是纯终点无输出端口 —— chOf 增 recorder 分支只显示输入。
+> - 验证：后端 142/142；GUI 回归 ALL PASS ×3（每轮改动后各一次）；实机截图逐轮比对；`wavway doctor` 真核端到端自检 ALL CHECKS PASSED。
+
+
 > **v12.3.1（设置切 tab 不重建卡片 · 2026-08-18）**：
 > - 用户反馈「切 tab 像弹出一个新弹窗」—— 根因：renderSettings 每次 innerHTML 整卡重建，
 >   pop-in 入场动画重播。改为添加弹层同款模式：卡片壳（head/页签/主体三区域）只在打开时构建，

@@ -552,7 +552,8 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         incoming.get(e.to.node).push(e);
       }
       const lane = (n) => (n.type === 'source' ? 0 : n.type === 'processor' ? 1 : 2);
-      const chOf = (n) => (n.type === 'source' ? `${n.channels}出` : n.type === 'output' ? `${n.channels}入` : `${n.inChannels}入/${n.channels}出`);
+      // 与 GUI 端口模型一致：录音机无输出端口（纯终点），只显示输入
+      const chOf = (n) => (n.type === 'source' ? `${n.channels}出` : n.type === 'output' ? `${n.channels}入` : n.kind === 'recorder' ? `${n.inChannels}入` : `${n.inChannels}入/${n.channels}出`);
       for (const n of [...p.nodes].sort((a, b) => lane(a) - lane(b) || a.kind.localeCompare(b.kind))) {
         let live = '';
         if (n.kind === 'application') {

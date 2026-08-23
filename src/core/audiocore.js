@@ -327,6 +327,21 @@ export class AudioCore {
     return res;
   }
 
+  /** 系统默认输入/输出设备切换（GUI 设备行「设为默认」）。
+   *  真实核随后用 defaults.changed 事件校准缓存；这里先写透，GUI 立即刷新徽标。 */
+  async setDefaultDevice(hwId, scope) {
+    if (!this.ready) throw new Error('audio core not running');
+    const res = await this.call('system.setDefault', { hwId, scope }, 5000);
+    if (this.defaults) this.defaults = { ...this.defaults, [scope]: hwId };
+    const dev = this.devices.find((d) => d.id === hwId);
+    if (dev) {
+      if (scope === 'input') this.devices.forEach((d) => { d.defaultInput = d.id === hwId; });
+      else this.devices.forEach((d) => { d.defaultOutput = d.id === hwId; });
+    }
+    this.engine.emit('ambient', { kind: 'defaults', input: this.defaults?.input, output: this.defaults?.output });
+    return res;
+  }
+
   /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。
    *  wavway 自身模块（ww-audio 常驻核/一次性助手，含其他 daemon 实例）不作为应用显示。
    *  注意：核进程表里每进程的 `devices`（hwId 数组）为 v5 遗留冗余字段 ——
@@ -350,6 +365,7 @@ export class AudioCore {
       inputDevices: a.inputDevices || [],
       inputDeviceInfo: a.inputDeviceInfo || [], outputDeviceInfo: a.outputDeviceInfo || [],
       bundleId: a.bundleId || null,
+      isApp: a.isApp !== false, // 缺失（旧核）按 true 透传 —— GUI 应用 tab 只滤掉明确的系统进程
     }));
     this.appListAt = Date.now();
     let changed = false;

@@ -40,14 +40,22 @@ export class PluginCatalog {
     this._pending = null; // 并发去重
   }
 
-  /** 列出插件（缓存内直接返回；refresh 或过期则重扫）。失败返回空表并带 error。 */
+  /** 列出插件。有缓存即先返回（过期也在后台重扫，stale-while-revalidate）；
+   * 仅无缓存或显式 refresh 时阻塞等待扫描。失败返回空表并带 error。 */
   async list({ refresh = false } = {}) {
-    if (!refresh && this._cache && Date.now() - this._cache.scannedAt < this.ttlMs) {
+    if (!refresh && this._cache) {
+      if (Date.now() - this._cache.scannedAt >= this.ttlMs) this._rescanBackground();
       return this._cache;
     }
     if (this._pending) return this._pending;
     this._pending = this._scan().finally(() => { this._pending = null; });
     return this._pending;
+  }
+
+  _rescanBackground() {
+    if (this._pending) return;
+    this._pending = this._scan().finally(() => { this._pending = null; });
+    this._pending.catch(() => {});
   }
 
   /** 按 path + pluginId 查找（建节点时回填元数据）。 */
