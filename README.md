@@ -46,13 +46,26 @@
 
 ### Wavway.app（推荐）
 
+从 [GitHub Releases](https://github.com/xiongyihui/wavway/releases/latest) 下载 DMG（约 42MB），按机型选：
+
+| 安装包 | 机型 |
+|---|---|
+| [`Wavway_1.0.0_arm64.dmg`](https://github.com/xiongyihui/wavway/releases/latest/download/Wavway_1.0.0_arm64.dmg) | Apple 芯片（M1 及以后） |
+| [`Wavway_1.0.0_x86_64.dmg`](https://github.com/xiongyihui/wavway/releases/latest/download/Wavway_1.0.0_x86_64.dmg) | Intel 芯片 |
+
+> 不确定机型：苹果菜单 →「关于本机」——显示「芯片」为 Apple 芯片，显示「处理器」为 Intel。版本升级后文件名会带新版本号，从 [Releases 页面](https://github.com/xiongyihui/wavway/releases/latest) 取最新即可。
+
+打开 DMG，把 Wavway.app 拖入 Applications：安装包内嵌 Node 运行时与全部程序，不依赖任何已安装软件；数据存放在 `~/Library/Application Support/wavway`。
+
+> 安装包为 ad-hoc 签名（未公证）：从网络下载的包首次打开需右键 →「打开」（或在系统设置 → 隐私与安全性里点「仍要打开」）。
+
+<details>
+<summary>自行构建 DMG</summary>
+
 ```bash
 npm run build:dmg        # → dist/Wavway_<版本>_<架构>.dmg（约 42MB）
 ```
-
-拖入 /Applications 即用：安装包内嵌 Node 运行时与全部程序，不依赖任何已安装软件；数据存放在 `~/Library/Application Support/wavway`。
-
-> 安装包为 ad-hoc 签名（未公证）：从网络下载的包首次打开需右键 → 「打开」。
+</details>
 
 ### 终端运行
 
