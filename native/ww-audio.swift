@@ -554,7 +554,9 @@ final class FrameRing: @unchecked Sendable {
     private var tail = 0
     private var count = 0 // frames
     let channels: Int
-    private let lock = NSLock()
+    // 渲染/采集实时线程两侧都抢这把锁：os_unfair 有优先级捐赠 —— NSLock 持锁方
+    // 被低优先级任务抢占时，实时线程可能等满一个调度量子（偶发爆音源）
+    private let lock = UnfairLock()
     var overruns = 0
     var underruns = 0
 
@@ -664,6 +666,10 @@ final class CoreSource {
     var toneAmp: Float32 = 0.85
     var tonePhase: Double = 0
     var pullScratch = [Float32]() // driveMix 拉流的复用缓冲（driveLock 串行化，无并发）
+    // 采集回调（tap/capture IO 线程）复用缓冲：整流 / 声道适配 —— 旧实现每回调新建
+    // 1–3 个数组（每源每秒近百次 malloc 在实时线程上），malloc 偶发慢即丢采集节拍
+    var ingestScratch = [Float32]()
+    var adaptScratch = [Float32]()
     // 电平累计槽（meterLock 保护；取值即清零）——替代按 String 键的字典累计
     var meterSums: [Double] = []
     var meterN: Double = 0
@@ -776,13 +782,17 @@ final class RecordState {
     let startedAt = Date()
     private(set) var framesWritten: Int = 0
     private var pending: [Float32] = []
-    private let ioLock = NSLock()
+    private var flushBuf: [Float32] = [] // writer 队列复用：flush 与 pending 整体 swap，容量跨轮保留
+    private let ioLock = UnfairLock() // 音频线程 enqueue vs writer 队列 swap：短持 + 优先级捐赠
     private let handle: FileHandle
     private let writer = DispatchQueue(label: "wavway.rec.write")
     private var writeError: String?
 
     init(key: String, device: String, bus: String, file: String, channels: Int) throws {
         self.key = key; self.device = device; self.bus = bus; self.file = file; self.channels = max(1, channels)
+        // 双缓冲各按「落盘阈值 + 一块余量」预留：音频线程 append 稳态零增长（不触 malloc）
+        pending.reserveCapacity(12288 * self.channels)
+        flushBuf.reserveCapacity(12288 * self.channels)
         // 占位 WAV 头（44B），停止时回填长度；创建失败立即报错（旧实现停止时才写盘，失败全丢）
         guard FileManager.default.createFile(atPath: file, contents: nil) else {
             throw NSError(domain: "core", code: 30, userInfo: [NSLocalizedDescriptionKey: "cannot create \(file)"])
@@ -815,14 +825,16 @@ final class RecordState {
         if shouldFlush { writer.async { self.flush() } }
     }
 
-    /// writer 队列（或 finish）调用：swap 缓冲 → 转 Int16 LE → 追加写 → 回填头长度。
+    /// writer 队列（或 finish/salvage 经 writer.sync）调用：swap 缓冲 → 转 Int16 LE → 追加写 → 回填头长度。
+    /// 旧实现 `let buf = pending; pending = []` 丢掉容量 —— 音频线程下一块从零重新增长
+    ///（RT 线程反复 malloc/memcpy）；改为与 flushBuf 整体 swap，两侧容量都跨轮保留。
     private func flush() {
         ioLock.lock()
-        let buf = pending; pending = []
+        swap(&pending, &flushBuf)
         ioLock.unlock()
-        guard !buf.isEmpty else { return }
-        var pcm = Data(capacity: buf.count * 2)
-        for v in buf {
+        guard !flushBuf.isEmpty else { return }
+        var pcm = Data(capacity: flushBuf.count * 2)
+        for v in flushBuf {
             let x = max(-1.0, min(1.0, v))
             var s = Int16(x >= 0 ? x * 32767 : x * 32768)
             withUnsafeBytes(of: &s) { pcm.append(contentsOf: $0) }
@@ -830,10 +842,11 @@ final class RecordState {
         do {
             try handle.seekToEnd()
             try handle.write(contentsOf: pcm)
-            framesWritten += buf.count / channels
+            framesWritten += flushBuf.count / channels
         } catch {
             if writeError == nil { writeError = "\(error)" }
         }
+        flushBuf.removeAll(keepingCapacity: true)
         // 每块回填一次长度（两次 4 字节 seek+write，都落在已缓存的首个 4K 页上）：
         // 崩溃、断管 exit(3)、core.shutdown exit(0) 都不会走 finish，而长度为 0 的
         // RIFF/data 头会让多数播放器把几十分钟完好的 PCM 判成空文件。
@@ -882,9 +895,12 @@ final class CoreSession: @unchecked Sendable {
     var graph = MixGraph(order: [])
     var records: [String: RecordState] = [:]
     private var recordsByDevice: [String: [RecordState]] = [:] // 渲染路径按节点键取扇出（免每周期 filter/map 分配）
-    private let lock = NSLock()
-    private let emitLock = NSLock()
-    private let driveLock = NSLock() // serializes driveMix (primary IOProc + fallback)
+    // 图/源/输出表的锁：渲染回调每周期高频短持。NSLock 无优先级捐赠 —— 控制线程
+    // 恰在临界区内被抢占时，渲染线程要等满一个调度量子（≈10ms > 一个音频缓冲），
+    // 高负载下即偶发爆音；os_unfair_lock 会把渲染线程的优先级捐给持锁方。
+    private let lock = UnfairLock()
+    private let emitLock = NSLock() // 仅控制/巡检线程使用（stdout 写），不上渲染路径
+    private let driveLock = UnfairLock() // serializes driveMix (primary IOProc + fallback)
     // 电平槽的锁：持有时间为微秒级（槽累加 / 快照偷换），os_unfair 有优先级捐赠。
     // meterSnapshot 不再持 driveLock —— 旧实现每 100ms 在快照里持渲染锁构建字典，
     // 是周期性的优先级反转窗口（audit C4）。
@@ -1611,8 +1627,19 @@ final class CoreSession: @unchecked Sendable {
      设备节点（麦克风等）据此显示能量条（与应用节点一致），不产生任何图内数据流。
      累计字典为 static：@convention(c) IOProc 闭包不能捕获 self。 */
 
-    nonisolated(unsafe) private static var passiveAccum: [UInt32: (proc: AudioDeviceIOProcID?, sums: [Double], n: Double)] = [:]
-    nonisolated(unsafe) private static let passiveSLock = NSLock()
+    /// 被动电平累计槽：类引用 + 原地累加。旧实现是字典里存元组 ——`var m = passiveAccum[hw]`
+    /// 取出后写 sums 触发 CoW（每回调一次 malloc，发生在 HAL 实时线程持锁期间）。
+    /// sums 预分配 32 通道上限稳态零增长；used 记录实际通道数（快照按它出形状）。
+    final class PassiveMeter {
+        var proc: AudioDeviceIOProcID?
+        var sums = [Double](repeating: 0, count: 32)
+        var used = 0
+        var n: Double = 0
+        init(proc: AudioDeviceIOProcID?) { self.proc = proc }
+    }
+    nonisolated(unsafe) private static var passiveAccum: [UInt32: PassiveMeter] = [:]
+    // 被动 IOProc 在设备 IO 线程（实时）上抢这把锁 —— 必须有优先级捐赠
+    nonisolated(unsafe) private static let passiveSLock = UnfairLock()
 
     private func deviceRunningSomewhereInput(_ id: AudioDeviceID) -> Bool {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
@@ -1645,8 +1672,14 @@ final class CoreSession: @unchecked Sendable {
             if let name = d["name"] as? String, name.lowercased().hasPrefix("wavway") { continue }
             if deviceRunningSomewhereInput(AudioDeviceID(hw)) { wanted.insert(hw) }
         }
-        CoreSession.passiveSLock.lock(); defer { CoreSession.passiveSLock.unlock() }
-        for hw in wanted where CoreSession.passiveAccum[hw] == nil {
+        // 表快照（短锁）决定开/关集合 —— HAL 的 Create/Start/Stop/Destroy 是毫秒级阻塞
+        // RPC，绝不能拿着 passiveSLock 做：被动回调在设备 IO 线程上抢同一把锁，而该
+        // 设备完全可能同时跑着主输出的渲染回调（虚拟声卡被别的 App 录制是常态用法），
+        // 渲染回调被整段 RPC 卡住 → 爆音
+        CoreSession.passiveSLock.lock()
+        let have = Set(CoreSession.passiveAccum.keys)
+        CoreSession.passiveSLock.unlock()
+        for hw in wanted.subtracting(have) {
             var proc: AudioDeviceIOProcID?
             let cb: AudioDeviceIOProc = { _, _, inData, _, _, _, ctx in
                 guard let hPtr = ctx else { return noErr }
@@ -1656,112 +1689,142 @@ final class CoreSession: @unchecked Sendable {
                 let ch = max(Int(abl.mBuffers.mNumberChannels), 1)
                 let n = Int(abl.mBuffers.mDataByteSize) / MemoryLayout<Float32>.size / ch
                 guard n > 0 else { return noErr }
-                var sums = [Double](repeating: 0, count: min(ch, 32))
-                for f in 0..<n { for c in 0..<sums.count { let v = Double(data[f * ch + c]); sums[c] += v * v } }
-                CoreSession.passiveIOAccumStatic(h, sums, Double(n))
+                CoreSession.passiveIOAccumStatic(h, data, ch, n)
                 return noErr
             }
             if AudioDeviceCreateIOProcID(AudioDeviceID(hw), cb, UnsafeMutableRawPointer(bitPattern: Int(hw)), &proc) == noErr {
                 if AudioDeviceStart(AudioDeviceID(hw), proc) == noErr {
-                    CoreSession.passiveAccum[hw] = (proc, [], 0)
+                    let m = PassiveMeter(proc: proc)
+                    CoreSession.passiveSLock.lock()
+                    CoreSession.passiveAccum[hw] = m
+                    CoreSession.passiveSLock.unlock()
                 } else if let p = proc {
                     AudioDeviceDestroyIOProcID(AudioDeviceID(hw), p)
                 }
             }
         }
-        for (hw, m) in CoreSession.passiveAccum where !wanted.contains(hw) {
-            if let p = m.proc {
+        for hw in have.subtracting(wanted) {
+            CoreSession.passiveSLock.lock()
+            let m = CoreSession.passiveAccum.removeValue(forKey: hw)
+            CoreSession.passiveSLock.unlock()
+            if let p = m?.proc {
                 AudioDeviceStop(AudioDeviceID(hw), p)
                 AudioDeviceDestroyIOProcID(AudioDeviceID(hw), p)
             }
-            CoreSession.passiveAccum[hw] = nil
         }
     }
 
-    /// 被动 IOProc 线程累计（HAL 线程调用；独立小锁避免与主图锁竞争）。
-    private static func passiveIOAccumStatic(_ hw: UInt32, _ sums: [Double], _ frames: Double) {
+    /// 被动 IOProc 线程累计（HAL 实时线程调用）：短锁 + 原地累加，锁内零分配。
+    private static func passiveIOAccumStatic(_ hw: UInt32, _ data: UnsafePointer<Float32>, _ ch: Int, _ frames: Int) {
         guard frames > 0 else { return }
         passiveSLock.lock(); defer { passiveSLock.unlock() }
-        var m = passiveAccum[hw] ?? (nil, [], 0)
-        if m.sums.count < sums.count { m.sums.append(contentsOf: [Double](repeating: 0, count: sums.count - m.sums.count)) }
-        for c in 0..<sums.count { m.sums[c] += sums[c] }
-        m.n += frames
-        passiveAccum[hw] = m
+        guard let m = passiveAccum[hw] else { return } // Start 与插表之间的首帧：丢弃
+        let use = min(ch, 32)
+        if use > m.used { m.used = use }
+        m.sums.withUnsafeMutableBufferPointer { sp in
+            for f in 0..<frames { for c in 0..<use { let v = Double(data[f * ch + c]); sp[c] += v * v } }
+        }
+        m.n += Double(frames)
     }
 
     private func stopPassiveMeters() {
-        CoreSession.passiveSLock.lock(); defer { CoreSession.passiveSLock.unlock() }
-        for (hw, m) in CoreSession.passiveAccum {
+        CoreSession.passiveSLock.lock()
+        let taken = CoreSession.passiveAccum
+        CoreSession.passiveAccum = [:]
+        CoreSession.passiveSLock.unlock()
+        for (hw, m) in taken {
             if let p = m.proc {
                 AudioDeviceStop(AudioDeviceID(hw), p)
                 AudioDeviceDestroyIOProcID(AudioDeviceID(hw), p)
             }
         }
-        CoreSession.passiveAccum = [:]
     }
 
     /// 当前 meter 累计的 RMS 快照（reportMeters 与 graph-selftest 共用）。
     /// 形状：sources:{key:{rms, ch:[…]}}、devices:{key:{device:{rms,ch}, output:{rms,ch}}}
     /// （ch = 每通道 RMS —— GUI 电平条按通道显示）
+    // meterSnapshot 复用暂存（仅快照线程访问）：值拷入平铺缓冲、原地清零，容量跨轮
+    // 保留 —— 首轮扩容后每 100ms 一次的快照在各把锁内不再触碰堆。
+    private var snapSrcRefs: [CoreSource] = []
+    private var snapVals: [Double] = []
+    private var snapSrcMeta: [(key: String, off: Int, count: Int, n: Double)] = []
+    private var snapDevMeta: [(key: String, devOff: Int, devCount: Int, outOff: Int, outCount: Int, n: Double)] = []
+    private var snapAmbient: [(hw: UInt32, off: Int, count: Int, n: Double)] = []
+
     func meterSnapshot() -> [String: Any] {
-        // 不再持 driveLock（旧实现每 100ms 在这里持渲染锁建字典 + 开方 —— NSLock 无
-        // 优先级继承，负载下是周期性的细碎爆音源）。改为 meterLock 短持偷值：先在锁内
-        // 把各槽的累计值拷出并清零（微秒级），字典与开方全部在锁外做。
+        // 不持 driveLock（audit C4）；各锁内零分配：旧实现把 sums 数组引用 append 进
+        // 本地数组再清零 —— 清零触发 CoW 拷贝，malloc 发生在 meterLock 内，而渲染回调
+        // 每周期都要拿这把锁计电平。优先级捐赠救不了 malloc 内部 zone 锁被第三方
+        // 低优先级线程占住的情形（偶发毫秒级）→ 渲染线程被卡出爆音。现在：值逐个
+        // 拷入复用的平铺缓冲并原地清零（无第二引用，无 CoW），字典与开方全在锁外。
+        snapSrcRefs.removeAll(keepingCapacity: true)
         lock.lock()
         let g = graph
-        let srcRefs = Array(sources.values)
+        for (_, s) in sources { snapSrcRefs.append(s) }
         lock.unlock()
 
-        var srcRaw: [(key: String, sums: [Double], n: Double)] = []
-        var devRaw: [(key: String, devSums: [Double], outSums: [Double], n: Double)] = []
+        snapVals.removeAll(keepingCapacity: true)
+        snapSrcMeta.removeAll(keepingCapacity: true)
+        snapDevMeta.removeAll(keepingCapacity: true)
         meterLock.lock()
-        for src in srcRefs where src.meterN > 0 {
-            srcRaw.append((src.key, src.meterSums, src.meterN))
-            for i in src.meterSums.indices { src.meterSums[i] = 0 }
+        for src in snapSrcRefs where src.meterN > 0 {
+            let off = snapVals.count
+            for i in src.meterSums.indices { snapVals.append(src.meterSums[i]); src.meterSums[i] = 0 }
+            snapSrcMeta.append((src.key, off, snapVals.count - off, src.meterN))
             src.meterN = 0
         }
         for node in g.order {
-            devRaw.append((node.key, node.meterDevSums, node.meterOutSums, node.meterN))
-            for i in node.meterDevSums.indices { node.meterDevSums[i] = 0 }
-            for i in node.meterOutSums.indices { node.meterOutSums[i] = 0 }
+            let dOff = snapVals.count
+            for i in node.meterDevSums.indices { snapVals.append(node.meterDevSums[i]); node.meterDevSums[i] = 0 }
+            let oOff = snapVals.count
+            for i in node.meterOutSums.indices { snapVals.append(node.meterOutSums[i]); node.meterOutSums[i] = 0 }
+            snapDevMeta.append((node.key, dOff, oOff - dOff, oOff, snapVals.count - oOff, node.meterN))
             node.meterN = 0
         }
         meterLock.unlock()
 
         var srcs: [String: Any] = [:]
-        for v in srcRaw {
-            let n = max(v.n, 1)
+        for m in snapSrcMeta {
+            let n = max(m.n, 1)
             var total = 0.0
-            for s in v.sums { total += s }
-            let ch = v.sums.map { ($0 / n).squareRoot() }
-            srcs[v.key] = ["rms": (total / (n * Double(max(v.sums.count, 1)))).squareRoot(), "ch": ch]
+            var ch = [Double](); ch.reserveCapacity(m.count)
+            for i in 0..<m.count { let s = snapVals[m.off + i]; total += s; ch.append((s / n).squareRoot()) }
+            srcs[m.key] = ["rms": (total / (n * Double(max(m.count, 1)))).squareRoot(), "ch": ch]
         }
         var devs: [String: Any] = [:]
-        for v in devRaw {
-            let n = max(v.n, 1)
+        for m in snapDevMeta {
+            let n = max(m.n, 1)
             var devTotal = 0.0
-            for s in v.devSums { devTotal += s }
+            var devCh = [Double](); devCh.reserveCapacity(m.devCount)
+            for i in 0..<m.devCount { let s = snapVals[m.devOff + i]; devTotal += s; devCh.append((s / n).squareRoot()) }
             var outTotal = 0.0
-            for s in v.outSums { outTotal += s }
-            devs[v.key] = [
-                "device": ["rms": v.devSums.isEmpty ? 0 : (devTotal / (n * Double(v.devSums.count))).squareRoot(),
-                           "ch": v.devSums.map { ($0 / n).squareRoot() }],
-                "output": ["rms": v.outSums.isEmpty ? 0 : (outTotal / (n * Double(v.outSums.count))).squareRoot(),
-                           "ch": v.outSums.map { ($0 / n).squareRoot() }],
+            var outCh = [Double](); outCh.reserveCapacity(m.outCount)
+            for i in 0..<m.outCount { let s = snapVals[m.outOff + i]; outTotal += s; outCh.append((s / n).squareRoot()) }
+            devs[m.key] = [
+                "device": ["rms": m.devCount == 0 ? 0 : (devTotal / (n * Double(m.devCount))).squareRoot(), "ch": devCh],
+                "output": ["rms": m.outCount == 0 ? 0 : (outTotal / (n * Double(m.outCount))).squareRoot(), "ch": outCh],
             ]
         }
-        // 被动输入电平（设备被外部录音）：ambient:{ "hwId": {rms, ch[]} }，取值即清零
+        // 被动输入电平（设备被外部录音）：ambient:{ "hwId": {rms, ch[]} }，取值即清零。
+        // 字典/字符串构建全在锁外 —— passiveSLock 由被动 IOProc 在设备 IO 线程上抢，
+        // 该线程可能同时跑着主输出的渲染回调
+        snapAmbient.removeAll(keepingCapacity: true)
         CoreSession.passiveSLock.lock()
-        var ambient: [String: Any] = [:]
         for (hw, m) in CoreSession.passiveAccum where m.n > 0 {
-            let n = m.n
-            ambient[String(hw)] = [
-                "rms": (m.sums.reduce(0, +) / (n * Double(max(m.sums.count, 1)))).squareRoot(),
-                "ch": m.sums.map { ($0 / n).squareRoot() },
-            ]
-            CoreSession.passiveAccum[hw] = (m.proc, [], 0)
+            let off = snapVals.count
+            for i in 0..<m.used { snapVals.append(m.sums[i]); m.sums[i] = 0 }
+            snapAmbient.append((hw, off, m.used, m.n))
+            m.n = 0
         }
         CoreSession.passiveSLock.unlock()
+        var ambient: [String: Any] = [:]
+        for a in snapAmbient {
+            let n = a.n
+            var total = 0.0
+            var ch = [Double](); ch.reserveCapacity(a.count)
+            for i in 0..<a.count { let s = snapVals[a.off + i]; total += s; ch.append((s / n).squareRoot()) }
+            ambient[String(a.hw)] = ["rms": (total / (n * Double(max(a.count, 1)))).squareRoot(), "ch": ch]
+        }
         return ambient.isEmpty ? ["sources": srcs, "devices": devs] : ["sources": srcs, "devices": devs, "ambient": ambient]
     }
 
@@ -1784,6 +1847,9 @@ final class CoreSession: @unchecked Sendable {
     private var lastDevSigAmbient = ""
     private var lastDefaults = ""
     private var devPropListened = Set<AudioObjectID>()
+    // watchLoop 复用暂存：每 100ms 的巡检不在 lock 内做 Array(values) 分配
+    private var watchSrcScratch: [CoreSource] = []
+    private var watchOutScratch: [CoreOutput] = []
 
     /// 音频系统属性监听：进程对象列表 / 设备列表 / 默认输入输出 —— 变化即置脏，由 watchLoop 巡检上报。
     func installAmbientListeners() {
@@ -1869,17 +1935,19 @@ final class CoreSession: @unchecked Sendable {
         while running {
             Thread.sleep(forTimeInterval: 0.1)
             hundredMs += 1
+            watchSrcScratch.removeAll(keepingCapacity: true)
+            watchOutScratch.removeAll(keepingCapacity: true)
             lock.lock()
             let hasOutput = !outputs.isEmpty
-            let srcRefs = Array(sources.values)
-            let outRefs = Array(outputs.values)
+            for (_, s) in sources { watchSrcScratch.append(s) }
+            for (_, o) in outputs { watchOutScratch.append(o) }
             lock.unlock()
             if hasOutput { reportMeters() } // IOProc-driven mixing has no timer to do it
             // 漂移伺服：源在推流端（重采样比）、非主输出在取流端（微重采样）回中水位
-            for s in srcRefs where s.kind != "tone" {
+            for s in watchSrcScratch where s.kind != "tone" {
                 s.resampler.setServoScale(servoScale(level: s.ring.framesAvailable))
             }
-            for o in outRefs where !o.isDriver {
+            for o in watchOutScratch where !o.isDriver {
                 o.popResampler.setScale(servoScale(level: o.ring.framesAvailable))
             }
             // 环境巡检：属性变化立即触发；否则 500ms 例行差分（捕捉 per-app 播放/录音标志翻转）
@@ -1891,11 +1959,12 @@ final class CoreSession: @unchecked Sendable {
             hundredMs = 0
             // tap sources: end when their pid leaves the audio process list
             var live: Set<Int32> = []
+            watchSrcScratch.removeAll(keepingCapacity: true)
             lock.lock()
-            let tapSources = sources.values.filter { $0.kind == "tap" }.map { $0 }
+            for (_, s) in sources where s.kind == "tap" { watchSrcScratch.append(s) }
             lock.unlock()
             let now = mach_absolute_time()
-            for s in tapSources {
+            for s in watchSrcScratch {
                 live.insert(s.pid)
                 do {
                     _ = try tapProcessObjectID(forPID: s.pid)
@@ -2144,45 +2213,71 @@ func coreSourceInput(_ src: CoreSource, _ input: UnsafePointer<AudioBufferList>)
     let nBuffers = Int(input.pointee.mNumberBuffers)
     guard nBuffers > 0 else { return }
     let buffers = UnsafeRawPointer(input).advanced(by: tapBuffersOffset).assumingMemoryBound(to: AudioBuffer.self)
-    var interleaved: [Float32]
-    var frames: Int
+    let frames: Int
     let channels: Int
     if nBuffers == 1 {
         let b = buffers[0]
         let ch = max(1, Int(b.mNumberChannels))
         let fr = b.mDataByteSize > 0 ? Int(b.mDataByteSize) / (4 * ch) : 0
         guard fr > 0, let data = b.mData else { return }
-        interleaved = [Float32](repeating: 0, count: fr * ch)
+        if src.ingestScratch.count < fr * ch { src.ingestScratch = [Float32](repeating: 0, count: fr * ch) }
         let p = UnsafeRawPointer(data).assumingMemoryBound(to: Float32.self)
-        for i in 0..<fr * ch { interleaved[i] = p[i] }
+        src.ingestScratch.withUnsafeMutableBufferPointer { ib in
+            for i in 0..<fr * ch { ib[i] = p[i] }
+        }
         frames = fr; channels = ch
     } else {
         channels = nBuffers
-        frames = (0..<channels).map { Int(buffers[$0].mDataByteSize) / 4 }.min() ?? 0
-        guard frames > 0 else { return }
-        interleaved = [Float32](repeating: 0, count: frames * channels)
-        for c in 0..<channels {
-            guard let data = buffers[c].mData else { continue }
-            let p = UnsafeRawPointer(data).assumingMemoryBound(to: Float32.self)
-            for f in 0..<frames { interleaved[f * channels + c] = p[f] }
+        var fr = Int.max
+        for c in 0..<channels { fr = min(fr, Int(buffers[c].mDataByteSize) / 4) }
+        guard fr > 0, fr != Int.max else { return }
+        frames = fr
+        if src.ingestScratch.count < frames * channels { src.ingestScratch = [Float32](repeating: 0, count: frames * channels) }
+        src.ingestScratch.withUnsafeMutableBufferPointer { ib in
+            for c in 0..<channels {
+                guard let data = buffers[c].mData else { continue }
+                let p = UnsafeRawPointer(data).assumingMemoryBound(to: Float32.self)
+                for f in 0..<frames { ib[f * channels + c] = p[f] }
+            }
         }
     }
+    coreSourceIngest(src, frames: frames, channels: channels)
+}
+
+/// 整流后的公共尾段（tap ABL / AU capture 共用）：ingestScratch（frames×channels 交错）
+/// →（重采样到 48k 图，capture 以设备原生采样率开流）→ 声道适配 → ring。
+/// 全程复用挂在源上的缓冲 —— 旧实现每回调新建 1–3 个数组（interleaved/重采样输出/
+/// 声道适配），采集实时线程每秒近百次 malloc，malloc 偶发慢即丢采集节拍。
+func coreSourceIngest(_ src: CoreSource, frames: Int, channels: Int) {
     src.lastDataHostTime = mach_absolute_time() // watchLoop 健康监测（聚合 master 失效即停摆）
-    var out = interleaved
+    var outFrames = frames
+    var resampled = false
     if src.resampler.shouldRun(inRate: src.inRate, outRate: 48000) {
-        out = src.resampler.process(interleaved, frames: frames, channels: channels, fromRate: src.inRate, toRate: 48000)
+        outFrames = src.resampler.process(src.ingestScratch, frames: frames, channels: channels, fromRate: src.inRate, toRate: 48000)
+        resampled = true
     }
+    guard outFrames > 0 else { return }
+    let out = resampled ? src.resampler.outBuf : src.ingestScratch
     // adapt channel count to the ring's channel count (2)
     if channels == src.channels {
-        src.ring.push(out, frames: out.count / src.channels)
+        src.ring.push(out, frames: outFrames)
     } else if channels == 1 && src.channels == 2 {
-        var stereo = [Float32](repeating: 0, count: out.count * 2)
-        for i in 0..<out.count { stereo[i * 2] = out[i]; stereo[i * 2 + 1] = out[i] }
-        src.ring.push(stereo, frames: out.count)
+        if src.adaptScratch.count < outFrames * 2 { src.adaptScratch = [Float32](repeating: 0, count: outFrames * 2) }
+        src.adaptScratch.withUnsafeMutableBufferPointer { ap in
+            out.withUnsafeBufferPointer { op in
+                for i in 0..<outFrames { ap[i * 2] = op[i]; ap[i * 2 + 1] = op[i] }
+            }
+        }
+        src.ring.push(src.adaptScratch, frames: outFrames)
     } else if channels > src.channels {
-        var down = [Float32](repeating: 0, count: (out.count / channels) * src.channels)
-        for f in 0..<out.count / channels { for c in 0..<src.channels { down[f * src.channels + c] = out[f * channels + c] } }
-        src.ring.push(down, frames: out.count / channels)
+        let sc = src.channels
+        if src.adaptScratch.count < outFrames * sc { src.adaptScratch = [Float32](repeating: 0, count: outFrames * sc) }
+        src.adaptScratch.withUnsafeMutableBufferPointer { ap in
+            out.withUnsafeBufferPointer { op in
+                for f in 0..<outFrames { for c in 0..<sc { ap[f * sc + c] = op[f * channels + c] } }
+            }
+        }
+        src.ring.push(src.adaptScratch, frames: outFrames)
     }
 }
 
@@ -2198,22 +2293,12 @@ let coreCaptureCallback: @convention(c) (
     guard byteSize > 0, let data = abl[0].mBuffers.mData else { return noErr }
     let floats = data.assumingMemoryBound(to: Float32.self)
     let n = byteSize / 4
-    var chunk = [Float32](repeating: 0, count: n)
-    for i in 0..<n { chunk[i] = floats[i] }
-    coreSourceInput(src, withList: chunk, channels: src.channels)
-    return noErr
-}
-
-// convenience wrapper: build a pseudo interleaved payload and feed coreSourceInput
-func coreSourceInput(_ src: CoreSource, withList chunk: [Float32], channels: Int) {
-    // capture 以设备原生采样率开流（如 MacBook 麦克风 44.1k）→ 统一重采样到 48k 图
-    src.lastDataHostTime = mach_absolute_time()
-    var out = chunk
-    let frames = chunk.count / channels
-    if src.resampler.shouldRun(inRate: src.inRate, outRate: 48000) {
-        out = src.resampler.process(chunk, frames: frames, channels: channels, fromRate: src.inRate, toRate: 48000)
+    if src.ingestScratch.count < n { src.ingestScratch = [Float32](repeating: 0, count: n) }
+    src.ingestScratch.withUnsafeMutableBufferPointer { ib in
+        for i in 0..<n { ib[i] = floats[i] }
     }
-    src.ring.push(out, frames: out.count / channels)
+    coreSourceIngest(src, frames: n / src.channels, channels: src.channels)
+    return noErr
 }
 
 /// 设备原生采样率（采集按它开流，避免客户端速率不匹配导致 IOProc 不投递）。
@@ -2738,7 +2823,8 @@ final class TapResampler: @unchecked Sendable {
     var lastFrame: [Float32] = []
     var pos: Double = 0 // absolute position within the (virtual) continuous input stream
     var consumed: Double = 0 // input frames consumed so far (integer boundary bookkeeping)
-    let lock = NSLock()
+    var outBuf: [Float32] = [] // process 输出复用缓冲（仅本源 IO 线程写/读；只增不缩）
+    let lock = UnfairLock() // 采集实时线程 vs watchLoop setServoScale：短持 + 优先级捐赠
     //	时钟漂移伺服：watchLoop 按 ring 水位微调（1±200ppm），乘在 step 上。
     //	一旦偏离过 1.0 就保持 engaged —— 48k 源的旁路直通与重采样之间来回切换会因
     //	相位簿记重置产生咔哒；engaged 后即使回到 1.0（step 恒 1、frac 恒定）数值上也
@@ -2765,53 +2851,55 @@ final class TapResampler: @unchecked Sendable {
     }
 
     /// Seamless linear-interpolation resample; keeps phase continuity across calls.
-    /// 逐帧 Array 切片版本每输出帧两次堆分配（每源每秒近十万次小分配）——现在整块
-    /// 预分配一次，循环内只做指针索引。
-    func process(_ input: [Float32], frames: Int, channels: Int, fromRate: Float64, toRate: Float64) -> [Float32] {
+    /// 输出写入复用的 outBuf，返回实际帧数（调用方按帧数取用，缓冲可能偏大）——
+    /// 旧版每回调新建返回数组（实时线程每回调一次 malloc）；input 允许比
+    /// frames×channels 大（调用方传复用缓冲），只读前 frames 帧。
+    func process(_ input: [Float32], frames: Int, channels: Int, fromRate: Float64, toRate: Float64) -> Int {
         lock.lock(); defer { lock.unlock() }
         if lastFrame.count != channels { lastFrame = [Float32](repeating: 0, count: channels); pos = consumed }
         // virtual stream: [lastFrame] ++ input ; read positions pos..pos+step*...
         let step = (fromRate / toRate) * servoScale
         let base = consumed // position of input[0] in the virtual stream
         let end = base + Double(frames) - 1.0 // last available virtual index
-        var outFrames = pos < end ? Int(ceil((end - pos) / step)) : 0
-        var out = [Float32](repeating: 0, count: outFrames * channels)
+        let outFrames = pos < end ? Int(ceil((end - pos) / step)) : 0
+        if outBuf.count < outFrames * channels { outBuf = [Float32](repeating: 0, count: outFrames * channels) }
         var read = pos
         var w = 0
-        input.withUnsafeBufferPointer { ip in
-            lastFrame.withUnsafeBufferPointer { lp in
-                out.withUnsafeMutableBufferPointer { op in
-                    while read < end && w < outFrames {
-                        let idx = read - base
-                        let i0 = Int(floor(idx))
-                        let frac = Float32(idx - Double(i0))
-                        if i0 < 0 {
-                            for c in 0..<channels {
-                                let a = lp[c], b = ip[c]
-                                op[w * channels + c] = a + (b - a) * frac
+        if outFrames > 0 {
+            input.withUnsafeBufferPointer { ip in
+                lastFrame.withUnsafeBufferPointer { lp in
+                    outBuf.withUnsafeMutableBufferPointer { op in
+                        while read < end && w < outFrames {
+                            let idx = read - base
+                            let i0 = Int(floor(idx))
+                            let frac = Float32(idx - Double(i0))
+                            if i0 < 0 {
+                                for c in 0..<channels {
+                                    let a = lp[c], b = ip[c]
+                                    op[w * channels + c] = a + (b - a) * frac
+                                }
+                            } else {
+                                let hasNext = (i0 + 1) < frames
+                                for c in 0..<channels {
+                                    let a = ip[i0 * channels + c]
+                                    let b = hasNext ? ip[(i0 + 1) * channels + c] : a
+                                    op[w * channels + c] = a + (b - a) * frac
+                                }
                             }
-                        } else {
-                            let hasNext = (i0 + 1) < frames
-                            for c in 0..<channels {
-                                let a = ip[i0 * channels + c]
-                                let b = hasNext ? ip[(i0 + 1) * channels + c] : a
-                                op[w * channels + c] = a + (b - a) * frac
-                            }
+                            w += 1
+                            read += step
                         }
-                        w += 1
-                        read += step
                     }
                 }
             }
         }
-        if w < outFrames { out.removeLast((outFrames - w) * channels); outFrames = w }
         // retain the final input frame and advance bookkeeping
         if frames > 0 {
             for c in 0..<channels { lastFrame[c] = input[(frames - 1) * channels + c] }
         }
         consumed += Double(frames)
         pos = read
-        return out
+        return w
     }
 }
 
@@ -2820,7 +2908,7 @@ final class TapResampler: @unchecked Sendable {
 /// 每秒一次细咔哒）、快端延迟单调涨满整个 ring。watchLoop 按 ring 水位设 scale
 ///（1±200ppm），本类在 pop 时做保相位的线性插值，把消费速率对齐到设备时钟。
 final class PopResampler: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = UnfairLock() // 非主输出的渲染回调 vs watchLoop setScale：短持 + 优先级捐赠
     private var scale = 1.0 // input frames consumed per output frame
     private var engaged = false // 与 TapResampler 同理：介入后粘住，避免直通↔插值切换的相位跳变
     private var inited = false

@@ -34,7 +34,12 @@
 - **连线 tooltip 的键盘可达性**：focusout 已在焦点移入 tooltip 时保持显示，但 tooltip 挂在
   body 末尾、Tab 顺序距离远 —— 完整方案是把「断开」做成连线聚焦时的快捷键（如 Delete 已可用，
   可补 Enter=静音已有；或 tooltip 移进 SVG 邻近 DOM）。
-- **`meterSnapshot` 槽清零的 CoW 分配发生在 meterLock 内**：os_unfair_lock 有优先级捐赠、
-  分配为几百字节级，实测无碍；若未来图规模大增，可改双缓冲槽交换把分配挪到锁外。
+- ~~`meterSnapshot` 槽清零的 CoW 分配发生在 meterLock 内~~ **已修（第三轮·偶发卡顿排查）**：
+  快照改为值拷入复用平铺缓冲 + 原地清零，各锁内零分配；同轮还把渲染路径抢的全部 NSLock
+  （图锁/driveLock/FrameRing/录音 ioLock/两处重采样器/被动电平锁）换成 os_unfair_lock
+  （优先级捐赠），被动电平的 HAL RPC 移出锁外，采集回调与录音 enqueue 稳态零分配。
 - **断路器粒度**：当前按「图中插件集合签名」整体降级/解除；审计的长期方向是插件宿主独立
   进程 + 共享内存环（崩溃隔离到单插件），以及重启后逐插件试探定位肇事者。
+- **实时卫生的剩余已知项（影响极小）**：`meterSums` 通道数在图变更后首个渲染周期内按需
+  增长（meterLock 内一次小分配，仅拓扑变化时）；录音 writer 落盘不及时时 `pending` 超过
+  预留容量会在音频线程增长一次（摊销）；`emitLock` 仍为 NSLock（只在控制/巡检线程使用）。
