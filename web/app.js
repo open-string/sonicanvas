@@ -116,6 +116,8 @@ function applyLang() {
   $('#zoom-in')?.setAttribute('aria-label', t('canvas.zoomIn'));
   $('#zoom-in')?.setAttribute('title', t('canvas.zoomIn'));
   $('#zoom-level')?.setAttribute('title', t('canvas.zoomReset'));
+  const kb = $('#shortcuts-btn');
+  if (kb) { kb.innerHTML = ICON.keyboard; kb.title = t('shortcuts.title'); kb.setAttribute('aria-label', t('shortcuts.title')); }
 }
 
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
@@ -452,6 +454,7 @@ function render() {
   }
   pendingRender = false;
   renderTopbar();
+  renderStatusBar();
   renderMain();
   applyZoomDom(); // renderMain 重建 #field 会清掉 transform
   afterRender();
@@ -486,6 +489,7 @@ function applySelection(extra) {
   $$('.card, .pnode').forEach((el) => el.classList.toggle('selected', nodes.has(el.dataset.node)));
   $$('.flow-g').forEach((g) =>
     g.classList.toggle('selected', g.dataset.flowType === 'user' && edges.has(g.dataset.edgeId)));
+  renderInspector();
 }
 
 const hasSelection = () => selection.nodes.size > 0 || selection.edges.size > 0;
@@ -3295,7 +3299,7 @@ document.addEventListener('click', async (e) => {
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap, #inspector, #status-bar, #shortcuts-layer')) {
     setSelection(null);
   }
 
@@ -3516,6 +3520,8 @@ document.addEventListener('keydown', (e) => {
     if (pl && pl.getAttribute('aria-hidden') === 'false') { closePermsDialog(); return; }
     const ob = $('#settings-layer');
     if (ob && ob.getAttribute('aria-hidden') === 'false') { closeSettings(); return; }
+    const scl = $('#shortcuts-layer');
+    if (scl && scl.getAttribute('aria-hidden') === 'false') { closeShortcuts(); return; }
     const layer = $('#modal-layer');
     if (layer.getAttribute('aria-hidden') === 'false') layer.click();
     setSelection(null);
@@ -3573,6 +3579,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // ⌘F 节点搜索定位：过滤当前 Profile 节点 → Enter 居中并选中
+  // `?`（Shift+/）快捷键速查（Studio Console；输入框内不触发）
+  if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    openShortcuts();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
     const t0 = e.target;
     if (t0 && t0.matches?.('input, select, textarea') && !t0.closest('#node-search')) return;
@@ -4167,5 +4180,196 @@ async function boot() {
     autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
 }
+
+
+/* ================= Studio Console（方案 A）：状态栏 / 检查器 / 快捷键速查 =================
+ * 设计论点：专业用户效率优先 —— 状态常驻可见（底部状态栏）、详情按需上下文呈现
+ * （选中即出的检查器）、键盘操作一等公民（? 速查）。全部为增量层，不改变画布交互。 */
+
+let inspKey = ''; // 上次渲染签名（内容未变不重建，保住按钮 hover/焦点）
+
+/** 底部状态栏：连接 · 音频核 · Profile · 图规模 · 录音 —— 状态恒可见，不用猜。 */
+function renderStatusBar() {
+  const bar = $('#status-bar');
+  if (!bar) return;
+  bar.setAttribute('aria-hidden', 'false');
+  const p = selectedProfile();
+  const hw = state.hardware || {};
+  const recN = (state.recordings || []).length;
+  const nodeN = p ? visibleNodes(p).length : 0;
+  const edgeN = p ? p.edges.length : 0;
+  bar.innerHTML = [
+    `<span class="sb-seg" title="${t('statusbar.connTitle')}"><span class="dot ${state.connected ? 'on' : 'err'}"></span>${state.connected ? t('statusbar.online') : t('statusbar.offline')}</span>`,
+    `<span class="sb-seg" title="${t('statusbar.coreTitle')}"><span class="dot ${hw.started ? 'on' : hw.available ? 'warn' : ''}"></span>${hw.started ? t('statusbar.coreRunning', { rate: hw.rate ?? '' }) : hw.available ? t('statusbar.coreIdle') : t('statusbar.coreOff')}</span>`,
+    p
+      ? `<span class="sb-seg sb-grow" title="${esc(p.name)}">${ICON.wave.replace('width="15"', 'width="11"').replace('height="15"', 'height="11"')} ${esc(p.name)} · ${isActive(p) ? t('statusbar.active') : t('statusbar.inactive')}</span>`
+      : `<span class="sb-seg sb-grow">${t('statusbar.noProfile')}</span>`,
+    p ? `<span class="sb-seg">${t('statusbar.graph', { n: nodeN, m: edgeN })}</span>` : '',
+    recN ? `<span class="sb-seg sb-rec"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
+    `<span class="sb-seg sb-zoom"><kbd>?</kbd> ${t('shortcuts.title')}</span>`,
+  ].join('');
+}
+
+/** 检查器：选中节点/连线的类型、通道、来源与快捷操作（选中即出，Esc/点空白收起）。 */
+function renderInspector() {
+  const el = $('#inspector');
+  if (!el) return;
+  const p = selectedProfile();
+  const nodeIds = [...selection.nodes];
+  const edgeIds = [...selection.edges];
+  const total = nodeIds.length + edgeIds.length;
+  if (total === 0) {
+    el.classList.remove('open');
+    el.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('insp-open');
+    inspKey = '';
+    return;
+  }
+  const key = `${state.selectedId}|${nodeIds.join(',')}|${edgeIds.join(',')}|${p?.updatedAt ?? ''}|${settings.lang}`;
+  if (key === inspKey && el.classList.contains('open')) return; // 内容未变：不重建
+  inspKey = key;
+  el.setAttribute('aria-hidden', 'false');
+  el.classList.add('open');
+  document.body.classList.add('insp-open');
+  const closeBtn = `<button class="btn icon ghost insp-close" data-action="insp-close" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>`;
+
+  const singleNode = nodeIds.length === 1 ? p?.nodes.find((n) => n.id === nodeIds[0]) : null;
+  if (singleNode) {
+    const n = singleNode;
+    const isProc = n.type === 'processor';
+    el.innerHTML = `
+      <div class="insp-head">
+        <span class="card-icon">${tiny(kindIcon[n.kind] || ICON.wave, 15)}</span>
+        <div style="min-width:0">
+          <div class="insp-kind">${esc(kindLabel(n.kind))}</div>
+          <div class="insp-name">${esc(nodeLabel(n))}</div>
+        </div>
+        ${closeBtn}
+      </div>
+      <div class="insp-body">
+        <div class="insp-sec">
+          <div class="insp-kv"><span class="k">${t('inspector.channels')}</span><span class="v">${t('inspector.chVal', { out: outPorts(n), inn: inPorts(n) })}</span></div>
+          <div class="insp-kv"><span class="k">${t('inspector.origin')}</span><span class="v">${isAutoNode(n) ? t('inspector.originAuto') : t('inspector.originManual')}</span></div>
+          ${n.params?.volume != null ? `<div class="insp-kv"><span class="k">${t('inspector.volume')}</span><span class="v">${pct(n.params.volume)}%</span></div>` : ''}
+          ${n.kind === 'tone' ? `<div class="insp-kv"><span class="k">${t('inspector.toneFreq')}</span><span class="v">${freqText(n.params?.freq)} · ${n.params?.on ? t('common.on') : t('common.off')}</span></div>` : ''}
+        </div>
+        <div class="insp-sec">
+          <div class="micro-label">${t('inspector.actions')}</div>
+          <div class="insp-acts">
+            <button class="btn" data-action="insp-locate" data-node="${n.id}">${ICON.crosshair} ${t('inspector.locate')}</button>
+            ${!isProc ? `<button class="btn" data-action="toggle-pin" data-node="${n.id}">${n.params?.pinned ? ICON.pinOff : ICON.pin} ${n.params?.pinned ? t('inspector.unpin') : t('inspector.pin')}</button>` : ''}
+            ${isProc ? `<button class="btn" data-action="insp-dup">${t('inspector.duplicate')}</button>` : ''}
+            <button class="btn danger" data-action="rm-node" data-node="${n.id}">${ICON.trash} ${t('inspector.delete')}</button>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const singleEdge = edgeIds.length === 1 ? p?.edges.find((e2) => e2.id === edgeIds[0]) : null;
+  if (singleEdge) {
+    const e2 = singleEdge;
+    const from = p.nodes.find((n) => n.id === e2.from.node);
+    const to = p.nodes.find((n) => n.id === e2.to.node);
+    el.innerHTML = `
+      <div class="insp-head">
+        <span class="card-icon">${tiny(ICON.flow, 15)}</span>
+        <div style="min-width:0">
+          <div class="insp-kind">${t('inspector.edge')}</div>
+          <div class="insp-name">${esc(from ? nodeLabel(from) : '?')} → ${esc(to ? nodeLabel(to) : '?')}</div>
+        </div>
+        ${closeBtn}
+      </div>
+      <div class="insp-body">
+        <div class="insp-route">
+          <div class="ir-row"><span class="ir-dir">${t('inspector.from')}</span><span class="ir-name">${esc(from ? nodeLabel(from) : '?')} · ${from ? portLabel(outPorts(from), e2.from.ch) : '?'}</span></div>
+          <div class="ir-row"><span class="ir-dir">${t('inspector.to')}</span><span class="ir-name">${esc(to ? nodeLabel(to) : '?')} · ${to ? portLabel(inPorts(to), e2.to.ch) : '?'}</span></div>
+        </div>
+        <div class="insp-sec">
+          <div class="micro-label">${t('inspector.actions')}</div>
+          <div class="insp-acts">
+            <button class="btn" data-action="insp-edge-mute">${e2.muted ? t('inspector.unmuteEdge') : t('inspector.muteEdge')}</button>
+            <button class="btn danger" data-action="insp-edge-del">${t('inspector.disconnect')}</button>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  // 多选（>1）：只给规模摘要
+  el.innerHTML = `
+    <div class="insp-head"><span class="insp-kind">${t('inspector.title')}</span>${closeBtn}</div>
+    <div class="insp-empty">${t('inspector.multi', { n: total })}</div>`;
+}
+
+/** 快捷键速查（? / 工具栏按钮）：键盘操作一等公民的可见性保障。 */
+function shortcutsHtml() {
+  const row = (keys, desc) => `<div class="sc-row"><span class="sc-desc">${desc}</span><span class="sc-keys">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span></div>`;
+  return `
+    <div class="shortcuts-card" role="dialog" aria-modal="true" aria-label="${t('shortcuts.title')}">
+      <div class="sc-head">
+        <h2>${ICON.keyboard} ${t('shortcuts.title')}</h2>
+        <button class="btn icon ghost" data-action="close-shortcuts" aria-label="${t('common.close')}">${tiny(ICON.x, 13)}</button>
+      </div>
+      <div class="sc-body">
+        <div class="sc-group">${t('shortcuts.groupCanvas')}</div>
+        ${row(['⌘', 'F'], t('shortcuts.search'))}
+        ${row(['⌘', '滚轮'], t('shortcuts.zoom'))}
+        ${row(['⌘', '+/−/0'], t('shortcuts.zoomKeys'))}
+        ${row(['Esc'], t('shortcuts.esc'))}
+        <div class="sc-group">${t('shortcuts.groupEdit')}</div>
+        ${row(['⌘', 'Z'], t('shortcuts.undo'))}
+        ${row(['⇧', '⌘', 'Z'], t('shortcuts.redo'))}
+        ${row(['⌘', 'D'], t('shortcuts.dup'))}
+        ${row(['Delete'], t('shortcuts.del'))}
+        ${row(['方向键'], t('shortcuts.nudge'))}
+        ${row(['⇧', '点击'], t('shortcuts.addSel'))}
+        ${row(['拖框'], t('shortcuts.marquee'))}
+        ${row(['双击'], t('shortcuts.rename'))}
+      </div>
+    </div>`;
+}
+
+function openShortcuts() {
+  const layer = $('#shortcuts-layer');
+  if (!layer) return;
+  layer.innerHTML = shortcutsHtml();
+  layer.setAttribute('aria-hidden', 'false');
+  layer.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeShortcuts(); } };
+  layer.querySelector('.shortcuts-card')?.focus?.();
+}
+function closeShortcuts() {
+  const layer = $('#shortcuts-layer');
+  if (!layer) return;
+  layer.setAttribute('aria-hidden', 'true');
+  layer.innerHTML = '';
+  layer.onkeydown = null;
+}
+
+Object.assign(ACTIONS, {
+  'open-shortcuts': () => openShortcuts(),
+  'close-shortcuts': () => closeShortcuts(),
+  'insp-close': () => setSelection(null),
+  'insp-locate': (el) => { locateNode(el.dataset.node); },
+  'insp-dup': () => { duplicateSelection().catch(() => {}); },
+  'insp-edge-mute': async () => {
+    const p = selectedProfile();
+    const id = [...selection.edges][0];
+    const edge = p?.edges.find((x) => x.id === id);
+    if (!edge) return;
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: !edge.muted }));
+  },
+  'insp-edge-del': async () => {
+    const p = selectedProfile();
+    const id = [...selection.edges][0];
+    if (!p || !id) return;
+    await doAction(async () => {
+      await api('DELETE', `/api/profiles/${p.id}/edges/${id}`);
+      toast(t('toast.disconnected'));
+    });
+    setSelection(null);
+  },
+});
+EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('insp-close').add('insp-locate');
 
 boot();

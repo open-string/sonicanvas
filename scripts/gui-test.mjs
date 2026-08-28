@@ -171,7 +171,7 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   const dataTheme = await page.evaluate(() => document.documentElement.dataset.theme);
   ok(`[${tag}] html data-theme`, dataTheme === theme, dataTheme);
   const bodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(14, 17, 22)' : bodyBg === 'rgb(238, 241, 245)', bodyBg);
+  ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(8, 9, 13)' : bodyBg === 'rgb(236, 238, 242)', bodyBg);
   const fabText = (await page.locator('.fab').textContent())?.trim();
   ok(`[${tag}] FAB 文案`, lang === 'zh' ? fabText === '添加' : fabText === 'Add', fabText);
   const nodeCount = await page.locator('.card, .pnode').count();
@@ -678,7 +678,7 @@ const selInfo = await page.$eval('.flow-g.selected', (g) => {
   return { w: cs.strokeWidth, stroke: cs.stroke, op: cs.opacity, mutedSel: g.classList.contains('line-muted') };
 });
 ok('[选中] 连线选中加粗明显', parseFloat(selInfo.w) >= 4, selInfo.w);
-ok('[选中] 选中线变强调蓝（与普通绿线一眼区分）', selInfo.stroke === 'rgb(76, 141, 255)', selInfo.stroke);
+ok('[选中] 选中线变强调色（与普通绿线一眼区分）', ['rgb(255, 171, 64)', 'rgb(199, 119, 0)'].includes(selInfo.stroke), selInfo.stroke);
 ok('[选中] 静音+选中保持半透明（两个状态同时可读）', selInfo.mutedSel ? parseFloat(selInfo.op) < 1 : true, JSON.stringify(selInfo));
 await page.keyboard.press('Escape');
 
