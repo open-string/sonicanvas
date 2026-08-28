@@ -182,9 +182,10 @@ final class TurtleParser {
                 let iri = readIRI() ?? ""
                 skip()
                 _ = match(".")
-                if let local = pname.split(separator: ":", maxSplits: 1).first {
-                    prefixes[String(local) + ":"] = iri
-                }
+                // 空前缀 `@prefix : <...>`（serd/lilv 生态导出的 manifest 常见）local 为空串，
+                // 默认 split 会把 ":" 拆成空数组而整个丢弃 —— 必须保留空子串
+                let local = pname.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+                prefixes[String(local) + ":"] = iri
             } else if match("@base") {
                 skip()
                 _ = readIRI()
@@ -230,22 +231,24 @@ final class TurtleParser {
         return true
     }
 
+    // IRI/字面量按字节收集、整段 UTF-8 解码 —— 逐字节 Character(UnicodeScalar(b)) 是
+    // Latin-1 语义，多字节 UTF-8（非 ASCII 插件名/厂商名）会被拆成乱码
     private func readIRI() -> String? {
         guard peek() == UInt8(ascii: "<") else { return nil }
         pos += 1
-        var out = ""
+        var bytes: [UInt8] = []
         while pos < src.count, src[pos] != UInt8(ascii: ">") {
-            out.append(Character(UnicodeScalar(src[pos])))
+            bytes.append(src[pos])
             pos += 1
         }
         pos += 1 // '>'
-        return out
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func readStringLiteral() -> String? {
         guard peek() == UInt8(ascii: "\"") else { return nil }
         pos += 1
-        var out = ""
+        var bytes: [UInt8] = []
         while pos < src.count {
             let c = src[pos]
             if c == UInt8(ascii: "\\") { // 转义（\" \\ \n 等取下一字符）
@@ -253,19 +256,19 @@ final class TurtleParser {
                 if pos < src.count {
                     let e = src[pos]
                     switch e {
-                    case UInt8(ascii: "n"): out.append("\n")
-                    case UInt8(ascii: "t"): out.append("\t")
-                    default: out.append(Character(UnicodeScalar(e)))
+                    case UInt8(ascii: "n"): bytes.append(0x0a)
+                    case UInt8(ascii: "t"): bytes.append(0x09)
+                    default: bytes.append(e)
                     }
                 }
                 pos += 1
                 continue
             }
-            if c == UInt8(ascii: "\"") { pos += 1; return out }
-            out.append(Character(UnicodeScalar(c)))
+            if c == UInt8(ascii: "\"") { pos += 1; return String(decoding: bytes, as: UTF8.self) }
+            bytes.append(c)
             pos += 1
         }
-        return out
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// 读取一个原子 token（PNAME/数字/关键字/标签；'.' 只在数字语境、'#' 只在 PNAME local 段接受）。
@@ -304,7 +307,8 @@ final class TurtleParser {
 
     private func expand(_ token: String) -> String {
         if token.hasPrefix("<") { return String(token.dropFirst().dropLast()) }
-        guard let idx = token.firstIndex(of: ":"), idx != token.startIndex else { return token }
+        // 允许 idx == startIndex：空前缀 PNAME（如 ":Plugin"）经 prefixes[":"] 展开
+        guard let idx = token.firstIndex(of: ":") else { return token }
         let pref = String(token[...idx])
         if let base = prefixes[pref] { return base + String(token[token.index(after: idx)...]) }
         return token
@@ -759,7 +763,9 @@ final class Lv2Instance: @unchecked Sendable {
         featureStorage = feats
 
         // 实例化 + 端口连接 + 激活
-        let bundleCStr = stableCStr(bundlePath)
+        // LV2 规范要求 bundle_path「直接拼文件名即得包内路径」—— 必须以 '/' 结尾，
+        // 否则插件 bundle_path + "res.wav" 会拼出 "...foo.lv2res.wav"，资源加载失败
+        let bundleCStr = stableCStr(bundlePath.hasSuffix("/") ? bundlePath : bundlePath + "/")
         defer { free(UnsafeMutablePointer(mutating: bundleCStr)) }
         guard let h = desc.pointee.instantiate?(UnsafeRawPointer(desc), 48000, bundleCStr, UnsafePointer(feats)) else {
             throw CoreError.plugin("instantiate 失败（feature 不满足？）")

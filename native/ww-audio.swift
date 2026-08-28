@@ -1318,18 +1318,18 @@ final class CoreSession: @unchecked Sendable {
                     }
                 }
             }
-            // 源电平：与旧字典累计相同的形状与归一（sums[D]，n 按「帧×有值通道」计）
+            // 源电平：sums[D] 按通道累计平方和，n 按帧数计（与设备侧 accDeviceMeter 一致）。
+            // 旧归一按「帧×有值通道」计 n，快照又拿它除每通道平方和 —— 立体声源的每通道
+            // RMS 被低估 √2 倍（≈3dB），GUI 上源节点电平条比设备节点矮一截（audit C7）
             meterLock.lock()
             if src.meterSums.count < D { src.meterSums.append(contentsOf: [Double](repeating: 0, count: D - src.meterSums.count)) }
             let mch = min(inSC, D)
-            var cnt = 0.0
             for c in 0..<mch {
                 var s = 0.0
                 for f in 0..<frames { let v = Double(pull[f * inSC + c]); s += v * v }
                 src.meterSums[c] += s
-                cnt += Double(frames)
             }
-            src.meterN += cnt
+            if mch > 0 { src.meterN += Double(frames) }
             meterLock.unlock()
         }
     }

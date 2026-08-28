@@ -164,6 +164,21 @@ test('DSP: 混音器→滤波器 级联（处理节点互相连接）', { skip: 
   assert.ok(dev(m, 'o', 'output') < dev(m, 'mix', 'output') * 0.4, '衰减传播到输出');
 });
 
+test('DSP: 源电平归一 — 每通道 RMS 与设备侧一致（audit C7）', { skip: !HAS_BIN }, () => {
+  // 0.5 幅正弦每通道 RMS = 0.5/√2 ≈ 0.354。旧归一按「帧×通道」计 n，
+  // 立体声源每通道被低估 √2 倍（读 0.25）—— 源侧与设备侧看同一信号必须同读数
+  const m = runGraph({
+    nodes: [src('s', 3000, 0.5, 2), sink('o', 2)],
+    edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],
+  });
+  const sq2 = 0.5 / Math.SQRT2;
+  const srcCh0 = m.sources.s?.ch?.[0] ?? 0;
+  assert.ok(Math.abs(srcCh0 - sq2) < 0.03, `源 ch0 rms=${srcCh0.toFixed(3)}（期望 ≈${sq2.toFixed(3)}）`);
+  assert.ok(Math.abs((m.sources.s?.rms ?? 0) - sq2) < 0.03, `源整体 rms=${(m.sources.s?.rms ?? 0).toFixed(3)}`);
+  assert.ok(Math.abs(srcCh0 - devCh(m, 'o', 'device', 0)) < 0.02,
+    `源/设备同信号同读数（src=${srcCh0.toFixed(3)} dev=${devCh(m, 'o', 'device', 0).toFixed(3)}）`);
+});
+
 test('DSP: 源节点静音 — 下游无声但源 meters 仍为增益前电平', { skip: !HAS_BIN }, () => {
   const m = runGraph({
     nodes: [{ ...src('s', 3000), muted: true }, sink('o', 2)],

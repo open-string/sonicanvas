@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RoutingEngine } from '../src/core/engine.js';
@@ -305,6 +305,25 @@ test('engine: profile 图持久化并在重启后恢复', async () => {
     assert.deepEqual([mix.x, mix.y], [10, 20]);
     assert.equal(mix.params.name, 'Bus');
   }
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('engine: config.json 损坏 → 响亮报错 + .corrupt 备份，绝不静默清空（audit B5）', () => {
+  const home = tempHome();
+  {
+    const e = new RoutingEngine({ home });
+    e.addProfile({ name: 'Precious' });
+    e.flushSync();
+    e.stop();
+  }
+  const raw = readFileSync(join(home, 'config.json'), 'utf8');
+  const broken = raw.slice(0, Math.floor(raw.length / 2)); // 模拟半写（断电/位翻转）
+  writeFileSync(join(home, 'config.json'), broken);
+  // 旧行为：按全新环境处理，下一次 save 覆盖 —— 用户全部 Profile 无声无息地没了
+  assert.throws(() => new RoutingEngine({ home }), /损坏/);
+  const backup = readdirSync(home).find((f) => f.startsWith('config.json.corrupt.'));
+  assert.ok(backup, '原文件改名备份而非丢弃');
+  assert.equal(readFileSync(join(home, backup), 'utf8'), broken, '备份内容原样保留');
   rmSync(home, { recursive: true, force: true });
 });
 

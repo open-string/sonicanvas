@@ -861,10 +861,23 @@ export class AudioCore {
     return new Promise((resolve, reject) => {
       const proc = spawn(this.helperCmd[0], [...this.helperCmd.slice(1), ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        proc.kill('SIGKILL'); // 超时不杀会把 ww-audio 留成孤儿进程
+        if (!settled) { settled = true; reject(new Error('helper timeout')); }
+      }, 4000);
       proc.stdout.on('data', (d) => (out += d));
-      proc.on('close', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(`helper ${args[0]} exited ${code}`))));
-      proc.on('error', reject);
-      setTimeout(() => reject(new Error('helper timeout')), 4000);
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        if (code === 0) resolve(out.trim());
+        else reject(new Error(`helper ${args[0]} exited ${code}`));
+      });
+      proc.on('error', (e) => {
+        clearTimeout(timer);
+        if (!settled) { settled = true; reject(e); }
+      });
     });
   }
 

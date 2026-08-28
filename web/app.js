@@ -2318,17 +2318,18 @@ function applyRecordings(recs) {
   const prev = JSON.stringify(state.recordings);
   state.recordings = recs;
   for (const r of recs) {
-    const el = $('[data-rec-time]');
-    if (el && el.closest('.pnode')?.dataset.node === r.nodeId) el.textContent = recTimeText(r.ms);
+    const el = $(`.pnode[data-node="${r.nodeId}"] [data-rec-time]`);
+    if (el) el.textContent = recTimeText(r.ms);
   }
   if (JSON.stringify(state.recordings) !== prev) render();
 }
-setInterval(() => { // 计时推进（纯本地时钟，不发请求）
-  if (!state.recordings.length) return;
-  const r = state.recordings[0];
-  const el = $('[data-rec-time]');
-  if (el && el.closest('.pnode')?.dataset.node === r.nodeId) el.textContent = recTimeText((r.ms || 0) + 1000);
-  if (r.ms !== undefined) r.ms += 1000;
+setInterval(() => { // 计时推进（纯本地时钟，不发请求）——多录音机并行时逐台按节点推进
+  for (const r of state.recordings) {
+    if (r.ms === undefined) continue;
+    r.ms += 1000;
+    const el = $(`.pnode[data-node="${r.nodeId}"] [data-rec-time]`);
+    if (el) el.textContent = recTimeText(r.ms);
+  }
 }, 1000);
 
 /* ---------------- popover（分类添加：设备 / 应用 / 插件） ---------------- */
@@ -2496,6 +2497,21 @@ function refreshPopoverBody() {
   if (!popover) return;
   const body = $('.pop-body', popover.el);
   if (!body) return;
+  // body 内表单（虚拟声卡名称输入框等）聚焦时不重建 —— 全量 innerHTML 会清空正在填写
+  // 的输入、丢焦点和列表滚动，而任何配置回声（含自己拖节点的 PATCH 回证）都会走到这里。
+  // 延后到焦点离开 body 再刷；缓 250ms 是避开「mousedown 触发 focusout」瞬间把按钮换掉、
+  // 吃掉正在进行的点击（如填完名称直接点「创建」）。
+  const ae = document.activeElement;
+  if (ae && body.contains(ae) && ae.matches('input,select,textarea')) {
+    if (!body.dataset.refreshDeferred) {
+      body.dataset.refreshDeferred = '1';
+      body.addEventListener('focusout', () => {
+        delete body.dataset.refreshDeferred;
+        setTimeout(refreshPopoverBody, 250); // 重入时焦点仍在表单内则重新挂起
+      }, { once: true });
+    }
+    return;
+  }
   body.innerHTML = addBodyHtml(); // 行内自带状态；勿再调 markPopoverAdded（无限递归）
 }
 

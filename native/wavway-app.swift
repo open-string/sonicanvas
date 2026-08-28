@@ -304,6 +304,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let profileItem = NSMenuItem(); profileItem.submenu = pm; main.addItem(profileItem)
         profileMenu = pm
 
+        // 编辑：标准剪贴板命令交给 responder chain（target=nil）—— 没有这组菜单项
+        // WKWebView 里 ⌘C/⌘V/⌘X/⌘A 全部失效，重命名 Profile、给虚拟声卡起名都没法粘贴
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem(); editItem.submenu = editMenu; main.addItem(editItem)
+
         // 显示：偏好开关（服务端同步）+ 缩放 + 重载
         let viewMenu = NSMenu(title: "显示")
         viewMenu.addItem(withTitle: "添加节点…", action: #selector(cmdAddNode(_:)), keyEquivalent: "N")
@@ -424,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func windowDidResize(_ n: Notification) { centerTrafficLights() }
-    func windowDidExitFullscreen(_ n: Notification) {
+    func windowDidExitFullScreen(_ n: Notification) { // 注意大写 S：拼错则 delegate 永远不回调
         DispatchQueue.main.async { self.centerTrafficLights() } // 全屏动画后系统重排，再等一拍
     }
 
@@ -484,14 +493,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func stopDaemon() {
         guard let proc = daemon, proc.isRunning else { return }
         proc.terminationHandler = nil
-        proc.interrupt() // SIGTERM → serve 内部停音频核并退出
+        proc.interrupt() // SIGINT → serve 的 shutdown（停音频核并退出，等同终端 Ctrl-C）
         let sem = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
             proc.waitUntilExit()
             sem.signal()
         }
         _ = sem.wait(timeout: .now() + 4)
-        if proc.isRunning { proc.terminate() } // SIGKILL 兜底
+        if proc.isRunning { kill(proc.processIdentifier, SIGKILL) } // 真挂死强杀（terminate() 只是 SIGTERM）
         daemon = nil
     }
 
