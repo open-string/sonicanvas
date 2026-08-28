@@ -41,6 +41,12 @@ final class PluginInstanceCache {
     private var byNode: [String: GraphPluginInstance] = [:]
     private var retired: [(inst: GraphPluginInstance, at: Date)] = []
     private var logSink: ((String) -> Void)?
+    private var createdCount = 0 // 累计实例化次数（复用回归测试：跨 mix.set 不应增长）
+
+    var created: Int {
+        lock.lock(); defer { lock.unlock() }
+        return createdCount
+    }
 
     func setLogSink(_ sink: @escaping (String) -> Void) {
         lock.lock(); logSink = sink; lock.unlock()
@@ -61,7 +67,7 @@ final class PluginInstanceCache {
 
         guard let inst = makeInstance(format: format, path: path, pluginID: pluginID, log: { [weak self] msg in self?.log(msg) }) else { return nil }
         inst.queueParams(params)
-        lock.lock(); byNode[nodeKey] = inst; lock.unlock()
+        lock.lock(); byNode[nodeKey] = inst; createdCount += 1; lock.unlock()
         return inst
     }
 
@@ -154,13 +160,17 @@ func runPluginScan(dirs: [String]?) -> Never {
                     out.append(contentsOf: probeInSubprocess(args: ["--lv2", full, meta.uri, "--params"]))
                 }
             } else {
-                // VST3：工厂类枚举在扫描进程（轻量）；逐类子进程实例化探测（不连坐）
-                guard let lib = try? Vst3Library.open(bundlePath: full) else {
-                    out.append(["format": "vst3", "path": full, "error": "打开失败（非 VST3 或损坏）"])
+                // VST3：工厂类枚举也在子进程 —— Vst3Library.open 会 dlopen 并调
+                // bundleEntry()（插件初始化代码，DPF 在这里建描述符），初始化即崩的
+                // VST3 在扫描进程里会带崩全部格式的扫描结果。枚举拿到类 ID 后
+                // 再逐类子进程实例化探测（不连坐）。
+                let enumResult = runProbeProcess(args: ["--vst3-enum", full])
+                guard let obj = enumResult.obj, let classes = obj["classes"] as? [String] else {
+                    out.append(["format": "vst3", "path": full,
+                                "error": enumResult.timedOut ? "枚举超时（20s）" : "打开失败（非 VST3、损坏或初始化即崩）"])
                     continue
                 }
-                for meta in vst3EnumerateClasses(factory: lib.factory) {
-                    let hex = meta.cid.map { String(format: "%02x", $0) }.joined()
+                for hex in classes {
                     out.append(contentsOf: probeInSubprocess(args: ["--vst3", full, hex, "--params"]))
                 }
             }
@@ -174,10 +184,11 @@ func runPluginScan(dirs: [String]?) -> Never {
     exit(0)
 }
 
-/// 子进程探测：spawn 自身 `plugin-probe <args>`，崩溃/超时按错误记录。
-private func probeInSubprocess(args: [String]) -> [[String: Any]] {
+/// spawn 自身 `plugin-probe <args>` 并取回 JSON。stdout 由后台线程边读边收 ——
+/// 先等退出再 readDataToEndOfFile 会与写满管道缓冲（macOS 16–64KB）的子进程互等：
+/// 参数多的插件（CLAP 上限 1024 条）JSON 轻松超过缓冲，被误报成「探测超时」。
+private func runProbeProcess(args: [String]) -> (obj: [String: Any]?, status: Int32, timedOut: Bool) {
     let exe = CommandLine.arguments[0]
-    let desc = args.joined(separator: " ")
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: exe)
     proc.arguments = ["plugin-probe"] + args
@@ -187,18 +198,37 @@ private func probeInSubprocess(args: [String]) -> [[String: Any]] {
     do {
         try proc.run()
     } catch {
-        return [["error": "spawn 失败: \(error.localizedDescription)"]]
+        return (nil, -1, false)
+    }
+    let sem = DispatchSemaphore(value: 0)
+    let box = NSMutableData()
+    DispatchQueue.global().async {
+        box.append(pipe.fileHandleForReading.readDataToEndOfFile()) // 到 EOF（子进程退出/关管道）
+        sem.signal()
     }
     let deadline = Date().addingTimeInterval(20) // 个别插件实例化极慢
     while proc.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    var timedOut = false
     if proc.isRunning {
-        proc.terminate()
-        return [["error": "探测超时（20s）: \(desc)"]]
+        timedOut = true
+        proc.terminate() // SIGTERM；挂死的插件可能不理会
+        let killAt = Date().addingTimeInterval(2)
+        while proc.isRunning && Date() < killAt { Thread.sleep(forTimeInterval: 0.05) }
+        if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+        proc.waitUntilExit() // 收尸，不留僵尸
     }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let plugins = obj["plugins"] as? [[String: Any]] else {
-        return [["error": "探测进程退出 code=\(proc.terminationStatus)（崩溃或不兼容）: \(desc)"]]
+    _ = sem.wait(timeout: .now() + 2) // 读线程随 EOF 收尾
+    let obj = (try? JSONSerialization.jsonObject(with: box as Data)) as? [String: Any]
+    return (obj, proc.isRunning ? -1 : proc.terminationStatus, timedOut)
+}
+
+/// 子进程探测：崩溃/超时按错误记录。
+private func probeInSubprocess(args: [String]) -> [[String: Any]] {
+    let desc = args.joined(separator: " ")
+    let r = runProbeProcess(args: args)
+    if r.timedOut { return [["error": "探测超时（20s）: \(desc)"]] }
+    guard let obj = r.obj, let plugins = obj["plugins"] as? [[String: Any]] else {
+        return [["error": "探测进程退出 code=\(r.status)（崩溃或不兼容）: \(desc)"]]
     }
     return plugins
 }
@@ -231,11 +261,25 @@ private func scanAudioUnits() -> [[String: Any]] {
 
 /// plugin-probe：单插件原地探测（被 plugin-scan spawn；崩溃只影响本进程）。
 /// 用法：plugin-probe <path.clap> [--params] | --au <type> <subtype> <manuf> |
-///       --lv2 <bundle> [uri] | --vst3 <bundle> [cid]
+///       --lv2 <bundle> [uri] | --vst3 <bundle> [cid] | --vst3-enum <bundle>
 func runPluginProbe(args: [String]) -> Never {
     let flags = args.filter { $0.hasPrefix("--") }
     let positional = args.filter { !$0.hasPrefix("--") }
     let withParams = flags.contains("--params")
+    if flags.contains("--vst3-enum"), positional.count >= 1 {
+        // 只做工厂类枚举（dlopen + bundleEntry 在本子进程执行 —— 初始化即崩不连坐扫描）
+        var classes: [String] = []
+        if let lib = try? Vst3Library.open(bundlePath: positional[0]) {
+            classes = vst3EnumerateClasses(factory: lib.factory).map { meta in
+                meta.cid.map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: ["classes": classes]) {
+            FileHandle.standardOutput.write(data)
+        }
+        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+        exit(0)
+    }
     var plugins: [[String: Any]] = []
     if flags.contains("--au"), positional.count >= 3 {
         plugins = AuProbe.probeComponent(type: positional[0], subType: positional[1], manufacturer: positional[2], withParams: withParams)

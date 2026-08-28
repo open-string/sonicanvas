@@ -462,7 +462,7 @@ final class Vst3Instance: @unchecked Sendable {
     private var processingStarted = false
 
     init(bundlePath: String, cidHexString: String, log: ((String) -> Void)? = nil) throws {
-        self.identity = "vst3|\(bundlePath)#\(cidHexString)"
+        self.identity = pluginIdentity(format: "vst3", path: bundlePath, pluginID: cidHexString)
         let lib = try Vst3Library.open(bundlePath: bundlePath)
         guard let cid = cidFromHex(cidHexString) else { throw CoreError.plugin("VST3 cid 非法: \(cidHexString)") }
 
@@ -555,15 +555,18 @@ final class Vst3Instance: @unchecked Sendable {
         self.latency = Int(Self.vstCall_u32ret(ap, 6))
 
 
-        // 渲染 scratch
-        plane = UnsafeMutablePointer<Float32>.allocate(capacity: 16 * kVst3MaxFrames)
-        plane.initialize(repeating: 0, count: 16 * kVst3MaxFrames)
+        // 渲染 scratch。平面按 totalIn + totalOut 实际分配：输入区 [0, totalIn)、输出区
+        // [totalIn, totalIn+totalOut)，各总线顺排。旧布局固定「输入占 0–7、输出从 8 起、
+        // 总共 16 声道」——16 声道输出总线会拿到指向第 23 声道的越界指针交给插件写
+        //（二阶/三阶 Ambisonics 恰好过 16 上限校验），输入第 9 声道起则与输出区重叠。
+        plane = UnsafeMutablePointer<Float32>.allocate(capacity: (totalIn + totalOut) * kVst3MaxFrames)
+        plane.initialize(repeating: 0, count: (totalIn + totalOut) * kVst3MaxFrames)
         abInStorage = UnsafeMutableRawPointer.allocate(byteCount: kVst3MaxBuses * 24, alignment: 8)
         abOutStorage = UnsafeMutableRawPointer.allocate(byteCount: kVst3MaxBuses * 24, alignment: 8)
         memset(abInStorage!, 0, kVst3MaxBuses * 24)
         memset(abOutStorage!, 0, kVst3MaxBuses * 24)
-        configureBuses(abInStorage!, channels: inBusArr, base: 0)
-        configureBuses(abOutStorage!, channels: outBusArr, base: 8)
+        configureBuses(abInStorage!, channels: inBusArr, startChannel: 0)
+        configureBuses(abOutStorage!, channels: outBusArr, startChannel: totalIn)
         // ProcessData（80B）：mode@0 symbolic@4 nframes@8 numIn@12 numOut@16（pad@20）
         // inputs@24 outputs@32 inParams@40 outParams@48 inEvents@56 outEvents@64 ctx@72
         processData = UnsafeMutableRawPointer.allocate(byteCount: 80, alignment: 8)
@@ -713,7 +716,11 @@ final class Vst3Instance: @unchecked Sendable {
             }
             guard st == kVstResultOk else { continue }
             let id = info.withUnsafeBytes { $0.load(fromByteOffset: 0, as: UInt32.self) }
-            let flags = info.withUnsafeBytes { $0.load(fromByteOffset: 784, as: Int32.self) }
+            // ParameterInfo 布局：id@0 title@4 shortTitle@260 units@516 stepCount@772
+            // defaultNormalized@776 unitId@784 flags@788 —— 784 是 unitId 不是 flags：按 784 读
+            // 会把编进 unit 的参数（unitId 含 bit1/bit4）误判成 readonly/hidden 剔除，
+            // 而真正 hidden/readonly 的反被暴露可写。
+            let flags = info.withUnsafeBytes { $0.load(fromByteOffset: 788, as: Int32.self) }
             guard flags & kVstParamIsHidden == 0, flags & kVstParamIsReadOnly == 0 else { continue }
             let defNorm = info.withUnsafeBytes { $0.load(fromByteOffset: 776, as: Double.self) }
             let mn = Self.vstCallParamF64(ctrl, 12, id, 0.0)
@@ -725,16 +732,19 @@ final class Vst3Instance: @unchecked Sendable {
     }
 
     /// 写入 AudioBusBuffers 数组（每总线 24B：numChannels i32 / pad / silenceFlags u64 /
-    /// channelBuffers32 ptr → 本总线的声道指针数组）。
-    private func configureBuses(_ storage: UnsafeMutableRawPointer, channels: [Int], base: Int) {
+    /// channelBuffers32 ptr → 本总线的声道指针数组）。声道在平面里跨总线顺排
+    ///（startChannel 起步、逐总线累进 —— 旧实现所有总线共用同一段起点，互相重叠）。
+    private func configureBuses(_ storage: UnsafeMutableRawPointer, channels: [Int], startChannel: Int) {
+        var next = startChannel
         for (bi, ch) in channels.enumerated() {
             let bus = storage + bi * 24
             bus.storeBytes(of: Int32(ch), as: Int32.self)
             (bus + 8).storeBytes(of: UInt64(0), as: UInt64.self) // silenceFlags
             let arr = UnsafeMutableRawPointer.allocate(byteCount: max(1, ch) * 8, alignment: 8)
             for c in 0..<ch {
-                (arr + c * 8).storeBytes(of: plane + (base + c) * kVst3MaxFrames, as: UnsafeMutablePointer<Float32>.self)
+                (arr + c * 8).storeBytes(of: plane + (next + c) * kVst3MaxFrames, as: UnsafeMutablePointer<Float32>.self)
             }
+            next += ch
             (bus + 16).storeBytes(of: arr, as: UnsafeMutableRawPointer?.self)
             chPtrArrays.append(arr)
         }
@@ -797,7 +807,7 @@ final class Vst3Instance: @unchecked Sendable {
                     for f in 0..<n { dst[f] = 0 }
                 }
             }
-            memset(plane + 8 * kVst3MaxFrames, 0, MemoryLayout<Float32>.stride * 8 * kVst3MaxFrames)
+            memset(plane + inChannels * kVst3MaxFrames, 0, MemoryLayout<Float32>.stride * outChannels * kVst3MaxFrames)
             // 本拍参数变更 → 填队列对象（前 activeCount 个：id + 值）
             let evs = paramHost.events.takeAll()
             for (i, ev) in evs.enumerated() where i < paramHost.queueObjs.count {
@@ -836,7 +846,7 @@ final class Vst3Instance: @unchecked Sendable {
             }
             let cp = min(outChannels, outCh)
             for c in 0..<cp {
-                let src = plane + (8 + c) * kVst3MaxFrames
+                let src = plane + (inChannels + c) * kVst3MaxFrames
                 let dst = outBuf + offset * outCh + c
                 for f in 0..<n { dst[f * outCh] = src[f] * gain }
             }
@@ -916,7 +926,11 @@ enum Vst3Probe {
             }
             guard st == kVstResultOk else { continue }
             let id = info.withUnsafeBytes { $0.load(fromByteOffset: 0, as: UInt32.self) }
-            let flags = info.withUnsafeBytes { $0.load(fromByteOffset: 784, as: Int32.self) }
+            // ParameterInfo 布局：id@0 title@4 shortTitle@260 units@516 stepCount@772
+            // defaultNormalized@776 unitId@784 flags@788 —— 784 是 unitId 不是 flags：按 784 读
+            // 会把编进 unit 的参数（unitId 含 bit1/bit4）误判成 readonly/hidden 剔除，
+            // 而真正 hidden/readonly 的反被暴露可写。
+            let flags = info.withUnsafeBytes { $0.load(fromByteOffset: 788, as: Int32.self) }
             guard flags & kVstParamIsHidden == 0, flags & kVstParamIsReadOnly == 0 else { continue }
             let defNorm = info.withUnsafeBytes { $0.load(fromByteOffset: 776, as: Double.self) }
             let stepCount = info.withUnsafeBytes { $0.load(fromByteOffset: 772, as: Int32.self) }

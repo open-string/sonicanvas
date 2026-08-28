@@ -374,6 +374,28 @@ realAuTest('真实 AU DSP：AULowpass 参数改变输出能量（tone→AU→sin
     `截止 200Hz 后 RMS=${rmsLow}（默认 ${rmsDefault}，应衰减过半）`);
 });
 
+/* AU 实例跨 mix.set 复用（audit P3 回归）：身份串曾两处生成不一致（"au|#…" vs "au|…"），
+ * 缓存命中恒 false —— 每次调参去抖触发的 mix.set 都重建 AU（混响尾清零、可听爆音）。
+ * reapply 让 selftest 对同一张图做第二次 mix.set；实例化计数必须仍为 1。 */
+realAuTest('AU 实例跨 mix.set 采纳复用（不重建）', () => {
+  const graph = {
+    nodes: [
+      { key: 'src', kind: 'source', channels: 2, tone: { freq: 440, amp: 0.5 } },
+      { key: 'plug', kind: 'plugin', channels: 2, inChannels: 2,
+        plugin: { format: 'au', id: AU_LOWPASS } },
+      { key: 'out', kind: 'sink', channels: 2, inChannels: 2 },
+    ],
+    edges: [
+      { from: { node: 'src', ch: 0 }, to: { node: 'plug', ch: 0 } },
+      { from: { node: 'plug', ch: 0 }, to: { node: 'out', ch: 0 } },
+    ],
+    ticks: 50, frames: 480, reapply: true,
+  };
+  const out = execFileSync(HELPER, ['graph-selftest'], { input: JSON.stringify(graph), encoding: 'utf8' });
+  const snap = JSON.parse(out);
+  assert.equal(snap.pluginInstancesCreated, 1, `AU 实例被重建（created=${snap.pluginInstancesCreated}，应为 1 —— 身份串不一致？）`);
+});
+
 /* 真实 VST3 DSP（Dragonfly VST3；从源码构建装入 ~/Library/Audio/Plug-Ins/VST3 时执行） */
 const HALL_VST3 = join(process.env.HOME || '', 'Library/Audio/Plug-Ins/VST3/DragonflyHallReverb.vst3');
 const realVst3Test = existsSync(HELPER) && existsSync(HALL_VST3) ? test : test.skip;

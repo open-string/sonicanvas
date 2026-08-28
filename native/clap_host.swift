@@ -274,7 +274,7 @@ final class ClapInstance: @unchecked Sendable {
         self.lib = lib
         self.pluginID = descriptor.pointee.id.map { String(cString: $0) } ?? "?"
         self.pluginName = descriptor.pointee.name.map { String(cString: $0) } ?? pluginID
-        self.identity = "clap|\(lib.path)#\(self.pluginID)"
+        self.identity = pluginIdentity(format: "clap", path: lib.path, pluginID: self.pluginID)
         try lib.ensureInit()
 
         let ctx = ClapHostCtx()

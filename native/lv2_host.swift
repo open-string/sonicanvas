@@ -54,12 +54,20 @@ struct LV2OptionsFeature {
 typealias LV2WorkerHandle = UnsafeMutableRawPointer?
 typealias LV2WorkerRespond = (@convention(c) (LV2WorkerHandle, UInt32, UnsafeRawPointer?) -> Int32)?
 
+/// 与 C 头 LV2_Worker_Schedule 逐字段对齐：{ handle; schedule_work }，handle 在前。
+/// 旧定义只有 scheduleWork 一个字段 —— 插件从偏移 0 读到函数指针当 handle、从偏移 8
+///（越过分配末尾）读堆垃圾当 schedule_work 去调用，任何在 run() 里派活的插件
+///（Dragonfly 加载 IR、DPF 带 state 的插件）当场崩溃。
 struct LV2WorkerSchedule {
+    var handle: UnsafeMutableRawPointer?
     var scheduleWork: (@convention(c) (LV2WorkerHandle, UInt32, UnsafeRawPointer?) -> Int32)?
 }
 
+/// 与 C 头 LV2_Worker_Interface 对齐。work 是 5 参：
+/// (instance, respond, respond_handle, size, data) —— 旧定义少了 respond_handle 与 size，
+/// 插件把 data 指针当 respond_handle、寄存器垃圾当 size 拿去 memcpy。
 struct LV2WorkerInterface {
-    var work: (@convention(c) (LV2WorkerHandle, LV2WorkerRespond, UnsafeMutableRawPointer?) -> Int32)?
+    var work: (@convention(c) (LV2WorkerHandle, LV2WorkerRespond, UnsafeMutableRawPointer?, UInt32, UnsafeRawPointer?) -> Int32)?
     var workResponse: (@convention(c) (LV2WorkerHandle, UInt32, UnsafeRawPointer?) -> Int32)?
     var endRun: (@convention(c) (LV2WorkerHandle) -> Int32)?
 }
@@ -85,24 +93,25 @@ private let kLv2WorkerURI = "http://lv2plug.in/ns/ext/worker#schedule"
 private let kLv2WorkerIfaceURI = "http://lv2plug.in/ns/ext/worker#interface"
 let kLv2MaxFrames = 8192
 
-/// 实例 handle → Lv2Instance 注册表（worker 回调经插件传回的 handle 取宿主对象）。
-final class Lv2WorkerRegistry {
-    static let shared = Lv2WorkerRegistry()
-    private let lock = NSLock()
-    private var byHandle: [UnsafeRawPointer: Lv2Instance] = [:]
+/// worker 上下文盒：LV2_Worker_Schedule.handle 与 respond_handle 都指向它。
+/// 设计要点（audit P1/P2）：
+///  - feature 在 instantiate 之前构造，那时还没有插件 handle —— 不能拿插件 handle
+///    当注册表键；handle 指向宿主自己的盒即可。
+///  - 对实例只持弱引用，worker 线程持盒（而非实例）——旧实现「注册表强引用 +
+///    线程闭包整段持强」互相锁死，deinit 永不可达：带 worker 的 LV2 实例退役后
+///    内存与线程永久泄漏、插件保持 activate 不被 cleanup。
+final class Lv2WorkerContext {
+    weak var inst: Lv2Instance?
+    let cond = NSCondition()
+    var workQueue: [(data: UnsafeMutableRawPointer, size: UInt32)] = []
+    var responseQueue: [(data: UnsafeMutableRawPointer, size: UInt32)] = []
+    var stopping = false
+    var alive = false
 
-    func register(_ handle: UnsafeMutableRawPointer, _ inst: Lv2Instance) {
-        lock.lock(); byHandle[UnsafeRawPointer(handle)] = inst; lock.unlock()
-    }
-
-    func unregister(_ handle: UnsafeMutableRawPointer) {
-        lock.lock(); byHandle.removeValue(forKey: UnsafeRawPointer(handle)); lock.unlock()
-    }
-
-    func instance(_ handle: UnsafeMutableRawPointer?) -> Lv2Instance? {
+    /// 从不透明指针取回盒（schedule_work / respond 的 C 回调用）。
+    static func from(_ handle: UnsafeMutableRawPointer?) -> Lv2WorkerContext? {
         guard let handle else { return nil }
-        lock.lock(); defer { lock.unlock() }
-        return byHandle[UnsafeRawPointer(handle)]
+        return Unmanaged<Lv2WorkerContext>.fromOpaque(handle).takeUnretainedValue()
     }
 }
 
@@ -607,22 +616,19 @@ final class Lv2Instance: @unchecked Sendable {
     private let unmapURI = stableCStr(kLv2UridUnmapURI)
     private let optionsURI = stableCStr(kLv2OptionsURI)
     private let workerURI = stableCStr(kLv2WorkerURI)
-    // worker 线程与队列（schedule_work 入队；线程执行 work()；respond 回包入队待音频线程递送）
-    private var workerInterface: UnsafeMutablePointer<LV2WorkerInterface>?
+    // worker 线程与队列（schedule_work 入队；线程执行 work()；respond 回包入队待音频线程递送）。
+    // 状态全部住在 workerCtx（线程持盒不持实例 —— deinit 可达性见 Lv2WorkerContext 注释）
+    var workerInterface: UnsafeMutablePointer<LV2WorkerInterface>?
     private var workerThread: Thread?
-    private var workerStopping = false
-    private var workerAlive = false
-    private let workLock = NSLock()
-    private let workCond = NSCondition()
-    private var workQueue: [(data: UnsafeMutableRawPointer, size: UInt32)] = []
-    private var responseQueue: [(data: UnsafeMutableRawPointer, size: UInt32)] = []
+    private let workerCtx = Lv2WorkerContext()
+    private var workerCtxOpaque: UnsafeMutableRawPointer?
     private let plane: UnsafeMutablePointer<Float32> // 8 声道上限 * maxFrames
     private var atomScratch: UnsafeMutableRawPointer!
     private var steadyFrames: UInt32 = 0
     var lastError: String?
 
     init(bundlePath: String, uri: String, log: ((String) -> Void)? = nil) throws {
-        self.identity = "lv2|\(bundlePath)#\(uri)"
+        self.identity = pluginIdentity(format: "lv2", path: bundlePath, pluginID: uri)
 
         // manifest 元数据（端口/参数来自 TTL —— 权威，不依赖实例自报）
         let metas = parseLv2Bundle(path: bundlePath)
@@ -719,13 +725,19 @@ final class Lv2Instance: @unchecked Sendable {
         }
         optionsRaw = optRaw
 
-        // worker feature：schedule_work 音频线程入队（经注册表取回实例）
+        // worker feature：handle 指向宿主上下文盒（feature 在 instantiate 之前构造，
+        // 此时还没有插件 handle）；schedule_work 音频线程入队
+        let ctxOpaque = Unmanaged.passRetained(workerCtx).toOpaque()
+        workerCtxOpaque = ctxOpaque
         let workerP = UnsafeMutablePointer<LV2WorkerSchedule>.allocate(capacity: 1)
-        workerP.initialize(to: LV2WorkerSchedule(scheduleWork: { handle, size, data in
-            guard let inst = Lv2WorkerRegistry.shared.instance(handle), let data, size > 0 else { return 0 }
+        workerP.initialize(to: LV2WorkerSchedule(handle: ctxOpaque, scheduleWork: { handle, size, data in
+            guard let ctx = Lv2WorkerContext.from(handle), let data, size > 0 else { return 0 }
             let copy = malloc(Int(size))!
             memcpy(copy, data, Int(size))
-            inst.enqueueWork(copy, size)
+            ctx.cond.lock()
+            ctx.workQueue.append((copy, size))
+            ctx.cond.signal()
+            ctx.cond.unlock()
             return 0
         }))
         workerStruct = workerP
@@ -786,12 +798,12 @@ final class Lv2Instance: @unchecked Sendable {
             }
         }
         desc.pointee.activate?(h)
-        // worker 线程最后启动（注册表登记 handle；此后插件经 schedule_work 派活）
+        // worker 线程最后启动。线程闭包只持盒（对实例弱引用）——闭包整段持实例强引用
+        // 会让 deinit 永不可达（audit P2）。
         if workerInterface != nil {
-            Lv2WorkerRegistry.shared.register(h, self)
-            let thread = Thread { [weak self] in
-                self?.workerMain()
-            }
+            workerCtx.inst = self
+            let ctx = workerCtx
+            let thread = Thread { Lv2Instance.workerMain(ctx) }
             thread.name = "wavway.lv2.worker"
             thread.start()
             workerThread = thread
@@ -800,21 +812,22 @@ final class Lv2Instance: @unchecked Sendable {
 
     deinit {
         if let h = handle {
-            // worker 线程先收（bounded 等待），再 deactivate/cleanup —— 避免 work() 执行中拆插件
-            workCond.lock()
-            workerStopping = true
-            workCond.broadcast()
+            // worker 线程先收（bounded 等待），再 deactivate/cleanup —— 避免 work() 执行中拆插件。
+            // 此刻对 self 的弱引用已归零：线程即使正拿着队列项也取不到实例，只会释放数据退出。
+            workerCtx.cond.lock()
+            workerCtx.stopping = true
+            workerCtx.cond.broadcast()
             let deadline = Date().addingTimeInterval(2.0)
-            while workerAlive && Date() < deadline { workCond.unlock(); usleep(2000); workCond.lock() }
-            workCond.unlock()
-            if workerInterface != nil {
-                Lv2WorkerRegistry.shared.unregister(h)
+            while workerCtx.alive && Date() < deadline {
+                workerCtx.cond.unlock(); usleep(2000); workerCtx.cond.lock()
             }
+            workerCtx.cond.unlock()
             descriptor?.pointee.deactivate?(h)
             descriptor?.pointee.cleanup?(h)
         }
-        for item in workQueue { free(item.data) }
-        for item in responseQueue { free(item.data) }
+        for item in workerCtx.workQueue { free(item.data) }
+        for item in workerCtx.responseQueue { free(item.data) }
+        if let op = workerCtxOpaque { Unmanaged<Lv2WorkerContext>.fromOpaque(op).release() }
         if let op = mapStruct?.pointee.handle {
             Unmanaged<UridMapper>.fromOpaque(op).release()
         }
@@ -837,59 +850,50 @@ final class Lv2Instance: @unchecked Sendable {
         free(UnsafeMutablePointer(mutating: workerURI))
     }
 
-    /// worker 线程主体：取 work 项 → plugin.work()（respond 回调入 responseQueue）。
-    private func workerMain() {
-        workCond.lock()
-        workerAlive = true
-        workCond.unlock()
+    /// worker 线程主体（静态：闭包只捕获盒）：取 work 项 → plugin.work()（respond 回包入队）。
+    private static func workerMain(_ ctx: Lv2WorkerContext) {
+        ctx.cond.lock()
+        ctx.alive = true
+        ctx.cond.unlock()
         while true {
-            workCond.lock()
-            while workQueue.isEmpty && !workerStopping {
-                workCond.wait()
+            ctx.cond.lock()
+            while ctx.workQueue.isEmpty && !ctx.stopping {
+                ctx.cond.wait()
             }
-            if workQueue.isEmpty && workerStopping {
-                workerAlive = false
-                workCond.broadcast()
-                workCond.unlock()
+            if ctx.workQueue.isEmpty && ctx.stopping {
+                ctx.alive = false
+                ctx.cond.broadcast()
+                ctx.cond.unlock()
                 return
             }
-            let item = workQueue.removeFirst()
-            workCond.unlock()
-            if let wi = workerInterface, let work = wi.pointee.work, let h = handle {
-                _ = work(h, { whandle, size, data in
-                    guard let inst = Lv2WorkerRegistry.shared.instance(whandle), let data, size > 0 else { return 0 }
+            let item = ctx.workQueue.removeFirst()
+            let inst = ctx.inst // 每项按弱引用取实例（仅在本次调用期间持强）
+            ctx.cond.unlock()
+            if let inst, let wi = inst.workerInterface, let work = wi.pointee.work, let h = inst.handle,
+               let ctxOpaque = inst.workerCtxOpaque {
+                // 规范 5 参：respond_handle 传宿主盒；respond 回包入队，音频线程下一拍
+                // 经 work_response 递送
+                _ = work(h, { rhandle, size, data in
+                    guard let ctx = Lv2WorkerContext.from(rhandle), let data, size > 0 else { return 0 }
                     let copy = malloc(Int(size))!
                     memcpy(copy, data, Int(size))
-                    inst.enqueueResponse(copy, size)
+                    ctx.cond.lock()
+                    ctx.responseQueue.append((copy, size))
+                    ctx.cond.unlock()
                     return 0
-                }, UnsafeMutableRawPointer(item.data))
+                }, ctxOpaque, item.size, UnsafeRawPointer(item.data))
             }
             free(item.data)
         }
     }
 
-    /// 音频线程回调入口（schedule_work）：入队并唤醒 worker 线程。
-    func enqueueWork(_ data: UnsafeMutableRawPointer, _ size: UInt32) {
-        workCond.lock()
-        workQueue.append((data, size))
-        workCond.signal()
-        workCond.unlock()
-    }
-
-    /// worker 线程回调入口（respond）：回包入队，音频线程下一拍递送。
-    func enqueueResponse(_ data: UnsafeMutableRawPointer, _ size: UInt32) {
-        workCond.lock()
-        responseQueue.append((data, size))
-        workCond.unlock()
-    }
-
     /// 音频线程：run 后递送 worker 回包（work_response）。
     private func drainResponses() {
-        workCond.lock()
-        guard !responseQueue.isEmpty else { workCond.unlock(); return }
-        let items = responseQueue
-        responseQueue.removeAll()
-        workCond.unlock()
+        workerCtx.cond.lock()
+        guard !workerCtx.responseQueue.isEmpty else { workerCtx.cond.unlock(); return }
+        let items = workerCtx.responseQueue
+        workerCtx.responseQueue.removeAll()
+        workerCtx.cond.unlock()
         if let wi = workerInterface, let resp = wi.pointee.workResponse, let h = handle {
             for item in items {
                 _ = resp(h, item.size, UnsafeRawPointer(item.data))

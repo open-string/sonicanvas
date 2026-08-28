@@ -28,7 +28,7 @@ let kAuParamUnitBoolean: UInt32 = 2
 // MARK: - AU 实例
 
 final class AuInstance: @unchecked Sendable {
-    let identity: String // "au|<type>:<subtype>:<manuf>"
+    let identity: String // pluginIdentity("au", "", "<type>:<subtype>:<manuf>") = "au|#aufx:bpas:appl"
     let pluginName: String
     let inChannels: Int
     let outChannels: Int
@@ -54,7 +54,9 @@ final class AuInstance: @unchecked Sendable {
         guard parts.count == 3 else { throw CoreError.plugin("AU 身份非法: \(auID)") }
         let type = fourCCValue(parts[0]), sub = fourCCValue(parts[1]), mfr = fourCCValue(parts[2])
         guard type != 0, sub != 0 else { throw CoreError.plugin("AU 4CC 非法: \(auID)") }
-        self.identity = "au|\(auID)"
+        // 必须与 acquire 里的 pluginIdentity(...) 逐字符一致，否则缓存命中恒 false、
+        // 每次 mix.set（含调参去抖）都重建 AU 实例 —— 混响尾清零 + 可听爆音。
+        self.identity = pluginIdentity(format: "au", path: "", pluginID: auID)
 
         var desc = AudioComponentDescription(componentType: type, componentSubType: sub,
                                              componentManufacturer: mfr, componentFlags: 0, componentFlagsMask: 0)
