@@ -1,6 +1,6 @@
 # wavway 架构
 
-> 基于 v6 代码（v5 重构：连线红绿语义 / 设备拆分 / 混音台化 mixer / 单一生效 Profile / 自动节点生命周期下沉服务端）整理。快速上手见 [README](README.md)，开发实录见 [audio-dev.md](audio-dev.md)。
+> 基于 v6 代码（v5 重构：连线红绿语义 / 设备拆分 / 混音台化 mixer / 单一生效 Profile / 自动节点生命周期下沉服务端）整理。快速上手见 [README](README.md)，开发实录见 [docs/audio-dev.md](docs/audio-dev.md)。
 
 ## 1. 总览
 
@@ -36,6 +36,15 @@
 ```
 
 音频样本**全程不离开 Swift 核**（tap/capture IOProc → FrameRing → 混音线程/主输出 IOProc → 播放/录音）；Node 侧零 DSP，浏览器只做图编辑与电平显示。
+
+**实时路径契约**（2026-08 审计整改后的不变量）：
+
+- **时钟漂移伺服**：整图由主输出设备钟拉动；每个源（推流端重采样比）与每个非主输出（取流端微重采样）按 ring 水位回中（250ms 环 / 100ms 目标水位 / ±200ppm，watchLoop 每 100ms 调整）——晶振差被纠正而非只被统计。
+- **渲染回调零分配**：`driveMix` 内无堆分配、无字典、无 CoW（节点缓冲 parseGraph 预分配、上游经节点引用直读、录音扇出走预建索引）；电平累计走节点固定槽 + os_unfair_lock（优先级捐赠），`meterSnapshot` 不持渲染锁。
+- **DSP 状态连续**：mix.set 按节点键采纳旧 BiquadState 与平滑增益；gain / inputGains / muted 全部逐块线性斜坡（≈10ms），无 zipper noise / 静音咔哒。插件实例四格式身份串统一经 `pluginIdentity()` 生成（跨 mix.set 采纳复用有回归测试把守）。
+- **录音抗崩溃**：WAV 头长度每次落盘块回填；断管 / shutdown / SIGTERM 全部路径先 salvage（排空 + 回填 + fsync）再退。
+- **插件断路器**：核 30s 内连续快速崩溃且图含插件 → 后续编译降级直通（`core.plugin` 不下发）先恢复音频；用户改动插件集合自动解除重试。
+- **HAL 驱动锁序**：IO 路径只取 `gIO_Mutex`（控制路径在 `gState_Mutex` 下构建 CF 对象与持久化，绝不阻塞 IO）；通道数与采样率均走「暂存 → PerformDeviceConfigurationChange 提交」，采样率变更对全部设备一起请求；共享虚拟时钟在活跃设备 0→1 时重锚。
 
 ## 2. 目录与模块
 
@@ -118,8 +127,9 @@ wavway/
 ├── bin/wavway.js         # CLI 入口
 ├── scripts/
 │   ├── build-dmg.sh      # 打包 Wavway.app → DMG（npm run build:dmg）
-│   ├── make-icon.swift   # CoreGraphics 渲染应用图标 1024 PNG → icns
-│   └── term-agent.sh     # FIFO 远程执行器（终端持音频权限，供 agent 驱动）
+│   ├── build-driver.sh   # 编译 HAL 虚拟声卡驱动 bundle
+│   ├── gui-test.mjs      # GUI 回归（密闭 daemon + Playwright 无头）
+│   └── make-icon.swift   # CoreGraphics 渲染应用图标 1024 PNG → icns
 └── test/                 # node --test：core/dsp/api/cli/hardware/autolife/sysroute
     └── fixtures/fake-audio-helper.mjs  # 密闭测试桩：模拟核协议
 ```

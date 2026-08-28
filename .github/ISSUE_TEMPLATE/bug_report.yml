@@ -1,0 +1,39 @@
+name: Bug report
+description: Something broken — audio glitches, crashes, wrong routing, GUI issues
+labels: [bug]
+body:
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: e.g. macOS 15.6 (Apple silicon)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: wavway version & install method
+      placeholder: e.g. 1.0.0 DMG / built from source at commit abc123
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Add an application node for Music
+        2. Wire it to a Recorder
+        3. …
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnostics
+      description: For audio problems, paste the output of `wavway doctor` and (if relevant) `wavway graph`. Audio device list (Audio MIDI Setup) helps too.
+      render: text

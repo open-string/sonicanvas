@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the WavwayVirtualAudio HAL driver bundle (dynamic multi-device virtual audio).
 #
-# Output: build/WavwayVirtualAudio.driver  (install with scripts/priv-ctl.sh install-hal)
+# Output: build/WavwayVirtualAudio.driver  (install: sudo cp -R into /Library/Audio/Plug-Ins/HAL + killall coreaudiod)
 # Requires: clang (Xcode CLT). No code signing identity needed (ad-hoc).
 
 set -euo pipefail

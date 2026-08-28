@@ -2,6 +2,29 @@
   "name": "wavway",
   "version": "1.0.0",
   "description": "macOS audio routing studio: virtual audio devices, per-app capture, mixing, effects. Web GUI + CLI.",
+  "keywords": [
+    "macos",
+    "audio",
+    "audio-routing",
+    "core-audio",
+    "virtual-audio-device",
+    "loopback",
+    "blackhole-alternative",
+    "per-app-capture",
+    "clap",
+    "lv2",
+    "vst3",
+    "audio-unit"
+  ],
+  "author": "Yihui Xiong",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiongyihui/wavway.git"
+  },
+  "homepage": "https://github.com/xiongyihui/wavway#readme",
+  "bugs": {
+    "url": "https://github.com/xiongyihui/wavway/issues"
+  },
   "type": "module",
   "bin": {
     "wavway": "bin/wavway.js"
@@ -20,5 +43,8 @@
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "playwright": "^1.62.1"
+  }
 }

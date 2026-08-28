@@ -1,0 +1,62 @@
+# test — 密闭测试套件（144 项、~32 秒、无需音频硬件）
+#
+# 触发：push main / 所有 PR（fork PR 也拿得到反馈）/ 手动。
+# 两个 job：
+#   - test：build:native（真实 Swift DSP 密闭执行）+ npm test。
+#     无第三方插件的 runner 上少数插件用例按设计跳过，其余全绿才算过。
+#   - gui：Playwright 无头浏览器跑完整 GUI 回归（fake-audio-helper 密闭起 daemon）。
+#
+# README 的测试徽章指向本 workflow 的状态（不再手写数字）。
+
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: npm test（含 Swift DSP 密闭套件）
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build native core（un-skip Swift DSP 用例）
+        run: npm run build:native
+
+      - name: Build HAL driver（编译烟测 —— 不安装）
+        run: scripts/build-driver.sh
+
+      - name: Run tests
+        run: npm test
+
+  gui:
+    name: GUI 回归（Playwright 无头）
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Playwright
+        run: |
+          npm ci
+          npx playwright install chromium
+
+      - name: Run GUI suite
+        run: npm run test:gui
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-screenshots
+          path: gui-test-screenshots/latest
+          if-no-files-found: ignore

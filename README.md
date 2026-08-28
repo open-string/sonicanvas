@@ -2,87 +2,106 @@
 
 ![platform](https://img.shields.io/badge/platform-macOS%2013%2B-000000?logo=apple&logoColor=white)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![ui](https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%7C%20English-blue)
-![tests](https://img.shields.io/badge/tests-142%20pass-brightgreen)
+[![tests](https://github.com/xiongyihui/wavway/actions/workflows/test.yml/badge.svg)](https://github.com/xiongyihui/wavway/actions/workflows/test.yml)
+![ui](https://img.shields.io/badge/UI-English%20%7C%20%E4%B8%AD%E6%96%87-blue)
 
-**macOS 音频路由工作室**：设备、应用、混音器、效果器、录音机都是一张自由画布上的节点，连线就是声道级的音频通路——单独录某个应用的声音、给一条流加混响、给 OBS 一块虚拟声卡、把系统音频引去任何地方，拖几根线就完成。
+**An open-source audio routing studio for macOS** — the missing free alternative to Loopback. Devices, apps, mixers, effects, and recorders are nodes on a freeform canvas; every wire is a channel-level audio path. Record a single app, drop a reverb on a live stream, hand OBS a virtual sound card, send system audio anywhere — it's all a few drags.
 
-![画布](docs/canvas-zh-dark.png)
-*画布一览（深色主题）：绿色实线 = 正在流动的音频；节点自带音量与实时电平*
+[中文文档 →](README.zh.md)
 
-## 它能做什么
+![Canvas](docs/canvas-en-light.png)
+*The canvas: solid green wires carry live audio; every node has its own volume and real-time meters*
 
-**路由与捕获**
+## What it does
 
-- **按应用捕获**：单独抓取某个应用的音频（会议软件、浏览器、音乐播放器……），应用照常出声，其他应用不受影响；应用重启后自动重新挂接
-- **系统音频捕获**：一键把系统输出切到 wavway 虚拟声卡（自动创建专用卡，无需安装 BlackHole；已有 BlackHole 等环回设备也可作回退）
-- **虚拟声卡**：自研 HAL 驱动，在 GUI 里直接创建/删除，每块 2–64 声道、最多 16 块，OBS、DAW、会议软件都能直接选它做输入/输出
-- **声道级连线**：每个声道一个端口，多条连线进同一输入端口即自动混音；成环会被拒绝
-- **系统默认设备一键切换**：物理设备行的「设为默认」直接切换 macOS 默认输入/输出，不用去系统设置
-- **效果器**：Apple 自带的 20+ 个 AU 效果器（混响、EQ、延迟……）零安装即用；另支持 CLAP / LV2 / VST3 三种第三方格式
-- **内置处理器**：混音器（每路独立音量）、滤波器（低通/高通/增益）、录音机（WAV）、信号发生器（20 Hz–20 kHz 测试音）
-- **录音感知**：正在录音的应用显示 REC 徽标，并画出它真实的系统录音来源
+**Routing & capture**
 
-**画布与工作流**
+- **Per-app capture** — grab one app's audio (calls, browsers, music players…) while it keeps playing normally and other apps stay untouched; re-attaches automatically when the app restarts
+- **System audio capture** — one click routes system output through a wavway virtual device (created automatically — no BlackHole install needed; existing loopback devices like BlackHole work as a fallback)
+- **Virtual sound cards** — a built-in HAL driver; create/delete devices right in the GUI, 2–64 channels each, up to 16 devices. OBS, DAWs, and conferencing apps can select them directly as input/output
+- **Channel-level wiring** — one port per channel; multiple wires into the same input port mix automatically; feedback loops are rejected
+- **Default-device switching** — "Set as default" on any physical device row switches the macOS default input/output without a trip to System Settings
+- **Effects** — Apple's 20+ built-in AU effects (reverb, EQ, delay…) work with zero installs; CLAP / LV2 / VST3 third-party formats also supported
+- **Built-in processors** — mixer (per-input faders), filter (low/high-pass, gain), WAV recorder, signal generator (20 Hz–20 kHz test tone)
+- **Recording awareness** — apps that are recording show a REC badge along with their true system capture source
 
-- **自动上下画布**：正在发声/录音的应用、涉及的声卡、默认输出自动出现，活动停止自动让位；拉一根线 = 采纳固定
-- **多 Profile**：不同场景各存一套路由图，一键切换（全局同时只有一套生效）；可导出 JSON 分享、导入重建
-- **全程可撤销**：⌘Z / ⇧⌘Z，增删节点、连线、移动、参数全可逆
-- **高效操作**：空白处框选多选、⌘D 复制节点、⌘F 搜索定位、⌘+滚轮缩放、右下角小地图导航
-- **实时可视化**：电平条带削波提示，连线随真实音频流动，静音一眼可辨
-- **中文 / English 界面，浅色 / 深色 / 跟随系统主题**
+**Canvas & workflow**
 
-**两种入口**
+- **Self-populating canvas** — apps that are playing/recording, the devices involved, and the default output appear automatically and step aside when activity stops; drawing a wire adopts a node permanently
+- **Profiles** — one routing graph per scenario, switchable in one click (one active globally); export as JSON to share, import to rebuild
+- **Undo everything** — ⌘Z / ⇧⌘Z across node/wire adds, deletes, moves, and parameter changes
+- **Fast editing** — marquee multi-select, ⌘D duplicate, ⌘F search-and-center, ⌘-scroll zoom, minimap navigation
+- **Live visualization** — meters with clip indication, wires animate with real audio flow, muted paths are instantly readable
+- **English / 中文 UI, light / dark / system theme**
 
-- **Wavway.app**：原生窗口（Chrome 式统一工具栏，菜单栏切换 Profile、偏好与缩放）；DMG 安装包自包含、零依赖
-- **浏览器 / CLI**：daemon 伺服 `http://127.0.0.1:7788`，任意浏览器可开；全部功能均有命令行对应
+**Two front doors**
 
-## 系统要求
+- **Wavway.app** — a native window (Chrome-style unified toolbar; Profiles, preferences, and zoom in the menu bar); the DMG is self-contained with zero dependencies
+- **Browser / CLI** — the daemon serves `http://127.0.0.1:7788` for any browser, and every feature has a CLI equivalent
 
-- macOS 13+（**按应用捕获**需 macOS 14.2+）
-- 两项系统权限，首次启动会自动弹窗引导：**麦克风**（采集输入设备）、**屏幕与系统音频录制**（按应用/系统捕获）
+## How it compares
 
-## 安装
+|  | wavway | [Loopback](https://rogueamoeba.com/loopback/) | [Audio Hijack](https://rogueamoeba.com/audiohijack/) | [BlackHole](https://github.com/ExistentialAudio/BlackHole) | [eqMac](https://eqmac.app) |
+|---|---|---|---|---|---|
+| Price | **Free, MIT** | $99 | $64 | Free | Free (Pro paid) |
+| Open source | **Yes** | No | No | Yes (driver only) | Partially |
+| Routing UI | Node canvas | Node UI | Session blocks | None (driver only) | None |
+| Per-app capture | Yes (macOS 14.2+) | Yes | Yes | No | No |
+| Virtual devices from GUI | Yes (2–64 ch × 16) | Yes | No | Fixed at install | No |
+| Effects | AU / CLAP / LV2 / VST3 | No | AU + built-ins | No | Built-in EQ |
+| Recording | Per-node WAV | No | Yes (many formats) | No | No |
+| Notarized | **Not yet** (ad-hoc signed) | Yes | Yes | Yes | Yes |
 
-### Wavway.app（推荐）
+Honest caveats: wavway is young — no notarization yet (see install notes below), no instrument/MIDI plugins, and no injecting audio *into* other apps (macOS has no API for it; a virtual device is the workaround, which wavway automates).
 
-从 [GitHub Releases](https://github.com/xiongyihui/wavway/releases/latest) 下载 DMG（约 42MB），按机型选：
+## Requirements
 
-| 安装包 | 机型 |
+- macOS 13+ (**per-app capture** needs macOS 14.2+)
+- Two system permissions, prompted on first launch: **Microphone** (capturing input devices) and **Screen & System Audio Recording** (per-app / system capture)
+
+## Install
+
+### Wavway.app (recommended)
+
+Download the DMG (~42 MB) from [GitHub Releases](https://github.com/xiongyihui/wavway/releases/latest) — pick the one for your Mac:
+
+| Download | Machine |
 |---|---|
-| [`Wavway_1.0.0_arm64.dmg`](https://github.com/xiongyihui/wavway/releases/latest/download/Wavway_1.0.0_arm64.dmg) | Apple 芯片（M1 及以后） |
-| [`Wavway_1.0.0_x86_64.dmg`](https://github.com/xiongyihui/wavway/releases/latest/download/Wavway_1.0.0_x86_64.dmg) | Intel 芯片 |
+| [`Wavway_1.0.0_arm64.dmg`](https://github.com/xiongyihui/wavway/releases/latest/download/Wavway_1.0.0_arm64.dmg) | Apple silicon (M1 and later) |
+| [`Wavway_1.0.0_x86_64.dmg`](https://github.com/xiongyihui/wavway/releases/latest/download/Wavway_1.0.0_x86_64.dmg) | Intel |
 
-> 不确定机型：苹果菜单 →「关于本机」——显示「芯片」为 Apple 芯片，显示「处理器」为 Intel。版本升级后文件名会带新版本号，从 [Releases 页面](https://github.com/xiongyihui/wavway/releases/latest) 取最新即可。
+> Not sure which:  → About This Mac — "Chip" means Apple silicon, "Processor" means Intel. After a version bump the filename changes; grab the latest from the [Releases page](https://github.com/xiongyihui/wavway/releases/latest).
 
-打开 DMG，把 Wavway.app 拖入 Applications：安装包内嵌 Node 运行时与全部程序，不依赖任何已安装软件；数据存放在 `~/Library/Application Support/wavway`。
+Open the DMG and drag Wavway.app into Applications. The bundle embeds its own Node runtime and everything else it needs; data lives in `~/Library/Application Support/wavway`.
 
-> 安装包为 ad-hoc 签名（未公证）：从网络下载的包首次打开需右键 →「打开」（或在系统设置 → 隐私与安全性里点「仍要打开」）。
+> **Gatekeeper note** — the app is ad-hoc signed (not yet notarized), so the first launch is blocked:
+> - **macOS 15 (Sequoia) and later**: open the app once (it will be blocked) → System Settings → Privacy & Security → scroll down to *"Wavway.app was blocked…"* → **Open Anyway** → confirm. Right-click → Open no longer bypasses Gatekeeper on macOS 15.
+> - **macOS 13–14**: right-click the app → Open → Open.
 
 <details>
-<summary>自行构建 DMG</summary>
+<summary>Build the DMG yourself</summary>
 
 ```bash
-npm run build:dmg        # → dist/Wavway_<版本>_<架构>.dmg（约 42MB）
+npm run build:dmg        # → dist/Wavway_<version>_<arch>.dmg (~42 MB)
 ```
 </details>
 
-### 终端运行
+### Run from a terminal
 
 ```bash
 git clone https://github.com/xiongyihui/wavway.git
 cd wavway
-npm run build:native     # 编译 Swift 音频核（需 Xcode Command Line Tools）
+npm run build:native     # compile the Swift audio core (needs Xcode Command Line Tools)
 node bin/wavway.js serve # daemon + GUI → http://127.0.0.1:7788
 ```
 
-终端模式下权限归责终端：`./bin/ww-audio request-av` 请求麦克风、`./bin/ww-audio tap-permission` 请求系统音频录制。
+In terminal mode the permissions belong to your terminal app: `./bin/ww-audio request-av` prompts for Microphone, `./bin/ww-audio tap-permission` for System Audio Recording.
 
-### 虚拟声卡驱动（App 内置，自动安装）
+### Virtual audio driver (bundled, auto-installed)
 
-DMG 内置自研 HAL 驱动：**首次启动 Wavway.app 时自动安装**——弹一次系统管理员密码框，确认后驱动装入 `/Library/Audio/Plug-Ins/HAL` 并重启 coreaudiod，随后虚拟声卡即可用；升级 App 后版本不一致会自动重装。
+The DMG ships the HAL driver and **installs it automatically on first launch of Wavway.app** — one admin-password prompt, then the driver lands in `/Library/Audio/Plug-Ins/HAL`, coreaudiod restarts, and virtual sound cards are ready. Version mismatches after upgrades reinstall automatically.
 
-终端开发模式（源码运行）没有随包驱动，如需虚拟声卡可手动安装：
+Running from source has no bundled driver; install it manually if you want virtual devices:
 
 ```bash
 scripts/build-driver.sh
@@ -90,130 +109,132 @@ sudo cp -R build/WavwayVirtualAudio.driver /Library/Audio/Plug-Ins/HAL/
 sudo killall coreaudiod
 ```
 
-未装驱动时系统音频捕获自动回退 BlackHole 等环回设备，其余功能不受影响。
+Without the driver, system audio capture falls back to BlackHole-style loopback devices; everything else works regardless.
 
-## 快速上手
+## Quick start
 
-首次启动会发生三件事：
+Three things happen on first launch:
 
-1. **驱动安装**：弹一次系统管理员密码框，自动安装内置的虚拟声卡驱动（取消也可继续用，虚拟声卡功能下次启动再装）
-2. **权限**：麦克风、系统音频录制的授权弹窗依次自动弹出，逐项允许即可（被拒项会给出系统设置直达链接）
-3. **演示画布**：全新安装自动生成「Profile 1」——虚拟声卡 + 信号发生器 + 录音机 + 演示连线（未装驱动时为信号发生器 + 录音机）。点信号发生器的 ▶，其他 App 选择 wavway 声卡作输入即可录到测试音；声卡采集侧连着录音机，随时点 REC 试录
+1. **Driver install** — one admin-password prompt for the bundled virtual audio driver (cancel is fine; it retries next launch)
+2. **Permissions** — Microphone and System Audio Recording prompts appear in sequence; denied items get a deep link into System Settings
+3. **Demo canvas** — a fresh install seeds "Profile 1": virtual sound card + signal generator + recorder, pre-wired (signal generator + recorder if the driver isn't installed). Press ▶ on the generator and pick the wavway card as input in any other app to hear the test tone; the card's capture side feeds the recorder, so REC works immediately
 
-三个典型玩法：
+Three typical recipes:
 
-| 想要 | 操作 |
+| Goal | Steps |
 |---|---|
-| 只录某个应用的声音 | 播放中的 App 自动出现在画布 → 从它的端口拉线到录音机 → 点 REC |
-| 给一条流加效果 | 应用 → 添加节点 · 插件 · AU 混响 → 输出设备；在节点卡「参数」面板调干湿比 |
-| 给 OBS 一块虚拟声卡 | 添加节点 → 设备 → 新建虚拟声卡（选声道数）→ 把流连到声卡「播放」侧 → OBS 里选它作输入源 |
+| Record just one app | The playing app appears on the canvas automatically → wire its port to a Recorder → hit REC |
+| Add an effect to a stream | App → Add node · Plugin · AU reverb → output device; tweak dry/wet in the node's Params panel |
+| Give OBS a virtual sound card | Add node → Device → New virtual card (pick channels) → wire your mix into the card's playback side → select it as an input source in OBS |
 
-## 核心概念
+## Core concepts
 
-### Profile（配置）
+### Profiles
 
-一套完整的路由图。全局同时只有一套**生效**（顶栏开关 / 菜单「配置」），未生效的可正常编辑，随时切换。Profile 可导出为 JSON 分享，导入时自动重建、ID 全部重生成，不会与现有配置冲突。
+A complete routing graph. Exactly one is **active** globally (top-bar toggle / Profiles menu); inactive ones stay editable and switch in place. Profiles export as JSON; importing rebuilds the graph with fresh IDs, so shared files never collide with your own setup.
 
-### 节点
+### Nodes
 
-| 类别 | 例子 | 要点 |
+| Category | Examples | Notes |
 |---|---|---|
-| 设备 | 麦克风、扬声器、虚拟声卡 | 音量/静音与系统设置**双向同步**（带「系统」徽标）；虚拟声卡为双向节点：左侧入 = 播放侧，右侧出 = 采集侧，两侧独立电平 |
-| 应用 | Safari、音乐、Zoom | 只记应用名不记进程号，重启自动重挂；「默认输出」开关 = 应用是否照常出声（关掉即应用静音） |
-| 处理 / 插件 | 混音器、滤波器、录音机、信号发生器、AU/CLAP/LV2/VST3 效果器 | 同类可加多个；插件实例在改图/调参时复用，混响尾不中断 |
+| Devices | microphone, speakers, virtual cards | Volume/mute **sync both ways** with System Settings (the "System" badge); virtual cards are bidirectional nodes — left ports = playback in, right ports = capture out, metered independently |
+| Apps | Safari, Music, Zoom | Tracked by app name (not PID), so restarts re-attach; the "default output" toggle mutes/unmutes the app's normal speaker path |
+| Processors / plugins | mixer, filter, recorder, tone, AU/CLAP/LV2/VST3 | Add as many of a kind as you like; plugin instances survive graph edits and parameter tweaks — reverb tails don't cut out |
 
-### 连线：一眼读懂音频状态
+### Wires: read the audio at a glance
 
-| 视觉 | 含义 |
+| Look | Meaning |
 |---|---|
-| 绿 / 红 | **绿** = 你连的线；**红** = 系统真实通路（应用的默认输出、系统录音链路），不可删，点击即切换 |
-| 实线 / 虚线 | 实 = 有音频正在流；虚 = 已连接待命 |
-| 变浅 | 该流已静音（点击连线恢复） |
+| Green / red | **Green** = wires you drew; **red** = real system paths (an app's default output, system recording chains) — not deletable, click to toggle |
+| Solid / dashed | Solid = audio flowing; dashed = connected, idle |
+| Faded | Muted (click the wire to restore) |
 
-多条线进入同一输入端口 = 混音（求和）。点击绿线 = 静音/恢复；悬停出现「断开」按钮删除。
+Multiple wires into one input port = mixing (summation). Click a green wire to mute/unmute; hover for a Disconnect button.
 
-### 自动画布
+### The self-populating canvas
 
-正在播放/录音的应用、被使用的声卡、默认输出会**自动出现**（虚线边框 = 自动节点）；活动停止自动消失。在自动节点上拉一根线即「采纳」，它从此固定。手动删除的节点有 60 秒冷静期，不会反复弹出打扰。
+Apps that play or record, the devices they touch, and the default output **appear on their own** (dashed border = automatic) and leave when activity stops. Draw one wire to adopt a node permanently. Manually deleted nodes get a 60-second cool-down so they don't pop back immediately.
 
-## 画布速查
+## Canvas cheat sheet
 
-| 操作 | 方式 |
+| Action | How |
 |---|---|
-| 连线 | 端口拖拽，或点击-点击两个端口 |
-| 静音一条流 | 点击连线（再点恢复） |
-| 删除连线 | 悬停 → 「断开」；或选中后 Delete |
-| 选中 / 多选 | 点击；Shift/⌘ 加选；空白处拖动框选；Delete 批删 |
-| 移动节点 | 拖节点头；方向键微移 1px（Shift = 10px）；多选可整组拖动 |
-| 复制 | ⌘D（处理器/插件连同参数一起复制） |
-| 搜索定位 | ⌘F（过滤名称 → 居中选中） |
-| 撤销 / 重做 | ⌘Z / ⇧⌘Z |
-| 缩放 | ⌘+滚轮（以指针为锚）/ ⌘+ ⌘− ⌘0 |
-| 导航 | 右下角小地图，点击/拖动跳转（节点出视野时才出现） |
-| 重命名 | 双击节点标题 |
+| Connect | drag between ports, or click one port then the other |
+| Mute a stream | click its wire (click again to restore) |
+| Delete a wire | hover → Disconnect, or select + Delete |
+| Select / multi-select | click; Shift/⌘ adds; drag on empty canvas for marquee; Delete removes the batch |
+| Move nodes | drag the header; arrow keys nudge 1 px (Shift = 10 px); multi-selections move together |
+| Duplicate | ⌘D (processors/plugins copy with their parameters) |
+| Find | ⌘F (filter by name → centers and selects) |
+| Undo / redo | ⌘Z / ⇧⌘Z |
+| Zoom | ⌘-scroll (anchored at the pointer) / ⌘+ ⌘− ⌘0 |
+| Navigate | minimap in the corner (appears when nodes leave the viewport) |
+| Rename | double-click the node title |
 
-## 效果器插件（AU / CLAP / LV2 / VST3）
+## Effect plugins (AU / CLAP / LV2 / VST3)
 
-- **AU**：系统组件自动枚举，Apple 自带效果器零安装
+- **AU** — system components enumerate automatically; Apple's effects need zero installs
 - **CLAP** → `~/Library/Audio/Plug-Ins/CLAP`
 - **LV2** → `~/Library/Audio/Plug-Ins/LV2`
 - **VST3** → `~/Library/Audio/Plug-Ins/VST3`
-- 或统一放 `~/.wavway/plugins`
+- or drop everything in `~/.wavway/plugins`
 
-添加节点 → 插件页按格式分组浏览（带搜索与重扫描），点击上画布；节点卡「参数」面板为每个参数提供滑杆，调节实时生效。插件扫描在隔离子进程进行，第三方插件崩溃不影响主程序；乐器类（MIDI 合成器）暂不支持。设置中可按格式整体开关。
+Add node → Plugins tab browses by format (with search and rescan); click to place. The node's Params panel gives every parameter a slider with live effect. Scanning runs in isolated subprocesses, so a crashing plugin can't take down the scan; instrument plugins (MIDI synths) aren't supported yet. Formats can be toggled wholesale in Settings.
 
-实测可用：Apple AU 全系（AUMatrixReverb、AUGraphicEQ、AUDelay……）、[Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb)（CLAP/LV2/VST3）、[Airwindows Consolidated](https://github.com/baconpaul/airwin2rack) 等。
+Verified working: the entire Apple AU set (AUMatrixReverb, AUGraphicEQ, AUDelay…), [Dragonfly Reverb](https://github.com/michaelwillis/dragonfly-reverb) (CLAP/LV2/VST3), [Airwindows Consolidated](https://github.com/baconpaul/airwin2rack), and more.
 
-## CLI 速查
-
-```
-wavway serve [--port 7788] [--no-open]      启动 daemon + GUI
-wavway status                               daemon 健康 + Profile 概览
-wavway profile list|create|rename|on|off|rm Profile 管理（on/off = 生效切换）
-wavway node add|set|rm|list                 节点操作（--app/--mixer/--filter/--recorder/--tone/--to …）
-wavway connect|disconnect <p> <a[:ch]> <b[:ch]>   声道级连线（省略 :ch 自动对齐）
-wavway sysroute <profile> [--off]           捕获系统音频（自动建卡 + 接线 + 激活）
-wavway graph [profile]                      当前音频拓扑（含录音来源/播放去向归因）
-wavway physical | apps | plugins | hardware 设备 / 应用 / 插件 / 核状态
-wavway debug tone|tap|record …              测试音 / 每节点电平 / 录音排障
-wavway doctor                               端到端自检
-```
-
-`<profile>` 支持 id/前缀/名称模糊匹配；`:ch` 为 1 起始声道号；全部命令支持 `--json`。默认连接 `http://127.0.0.1:7788`（环境变量 `WAVWAY_URL` 覆盖）。
-
-## 隐私与架构
-
-全本地运行，无遥测。音频样本全程不离开本机的 Swift 音频核进程：
+## CLI cheat sheet
 
 ```
-Wavway.app / 浏览器 GUI / CLI ──REST + SSE── Node 控制面（配置 · 校验 · 持久化）
-                                              │ JSON 行协议
+wavway serve [--port 7788] [--no-open]      start daemon + GUI
+wavway status                               daemon health + profile overview
+wavway profile list|create|rename|on|off|rm profile management (on/off = activate)
+wavway node add|set|rm|list                 node ops (--app/--mixer/--filter/--recorder/--tone/--to …)
+wavway connect|disconnect <p> <a[:ch]> <b[:ch]>   channel-level wiring (omit :ch to auto-align)
+wavway sysroute <profile> [--off]           capture system audio (auto card + wiring + activate)
+wavway graph [profile]                      current audio topology (with capture/playback attribution)
+wavway physical | apps | plugins | hardware devices / apps / plugins / core state
+wavway debug tone|tap|record …              test tone / per-node meters / recording triage
+wavway doctor                               end-to-end self-check
+```
+
+`<profile>` accepts an id, prefix, or fuzzy name; `:ch` is a 1-based channel; every command takes `--json`. Default endpoint `http://127.0.0.1:7788` (override with `WAVWAY_URL`).
+
+## Privacy & architecture
+
+Fully local, zero telemetry. Audio samples never leave the Swift core process:
+
+```
+Wavway.app / browser GUI / CLI ──REST + SSE── Node control plane (config · validation · persistence)
+                                              │ JSON-lines protocol
                                               ▼
-                              ww-audio 音频核（Swift 常驻进程）
-                              采集 · 混音 · 滤波 · 播放 · 录音 · 电平
+                              ww-audio core (resident Swift process)
+                              capture · mix · filter · playback · record · meters
 ```
 
-深入阅读：[architecture.md](architecture.md)（模块 · 协议 · 数据结构）｜[audio-dev.md](audio-dev.md)（开发实录）｜[feedback.md](feedback.md)（演进记录）
+Deep dives: [architecture.md](architecture.md) (modules · protocols · data structures) | [audio-dev.md](docs/audio-dev.md) (development field notes) | [feedback.md](docs/feedback.md) (evolution log)
 
-## 已知限制
+## Known limitations
 
-- 按应用捕获只覆盖**应用进程**：`afplay` 等裸命令行工具无法捕获
-- 不支持**向应用送音**（macOS 无进程音频注入 API）：给录音应用喂音请经虚拟声卡中转，wavway 会拒绝此类直连并提示
-- 乐器插件（无音频输入的 MIDI 合成器）暂不支持
-- ad-hoc 签名的代价：每次重新编译系统都会视为新应用、需重新授权；正式分发需 Developer ID 签名 + 公证
-- 旧版本的配置文件不再兼容：升级前请先用旧版导出 Profile JSON，再在新版导入
+- Per-app capture covers **app processes** only: bare CLI tools like `afplay` can't be tapped
+- No **audio injection into apps** (macOS has no per-process injection API): to feed a recording app, route through a virtual sound card — wavway rejects such direct wires with a pointer to the workaround
+- Instrument plugins (MIDI synths with no audio input) aren't supported yet
+- Ad-hoc signing means every rebuild looks like a new app to macOS and re-prompts permissions; proper distribution needs Developer ID + notarization
+- Config files from pre-1.0 versions aren't compatible: export profiles as JSON from the old version, import in the new one
 
-## 参与开发
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The short version:
 
 ```bash
-npm test              # 142 项后端测试（密闭设计，无音频硬件也能全量运行）
-npm run test:gui      # Playwright GUI 回归（无头浏览器）
-npm run build:native  # 重新编译 Swift 音频核
-npm run build:dmg     # 打包 Wavway.app → DMG（含虚拟声卡驱动）
+npm test              # backend suite — hermetic, runs without audio hardware
+npm run build:native  # compile the Swift core (un-skips the DSP tests)
+npm run test:gui      # Playwright GUI regression (headless; npm i -D playwright first)
+npm run build:dmg     # package Wavway.app → DMG (driver included)
 ```
 
-仓库零 npm 运行时依赖；GUI 为无构建步骤的 vanilla JavaScript。
+Zero npm runtime dependencies; the GUI is buildless vanilla JavaScript.
 
-## 许可证
+## License
 
-MIT（见 `package.json`）
+[MIT](LICENSE)

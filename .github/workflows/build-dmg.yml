@@ -22,6 +22,10 @@ on:
 permissions:
   contents: write # tag 构建创建 Release 需要
 
+concurrency:
+  group: build-dmg-${{ github.ref }}
+  cancel-in-progress: true # 同一分支的连续 push 只保最新一次构建
+
 jobs:
   build:
     name: DMG ${{ matrix.arch }}
@@ -71,6 +75,11 @@ jobs:
           GH_REPO: ${{ github.repository }} # 本 job 无 checkout（无 .git），gh 无法从 remote 推断仓库，必须显式指定
         run: |
           ls -lh dist/
-          gh release create "$GITHUB_REF_NAME" dist/*.dmg \
-            --title "Wavway $GITHUB_REF_NAME" --generate-notes \
-            || gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
+          # 只有「Release 已存在」才走 upload 兜底 —— 无脑 `|| upload` 会把权限/网络等
+          # 真实错误一并吞掉（且 create 失败时 upload 多半同样失败，错误被顶替）
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.dmg \
+              --title "Wavway $GITHUB_REF_NAME" --generate-notes
+          fi

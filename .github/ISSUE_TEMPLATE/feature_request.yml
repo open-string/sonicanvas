@@ -1,0 +1,19 @@
+name: Feature request
+description: An idea, a missing capability, or a workflow that should be smoother
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The scenario or workflow — not just the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds you've tried
