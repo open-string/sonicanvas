@@ -64,6 +64,49 @@ test('engine：重名自动加序号；悬边（指向不存在节点）被丢�
   assert.throws(() => eng.importProfile({ name: 'Z', nodes: [{ kind: 'mixer' }], edges: [] })); // 缺 id
 });
 
+test('engine：导入经模型校验重建 —— 畸形节点/连线被丢弃而非落盘（audit B1）', () => {
+  const eng = new RoutingEngine({});
+  const p = eng.importProfile({
+    name: '畸形',
+    nodes: [
+      { id: 'nd_ok', kind: 'mixer', inChannels: 2 },
+      { id: 'nd_rec', kind: 'recorder' },
+      { id: 'nd_bad1', kind: '不存在的kind' }, // 非法 kind
+      { id: 'nd_bad2', kind: 'filter', channels: 9999 }, // 越界声道数
+      { id: 'nd_bad3', kind: 'plugin' }, // plugin 缺 format/id
+      { id: 'nd_bad4', kind: 'input' }, // 设备节点缺 ref
+    ],
+    edges: [
+      { from: { node: 'nd_ok', ch: 0 }, to: { node: 'nd_rec', ch: 0 } }, // 合法
+      { from: { node: 'nd_ok', ch: 0 }, to: { node: 'nd_rec', ch: 999999 } }, // edge.ch 越界（曾绕过 createEdge 的 0–64 校验）
+      { from: { node: 'nd_ok', ch: 0 }, to: { node: 'nd_bad1', ch: 0 } }, // 指向被丢弃的节点
+      { from: { node: 'nd_ok', ch: 0 }, to: { node: 'nd_ok', ch: 0 } }, // 自环
+    ],
+  });
+  assert.equal(p.nodes.length, 2, '只保留合法节点');
+  assert.equal(p.edges.length, 1, '只保留合法连线');
+  // 重建后的节点带完整 params（旧实现缺 params 的节点会让 compileGraph 抛 TypeError → 看门狗杀核循环）
+  for (const n of p.nodes) {
+    assert.equal(typeof n.params?.volume, 'number');
+    assert.ok(n.id.startsWith('nd_') && n.id !== 'nd_ok', 'id 重新生成');
+  }
+  // 导入含活跃环的图：环边被丢弃（与 addEdge 同规则）
+  const c = eng.importProfile({
+    name: '环',
+    nodes: [
+      { id: 'a', kind: 'filter', channels: 2 },
+      { id: 'b', kind: 'filter', channels: 2 },
+    ],
+    edges: [
+      { from: { node: 'a', ch: 0 }, to: { node: 'b', ch: 0 } },
+      { from: { node: 'b', ch: 0 }, to: { node: 'a', ch: 0 } },
+    ],
+  });
+  assert.equal(c.edges.length, 1, '成环的第二条边被丢弃');
+  // 体量上限
+  assert.throws(() => eng.importProfile({ name: '巨', nodes: new Array(201).fill({ id: 'x', kind: 'mixer' }), edges: [] }), /too large/);
+});
+
 test('REST：export 返回原始 JSON（附件头）→ import 往返重建', async () => {
   const prof = await api('POST', '/api/profiles', { name: 'Exchange' });
   const mix = await api('POST', `/api/profiles/${prof.id}/nodes`, { kind: 'mixer', inChannels: 2, x: 10, y: 10 });

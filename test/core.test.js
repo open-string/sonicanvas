@@ -213,6 +213,24 @@ test('engine: 连线 muted（点击绿线静音）— updateEdge 切换、muted 
   void e2;
 });
 
+test('engine: 解除静音重跑环检测 —— 「静音建边再取消静音」不能绕出反馈环（audit B2）', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'P' });
+  const f1 = e.addNode(p.id, { kind: 'filter', channels: 2 });
+  const f2 = e.addNode(p.id, { kind: 'filter', channels: 2 });
+  // 连 f1→f2 并静音；f2→f1 因忽略静音边被放行 —— 到这里都是既有语义
+  const e1 = e.addEdge(p.id, { from: { node: f1.id, ch: 0 }, to: { node: f2.id, ch: 0 } });
+  e.updateEdge(p.id, e1.id, { muted: true });
+  e.addEdge(p.id, { from: { node: f2.id, ch: 0 }, to: { node: f1.id, ch: 0 } });
+  // 解除 f1→f2 的静音会让两条边同时活跃（反馈环）：必须被拒绝
+  assert.throws(() => e.updateEdge(p.id, e1.id, { muted: false }), /feedback loop/);
+  assert.equal(e.getProfile(p.id).edges.find((x) => x.id === e1.id).muted, true, '拒绝后保持静音');
+  // 移除反向边后可以正常解除静音
+  e.removeEdge(p.id, { from: { node: f2.id, ch: 0 }, to: { node: f1.id, ch: 0 } });
+  const ok = e.updateEdge(p.id, e1.id, { muted: false });
+  assert.equal(ok.muted, false);
+});
+
 test('engine: 同一输入端口可接收多条连线（这就是混音）', () => {
   const e = new RoutingEngine({});
   const p = e.addProfile({ name: 'P' });

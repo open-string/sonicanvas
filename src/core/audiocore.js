@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { inPortCount, outPortCount } from './model.js';
 
 /** 定位 Swift 助手二进制（项目 bin/ 或 WAVWAY_AUDIO_HELPER 覆盖）。 */
@@ -83,6 +84,14 @@ export class AudioCore {
     this.defaults = null; // {input, output} 硬件 id（hello + defaults.changed 事件维护）
     this.coreVersion = null; // 核协议版本（core.hello 上报）
     this.appListAt = 0; // appList 最后更新时间（/api/apps 缓存判断）
+    // 插件断路器（audit P6）：运行时插件与核同进程，确定性崩溃的插件会把
+    // 「退避重启 + 重发同一张图」变成无限崩溃循环。连续快速崩溃且图里有插件时，
+    // 后续编译把插件节点降级直通（core.plugin 不下发 —— 核侧 pluginInst 为 nil
+    // 即直通），先恢复音频；用户改动图中插件集合后自动解除重试。
+    this._coreStartAt = 0;
+    this._rapidCrashes = 0;
+    this.pluginQuarantine = false;
+    this._quarantineSig = '';
   }
 
   get available() {
@@ -93,15 +102,20 @@ export class AudioCore {
     if (this.started || !this.available) return this.available;
     await new Promise((resolve, reject) => {
       this.proc = spawn(this.helperCmd[0], [...this.helperCmd.slice(1), 'core'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      // StringDecoder：`buf += d` 会把每个 chunk 各自按 utf8 解码再拼接 —— 多字节字符
+      // （中文设备名）恰好拆在两个 chunk 边界时解成替换符，整行 JSON 静默丢弃；
+      // 最坏是较大的 core.hello 被拆包损坏导致握手超时、整机进「仅配置模式」。
+      const decoder = new StringDecoder('utf8');
       let buf = '';
       this.proc.stdout.on('data', (d) => {
-        buf += d;
+        buf += decoder.write(d);
         let nl;
         while ((nl = buf.indexOf('\n')) !== -1) {
           const line = buf.slice(0, nl);
           buf = buf.slice(nl + 1);
           if (line) this._onMessage(line);
         }
+        if (buf.length > 8 * 1024 * 1024) buf = ''; // 防御：无换行的失控行不吃满内存
       });
       this.proc.stderr.on('data', (d) => this.log(`core: ${d.toString().trim().split('\n').pop()}`));
       this.proc.stdin.on('error', () => {}); // close 竞态窗口的异步 EPIPE 由 call() 拒绝处理
@@ -110,6 +124,7 @@ export class AudioCore {
       resolve();
     });
     this.started = true;
+    this._coreStartAt = Date.now();
     const hello = await this.call('core.hello', {}, 10000);
     this.devices = hello.devices || [];
     this.defaults = hello.defaults || null;
@@ -129,6 +144,17 @@ export class AudioCore {
     return true;
   }
 
+  /** 生效图中插件节点的身份签名（断路器按它判断用户是否改动过插件集合）。 */
+  _pluginSignature() {
+    const profile = this.engine.activeProfile?.();
+    if (!profile) return '';
+    return profile.nodes
+      .filter((n) => n.kind === 'plugin')
+      .map((n) => `${n.ref?.format}|${n.ref?.path || ''}#${n.ref?.pluginId}`)
+      .sort()
+      .join(';');
+  }
+
   /** 核退出：清理僵尸端点状态，带退避自动重启（图会完整重编译）。 */
   _onCoreExit(code, signal) {
     this.ready = false;
@@ -138,6 +164,21 @@ export class AudioCore {
     this._activeRecs.clear();
     for (const p of this.pending.values()) p.reject(new Error(`core exited (${code}/${signal})`));
     this.pending.clear();
+    // 插件断路器：30s 内的退出算快速崩溃；连续 2 次且图里有插件 → 降级直通恢复音频。
+    // 看门狗 SIGKILL 的自杀重启不计入（那是核无响应，不是插件崩溃）。
+    const uptime = this._coreStartAt ? Date.now() - this._coreStartAt : Infinity;
+    if (signal !== 'SIGKILL' && uptime < 30000) {
+      this._rapidCrashes += 1;
+      const sig = this._pluginSignature();
+      if (this._rapidCrashes >= 2 && sig && !this.pluginQuarantine) {
+        this.pluginQuarantine = true;
+        this._quarantineSig = sig;
+        this.log(`core crashed ${this._rapidCrashes}x rapidly with plugins in graph — bypassing plugins (edit the graph's plugins to retry)`);
+        this.engine.emit('ambient', { kind: 'plugin-quarantine', active: true });
+      }
+    } else if (uptime >= 30000) {
+      this._rapidCrashes = 0;
+    }
     // 冻结的 levels 立即清空，GUI 不会显示幽灵电平
     this.engine.levels = {};
     this.engine.emit('levels', {});
@@ -194,11 +235,28 @@ export class AudioCore {
       this.engine.emit('apps', this.appList || []);
       this.scheduleSync();
     } else if (event === 'defaults.changed') {
+      const prevOutput = this.defaults?.output;
       this.defaults = { input: data?.input, output: data?.output };
       this.engine.emit('ambient', { kind: 'defaults', input: data?.input, output: data?.output });
+      // tap 的私有聚合以「创建时的默认输出」为 master；默认输出切换（AirPods 最典型）
+      // 后旧 master 可能失效 → IOProc 停摆、这一路永久无声（audit C8）。主动按新
+      // 默认输出重建全部 tap（缝隙远好过永久静音）。
+      if (prevOutput !== undefined && data?.output !== undefined && data.output !== prevOutput) {
+        this._restartTapSources('default-output-changed');
+      }
     } else if (event === 'source.ended') {
       this.log(`core source ended: ${data?.key} (${data?.reason})`);
       this.coreSources.delete(data?.key);
+    } else if (event === 'source.stalled') {
+      // 核侧健康监测：tap 连续 3s 零回调（聚合 master 失效）→ 重建该 tap
+      this.log(`core source stalled: ${data?.key} (idle ${data?.idleSec}s) — rebuilding tap`);
+      const key = data?.key;
+      if (key && this.coreSources.has(key)) {
+        this.coreSources.delete(key);
+        this.call('source.stop', { key }).catch(() => {});
+        const t = setTimeout(() => this.scheduleSync(), 300); // 等旧聚合拆除
+        t.unref?.();
+      }
     } else if (event === 'log') {
       this.log(`core: ${data?.msg}`);
     }
@@ -388,6 +446,23 @@ export class AudioCore {
 
   /* ---------------- graph sync ---------------- */
 
+  /** 重建全部 tap 源（默认输出切换后聚合 master 可能失效）。 */
+  _restartTapSources(reason) {
+    let any = false;
+    for (const [key, spec] of [...this.coreSources]) {
+      if (spec.method !== 'tap.start') continue;
+      any = true;
+      this.coreSources.delete(key);
+      this.call('source.stop', { key }).catch(() => {});
+    }
+    if (any) {
+      this.log(`rebuilding tap sources (${reason})`);
+      // 给 coreaudiod 留旧 aggregate/tap 的异步拆除缓冲（同 _syncGraphInner 的 250ms 语义）
+      const t = setTimeout(() => this.scheduleSync(), 300);
+      t.unref?.();
+    }
+  }
+
   scheduleSync() {
     if (this._syncTimer) return;
     this._syncTimer = setTimeout(() => {
@@ -408,14 +483,19 @@ export class AudioCore {
       await this._syncGraphInner();
       this._syncFails = 0;
     } catch (err) {
-      // 核命令持续超时 = 核线程死锁（实测切图偶发：capture/tap.start 卡住后所有命令无响应）。
-      // 连续 3 轮全量同步失败 → 杀核走既有退避重启（_onCoreExit），比永久瘫痪强。
-      this._syncFails = (this._syncFails || 0) + 1;
-      this.log(`sync error (${this._syncFails}): ${err.message}`);
-      if (this._syncFails >= 3 && this.proc && !this._stopped) {
-        this.log('core unresponsive — killing for restart');
-        this._syncFails = 0;
-        this.proc.kill('SIGKILL');
+      if (err.deterministic) {
+        // 编译期确定性错误：杀核重启无济于事（重启后还是同一张图），只记日志等图变更
+        this.log(`graph compile error (not counted for watchdog): ${err.message}`);
+      } else {
+        // 核命令持续超时 = 核线程死锁（实测切图偶发：capture/tap.start 卡住后所有命令无响应）。
+        // 连续 3 轮全量同步失败 → 杀核走既有退避重启（_onCoreExit），比永久瘫痪强。
+        this._syncFails = (this._syncFails || 0) + 1;
+        this.log(`sync error (${this._syncFails}): ${err.message}`);
+        if (this._syncFails >= 3 && this.proc && !this._stopped) {
+          this.log('core unresponsive — killing for restart');
+          this._syncFails = 0;
+          this.proc.kill('SIGKILL');
+        }
       }
     } finally {
       this._syncing = false;
@@ -590,8 +670,11 @@ export class AudioCore {
         // 第三方插件（clap/au/lv2/vst3）：核内按格式实例化（按节点键采纳复用）。
         // v4：ref.format 必填（模型层已校验）
         core.kind = 'plugin';
-        core.plugin = { format: node.ref?.format, path: node.ref?.path || '', id: node.ref?.pluginId };
-        core.pluginParams = node.params.pluginParams || {};
+        if (!this.pluginQuarantine) {
+          // 断路器降级：core.plugin 不下发 → 核侧 pluginInst 为 nil，节点直通（带增益）
+          core.plugin = { format: node.ref?.format, path: node.ref?.path || '', id: node.ref?.pluginId };
+          core.pluginParams = node.params.pluginParams || {};
+        }
       } else if (node.kind === 'recorder') {
         core.kind = 'recorder';
       } else if (node.kind === 'soundcard') {
@@ -629,7 +712,24 @@ export class AudioCore {
 
   async _syncGraphInner() {
     if (!this.ready) return;
-    const { needSources, needOutputs, graph } = this.compileGraph();
+    // 断路器解除：用户改动了图中的插件集合（换插件/删节点）→ 按新集合正常重试
+    if (this.pluginQuarantine && this._pluginSignature() !== this._quarantineSig) {
+      this.pluginQuarantine = false;
+      this._quarantineSig = '';
+      this._rapidCrashes = 0;
+      this.log('plugin set changed — quarantine lifted, retrying plugins');
+      this.engine.emit('ambient', { kind: 'plugin-quarantine', active: false });
+    }
+    let compiled;
+    try {
+      compiled = this.compileGraph();
+    } catch (err) {
+      // 编译期错误是确定性的（图数据问题）：标记后由 syncGraph 只记日志、不计入
+      // 「核无响应」看门狗 —— 反复杀核重启解决不了一张编译不过的图
+      err.deterministic = true;
+      throw err;
+    }
+    const { needSources, needOutputs, graph } = compiled;
 
     // 送音已禁用（直连不可实现）；_manageDefaultInput(false) 仅负责恢复历史遗留的
     // 默认输入占用（上次进程送音未正常关闭时从持久化 meta 恢复原设备）

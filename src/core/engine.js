@@ -184,26 +184,91 @@ export class RoutingEngine extends EventEmitter {
     return { removed: profile.id };
   }
 
-  /** 导入 Profile（导出 JSON 重建为新 Profile）：全部节点/连线 id 重新生成
-   *  （防跨库冲突），重名自动加序号后缀；位置/参数/pin 状态原样保留。
+  /** 导入 Profile（导出 JSON 重建为新 Profile）：全部节点/连线逐个经 createNode /
+   *  createEdge 重建（id 重新生成防跨库冲突；重名自动加序号后缀）。
+   *  旧实现浅拷贝直通 —— 非法 kind、缺失 params、越界声道数、任意大的 edge.ch 全都
+   *  绕过校验落盘，激活后 compileGraph 抛错触发看门狗杀核 → 重启再编译同一张畸形图
+   *  → 无限崩溃循环，且重启 daemon 也不恢复（audit B1）。手改过的导出 JSON、跨版本
+   *  旧文件、别人分享的配置都可能中招。非法项丢弃（不整单拒绝 —— 局部损坏仍可导入
+   *  其余部分）；位置/参数/pin 状态原样保留。
    *  入参形如 {name, nodes[], edges[]}（nodes 需带 id/kind，edges 需带 from/to）。 */
   importProfile(spec = {}) {
     if (!spec || !Array.isArray(spec.nodes) || !Array.isArray(spec.edges)) {
       throw new Error('invalid profile payload: expect {name?, nodes[], edges[]}');
     }
+    if (spec.nodes.length > 200 || spec.edges.length > 2000) {
+      throw new Error('profile too large: max 200 nodes / 2000 edges');
+    }
     const idMap = new Map();
-    const nodes = JSON.parse(JSON.stringify(spec.nodes)).map((n) => {
-      if (!n || typeof n.id !== 'string' || !n.kind) throw new Error('invalid node entry (need id/kind)');
-      const nid = makeId('nd');
-      idMap.set(n.id, nid);
-      return { ...n, id: nid };
-    });
-    const edges = JSON.parse(JSON.stringify(spec.edges))
-      .map((e) => {
-        if (!e || !e.from?.node || !e.to?.node) throw new Error('invalid edge entry (need from/to)');
-        return { ...e, id: makeId('ed'), from: { ...e.from, node: idMap.get(e.from.node) }, to: { ...e.to, node: idMap.get(e.to.node) } };
-      })
-      .filter((e) => e.from.node && e.to.node); // 丢弃指向不存在节点的边
+    const nodes = [];
+    for (const raw of spec.nodes) {
+      const n = raw && typeof raw === 'object' ? raw : {};
+      if (typeof n.id !== 'string' || !n.kind) continue;
+      try {
+        const isDevice = n.kind === 'input' || n.kind === 'device' || n.kind === 'soundcard';
+        if (isDevice && !n.ref?.id && !n.ref?.name) throw new Error('device node without ref');
+        const built = createNode({
+          kind: n.kind,
+          channels: n.channels,
+          inChannels: n.inChannels,
+          name: n.params?.name || n.ref?.name,
+          volume: n.params?.volume,
+          muted: n.params?.muted,
+          origin: n.params?.origin,
+          pinned: n.params?.pinned,
+          filterType: n.params?.filterType,
+          freq: n.params?.freq, // filter 与 tone 共用字段名
+          amp: n.params?.amp,
+          on: n.params?.on,
+          pluginParams: n.params?.pluginParams,
+          inputGains: n.params?.inputGains,
+          muteOriginal: n.ref?.muteOriginal,
+          x: n.x,
+          y: n.y,
+          device: isDevice ? { id: n.ref?.id, name: n.ref?.name, ...(n.ref?.uid ? { uid: n.ref.uid } : {}) } : undefined,
+          app: n.kind === 'application' ? n.ref?.name : undefined,
+          ref: n.kind === 'system' ? n.ref : undefined,
+          plugin: n.kind === 'plugin'
+            ? { format: n.ref?.format, path: n.ref?.path, id: n.ref?.pluginId, name: n.ref?.name,
+                vendor: n.ref?.vendor, version: n.ref?.version, inChannels: n.inChannels, outChannels: n.channels }
+            : undefined,
+        });
+        if (n.params?.mono !== undefined && built.type === 'source') built.params.mono = !!n.params.mono;
+        idMap.set(n.id, built.id);
+        nodes.push(built);
+      } catch {
+        /* 非法节点丢弃 */
+      }
+    }
+    if (spec.nodes.length > 0 && nodes.length === 0) {
+      throw new Error('no valid nodes in profile payload');
+    }
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const seenEdges = new Set();
+    const draft = { nodes, edges: [] };
+    for (const raw of spec.edges) {
+      try {
+        const e = raw && typeof raw === 'object' ? raw : {};
+        const edge = createEdge({
+          from: { node: idMap.get(e.from?.node), ch: e.from?.ch },
+          to: { node: idMap.get(e.to?.node), ch: e.to?.ch },
+          muted: e.muted,
+        });
+        const from = byId.get(edge.from.node);
+        const to = byId.get(edge.to.node);
+        if (!from || !to) continue;
+        if (edge.from.ch >= outPortCount(from) || edge.to.ch >= inPortCount(to)) continue;
+        const key = edgeKey(edge);
+        if (seenEdges.has(key)) continue;
+        // 环校验与 addEdge 同规则（静音边不参与 —— 解除静音时 updateEdge 再查）
+        if (!edge.muted && this._reaches(draft, edge.to.node, edge.from.node)) continue;
+        seenEdges.add(key);
+        draft.edges.push(edge);
+      } catch {
+        /* 非法连线丢弃 */
+      }
+    }
+    const edges = draft.edges;
     let name = String(spec.name || 'Imported').trim() || 'Imported';
     const names = new Set([...this.profiles.values()].map((p) => p.name));
     if (names.has(name)) {
@@ -422,7 +487,19 @@ export class RoutingEngine extends EventEmitter {
     const profile = this._profile(profileKey);
     const target = this._findEdge(profile, edgeKey_);
     if (!target) throw new Error(`edge not found: ${JSON.stringify(edgeKey_)}`);
-    if (patch.muted !== undefined) target.muted = !!patch.muted;
+    if (patch.muted !== undefined) {
+      const unmuting = target.muted === true && !patch.muted;
+      if (unmuting) {
+        // 解除静音 = 加一条活跃边：重跑可达性检测。成环检测有意忽略静音边
+        // （加边时放行），不重查的话「静音 A→B → 连 B→A → 取消静音」就把反馈环
+        // 编进音频核（可能啸叫），打破引擎「拒绝成环」的不变量（audit B2）。
+        const others = { edges: profile.edges.filter((e) => e !== target) };
+        if (this._reaches(others, target.to.node, target.from.node)) {
+          throw new Error('unmuting this edge would create a feedback loop');
+        }
+      }
+      target.muted = !!patch.muted;
+    }
     profile.updatedAt = Date.now();
     this._changed();
     return target;
