@@ -4,10 +4,9 @@
  * 用法：npm run test:gui
  *       BASE=http://127.0.0.1:NNNN node scripts/gui-test.mjs   （连已运行的 daemon，不密闭起）
  *
- * 依赖：playwright（本仓库零 npm 依赖，按以下顺序定位，找到任一即可）：
+ * 依赖：playwright（devDependency —— npm i -D 安装；运行时依赖仍为零）：
  *   1) 环境变量 PLAYWRIGHT_MODULE_DIR —— 含 playwright 包的 node_modules 目录
- *   2) 本仓库 node_modules
- *   3) 开发机常见兄弟项目 ~/lab/weave/node_modules
+ *   2) 本仓库 node_modules（npm i -D playwright && npx playwright install chromium）
  * 浏览器二进制用 playwright 自带缓存（~/Library/Caches/ms-playwright）。
  * 断言：主题（dark/light/auto）、语言（zh/en）、音量行单行统一、连线渲染、
  *       设置弹层交互（切主题/语言 + 偏好服务端同步）、添加弹层、无页面 JS 错误。
@@ -38,7 +37,6 @@ async function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_MODULE_DIR,
     join(ROOT, 'node_modules'),
-    join(process.env.HOME || '', 'lab', 'weave', 'node_modules'),
   ].filter(Boolean);
   for (const dir of candidates) {
     try {
@@ -748,6 +746,30 @@ await page.keyboard.press('Escape');
   tf = await page.$eval('#field', el => el.style.transform);
   zl = (await page.textContent('#zoom-level')).trim();
   ok('[缩放] 重置 100%', zl === '100%' && tf === '', `${zl} '${tf}'`);
+  // audit F1 回归：#field 必须 transform-origin: 0 0。默认的 50% 50% 会让缩放从
+  // 视口中心发生 —— 放大后左上角内容被推到负坐标（scrollLeft 不能为负）永久不可达。
+  // 断言：a) transform-origin 落在左上角；b) 放大到 160% 后，滚动到 (0,0) 时
+  // 内容坐标 (0,0) 附近的点渲染在滚动容器原点（不在视口外）。
+  {
+    const origin = await page.$eval('#field', (el) => getComputedStyle(el).transformOrigin);
+    ok('[缩放] transform-origin 在左上角', /^0px 0px/.test(origin), origin);
+    for (let i = 0; i < 6; i++) await page.click('#zoom-in'); // 100% → 160%
+    await page.waitForTimeout(300);
+    const reach = await page.evaluate(() => {
+      const sc = document.querySelector('#canvas-scroll');
+      const field = document.querySelector('#field');
+      sc.scrollLeft = 0; sc.scrollTop = 0;
+      const sr = sc.getBoundingClientRect();
+      const fr = field.getBoundingClientRect();
+      // 原点在 0,0 时：scroll(0,0) 下 field 左上角与滚动容器左上角重合（≈0 偏差）；
+      // 原点在中心时：field 左上角被推到容器外左上方（明显为负）
+      return { dx: fr.left - sr.left, dy: fr.top - sr.top };
+    });
+    ok('[缩放] 放大后左上角内容仍可滚动到达', Math.abs(reach.dx) < 2 && Math.abs(reach.dy) < 2,
+      `dx=${reach.dx.toFixed(1)} dy=${reach.dy.toFixed(1)}（原点错在中心时为大负值）`);
+    await page.click('#zoom-level'); // 复位 100%，不影响后续用例
+    await page.waitForTimeout(200);
+  }
 
 // v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
 ok('[编辑] 撤销/重做按钮（工具条）', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);

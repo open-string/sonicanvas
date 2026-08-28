@@ -355,7 +355,11 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 
 #canvas-scroll { flex: 1; overflow: auto; position: relative; }
 #field {
-  position: relative; margin: 0; min-width: 100%; min-height: 100%;
+  /* transform-origin 必须是左上角：zoom.js 的滚动补偿（contentX = (cx + scrollLeft) / z0）、
+     小地图视口框、⌘F 居中、自动落点全都假设「缩放原点在内容 0,0」。节点是绝对定位、
+     不撑布局，#field 的布局盒≈视口大小，默认的 50% 50% 会让缩放从视口中心发生 ——
+     放大后左上角内容被推到负坐标（scrollLeft 不能为负）而永久不可达。 */
+  position: relative; margin: 0; min-width: 100%; min-height: 100%; transform-origin: 0 0;
   background-image: radial-gradient(var(--field-dot) 1px, transparent 1px);
   background-size: 26px 26px;
 }
@@ -476,6 +480,7 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
   display: flex; align-items: center; gap: 3px; direction: ltr;
   background: none; border: none; padding: 0; cursor: crosshair;
   font-family: var(--font); color: var(--text-3);
+  touch-action: none; /* 触屏拖线不被浏览器滚动接管（pointercancel 幽灵线之源，audit F5） */
 }
 .ports.pr-out .port { flex-direction: row; }
 .ports.pr-in .port { flex-direction: row-reverse; }
@@ -1024,6 +1029,12 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
   animation: sync-pulse 0.9s ease-in-out infinite; }
 #topbar .sync-dot[hidden] { display: none; }
 @keyframes sync-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+/* 断线徽标：SSE onerror 显示、hello 复位（daemon 挂掉时界面不再假装一切正常） */
+#topbar .conn-off { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  color: var(--danger, #e5484d); background: rgba(229, 72, 77, 0.12); border: 1px solid rgba(229, 72, 77, 0.35);
+  animation: sync-pulse 1.6s ease-in-out infinite; white-space: nowrap; }
+#topbar .conn-off[hidden] { display: none; }
 
 /* 空画布一键试听 */
 .canvas-empty .btn { margin-top: 10px; pointer-events: auto; } /* 空态容器 none 不挡画布，按钮单独可点 */

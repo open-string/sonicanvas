@@ -31,6 +31,7 @@ const state = {
   apps: [],
   selectedId: null,
   connected: false,
+  bootFailed: false, // loadAll 失败 → 失败页驻留（连上后由 SSE hello 清除）
   hardware: null,
   sysAudio: null,
   recordings: [],
@@ -210,15 +211,25 @@ function confirmModal({ title, body, confirmText, danger = true }) {
   });
 }
 
-async function doAction(fn) {
+async function doAction(fn, { rollback } = {}) {
   state.pending++;
   renderTopbar(); // 胶囊同步点亮（操作已受理、等待服务端回证）
   try {
     return await fn();
   } catch (err) {
+    // 乐观更新的回滚钩子（audit F6）：请求失败只弹 toast 不回滚的话，界面与服务端
+    // 会一直不一致到下一次恰好到来的快照（未生效配置上快照来得稀疏）
+    if (rollback) { try { rollback(err); } catch { /* 回滚自身失败不再级联 */ } }
     console.error(err); // 完整栈进控制台（toast 只显示一句话）
     reportGuiError(err); // 同时落 daemon 日志，便于用户反馈后离线排查
     toast(esc(err.message), { err: true });
+  } finally {
+    // 请求落定即消账（audit F3）：旧实现只在 SSE profiles 事件清零，而录音起停
+    // （recordings 事件）、设备音量、设为默认、失败请求、用户取消等一大批操作
+    // 不产生该事件 —— 同步点会永久脉冲到下一次无关的配置变更。HTTP 返回本身
+    // 就意味着服务端已受理并落库；profiles 回证到达时的清零保留作兜底。
+    state.pending = Math.max(0, state.pending - 1);
+    renderTopbar();
   }
 }
 
@@ -427,6 +438,10 @@ let renaming = false;
 let interactingUntil = 0;
 
 function render() {
+  // 启动失败页驻留：loadAll 失败后不再渲染主区 —— 旧行为里紧随其后的无条件 render()
+  // 因为没有 profile 而画出「创建第一个配置」引导页，把失败信息直接顶掉，用户面对
+  // 一排点了只报错的模板卡，完全不知道是 daemon 没起来（audit F2）
+  if (state.bootFailed) { renderTopbar(); return; }
   if (renaming || Date.now() < interactingUntil) {
     pendingRender = true;
     clearTimeout(render._t);
@@ -784,9 +799,11 @@ function minimapNavigate(e) {
   const up = () => {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up); // 触屏手势接管时同样收尾（audit F5）
 }
 
 /* 画布缩放 → web/lib/zoom.js（live binding：canvasZoom/setZoom/applyZoomDom/bindZoomWheel） */
@@ -805,6 +822,17 @@ function renderTopbar() {
       cap.appendChild(dot); // 容器级同步点：app 模式胶囊按钮隐藏（Profile 入菜单栏）后仍显示
     }
     dot.hidden = !(state.pending > 0);
+    // 断线徽标（audit F2）：state.connected 一直被维护但从没有 UI 读它 —— daemon
+    // 中途挂掉时界面看上去一切正常，唯一反馈是操作时的报错 toast
+    let off = cap.querySelector('.conn-off');
+    if (!off) {
+      off = document.createElement('span');
+      off.className = 'conn-off';
+      cap.appendChild(off);
+    }
+    off.textContent = t('topbar.offline');
+    off.title = t('topbar.offlineTitle');
+    off.hidden = state.connected !== false;
   }
   pushUiState(); // 菜单栏数据源（app 壳）：无壳时零开销直接返回
 }
@@ -1737,7 +1765,9 @@ document.addEventListener('focusin', (e) => {
   if (hit) activateFlow(hit);
 });
 document.addEventListener('focusout', (e) => {
-  if (e.target.closest?.('.flow-hit')) deactivateFlows();
+  // 焦点移入 tooltip（键盘去按「断开」）时保持显示 —— 无条件隐藏会让断开按钮
+  // 对键盘永不可达（audit F4 连带）
+  if (e.target.closest?.('.flow-hit') && !e.relatedTarget?.closest?.('#flow-tip')) deactivateFlows();
 });
 
 /* ---------------- 端口连线交互：拖拽 或 点击-点击 ---------------- */
@@ -2041,6 +2071,31 @@ document.addEventListener('pointerup', () => {
   const hits = marqueeHits(rect, fr);
   selection = { nodes: new Set([...base.nodes, ...hits.nodes]), edges: new Set([...base.edges, ...hits.edges]) };
   applySelection();
+});
+
+/* 指针序列被系统接管（触屏滚动/手势/告警窗抢焦点）时派发 pointercancel 而非
+ * pointerup —— 四个拖拽态都必须有清理路径，否则连线残留的临时线会在下一次触摸
+ * 移动时复活成幽灵线、框选矩形留在画布上、节点卡死在拖拽态（audit F5）。
+ * 语义 = 放弃本次操作：不提交任何变更，视觉状态从 state 重建。 */
+document.addEventListener('pointercancel', () => {
+  let dirty = false;
+  if (connectDrag) {
+    clearConnect();
+    connectDrag = null;
+  }
+  if (nodeDrag) {
+    nodeDrag.el.classList.remove('dragging');
+    if (nodeDrag.group) nodeDrag.group.forEach((g) => g.el.classList.remove('dragging'));
+    nodeDrag = null;
+    dragPointer = null;
+    if (edgeScrollRaf) { cancelAnimationFrame(edgeScrollRaf); edgeScrollRaf = 0; }
+    dirty = true; // 位置未持久化：从 state 重建卡片，回到拖拽前的落位
+  }
+  if (marquee) {
+    marquee.el?.remove();
+    marquee = null;
+  }
+  if (dirty) render();
 });
 
 /* 双击节点标题重命名（应用节点除外 —— 其名称即路由键，改名会改绑应用） */
@@ -3042,18 +3097,32 @@ const ACTIONS = {
     // 应用节点上层：默认输出开关（muteOriginal 翻转；与连线静音互不关联）
     const node = p.nodes.find((n) => n.id === el.dataset.node);
     if (node) {
-      node.ref.muteOriginal = !(node.ref.muteOriginal === true); // 乐观更新
+      const prev = node.ref.muteOriginal === true;
+      node.ref.muteOriginal = !prev; // 乐观更新（失败回滚）
       render();
-      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: node.ref.muteOriginal }));
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muteOriginal: node.ref.muteOriginal }),
+        { rollback: () => { node.ref.muteOriginal = prev; render(); } });
     }
   },
   'mute': async (el, p) => {
     const node = p.nodes.find((n) => n.id === el.dataset.node);
-    if (node) { node.params.muted = !node.params.muted; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muted: node.params.muted })); }
+    if (node) {
+      const prev = !!node.params.muted;
+      node.params.muted = !prev;
+      render();
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { muted: node.params.muted }),
+        { rollback: () => { node.params.muted = prev; render(); } });
+    }
   },
   'mono': async (el, p) => {
     const node = p.nodes.find((n) => n.id === el.dataset.node);
-    if (node) { node.params.mono = !node.params.mono; render(); await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { mono: node.params.mono })); }
+    if (node) {
+      const prev = !!node.params.mono;
+      node.params.mono = !prev;
+      render();
+      await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { mono: node.params.mono }),
+        { rollback: () => { node.params.mono = prev; render(); } });
+    }
   },
   'demo-listen': async (el, p) => {
     // 空画布一键试听：信号发生器 → 默认输出设备，连线并播放（第一条通路的教学捷径）
@@ -3150,6 +3219,15 @@ document.addEventListener('click', async (e) => {
     } else if (!clickedPort) {
       cancelSticky();
     }
+  } else if (clickedPort && e.detail === 0) {
+    // 键盘激活（Enter/Space 的合成 click：detail=0，无 pointerup 前奏）→ 进入
+    // sticky 连接模式。旧实现 sticky 只在 pointerup 里建立，端口渲染成可聚焦的
+    // 真 <button> 却对 Enter 毫无反应 —— 「点击-点击连线」对键盘用户不可用（audit F4）。
+    stickyPort = clickedPort;
+    stickyPort.classList.add('sticky');
+    highlightCompatible(stickyPort);
+    toast(t('toast.portSelected'));
+    return;
   }
 
   // 点击连线：绿线/红线统一 = 静音/恢复该音频流（删除走悬停「断开」按钮或 Delete 键）
@@ -3168,10 +3246,13 @@ document.addEventListener('click', async (e) => {
       setSelection({ nodes: new Set(), edges: new Set([g.dataset.edgeId]) });
       const edge = p?.edges.find((x) => x.id === g.dataset.edgeId);
       if (edge && p) {
-        edge.muted = !edge.muted; // 乐观更新（SSE 随后校准）
+        const prev = !!edge.muted;
+        edge.muted = !prev; // 乐观更新（失败回滚；SSE 随后校准）
         drawFlows();
-        await doAction(() => api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: edge.muted }));
-        toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted'));
+        await doAction(async () => {
+          await api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: edge.muted });
+          toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted')); // 成功才报（失败时只报错误）
+        }, { rollback: () => { edge.muted = prev; drawFlows(); } });
       }
     } else if (type === 'vsys' && p) {
       const node = p.nodes.find((n) => n.id === g.dataset.from);
@@ -3267,14 +3348,19 @@ async function toggleOriginal(node) {
  *  build(pid) 返回 { method?, url, body }；返回空则跳过本次写入（等价原来的 if (!p) return）。
  *  修复：pid 在输入时捕获（原先在定时器内 selectedProfile()）——卡片随渲染重建，旧定时器触发时
  *  用户可能已切换 profile，PATCH 会打到错误配置；现在闭包锁定编辑时的 profile。 */
-function debouncedPatch(el, ms, build) {
+function debouncedPatch(el, ms, build, { rollback } = {}) {
   const pid = selectedProfile()?.id; // 输入时锁定 profile（见上方修复说明）
   clearTimeout(el._t);
   el._t = setTimeout(async () => {
     const req = build(pid);
     if (!req) return;
-    await doAction(() => api(req.method || 'PATCH', req.url, req.body));
+    await doAction(() => api(req.method || 'PATCH', req.url, req.body), { rollback });
   }, ms);
+}
+
+/** 设备音量/静音乐观更新的失败回滚：以系统真实状态重建（拉一次 physical 快照）。 */
+function refetchPhysical() {
+  api('GET', '/api/physical?refresh=1').then((x) => { state.physical = x; render(); }).catch(() => {});
 }
 
 document.addEventListener('pointerdown', (e) => {
@@ -3305,7 +3391,8 @@ document.addEventListener('input', (e) => {
       if (scope === 'input') entry.inVolume = Number(el.value) / 100;
       else entry.outVolume = Number(el.value) / 100;
     }
-    debouncedPatch(el, 180, () => ({ method: 'POST', url: '/api/devices/control', body: { hwId, scope, volume: Number(el.value) / 100 } }));
+    debouncedPatch(el, 180, () => ({ method: 'POST', url: '/api/devices/control', body: { hwId, scope, volume: Number(el.value) / 100 } }),
+      { rollback: refetchPhysical });
     return;
   }
   if (el.dataset.action === 'plug-param') {
@@ -3589,9 +3676,12 @@ function connectSSE() {
   es.addEventListener('hello', async () => {
     state.connected = true;
     renderTopbar();
-    if (hadError) {
+    if (hadError || state.bootFailed) {
       hadError = false;
-      await loadAll().catch(() => {});
+      try {
+        await loadAll();
+        state.bootFailed = false; // 服务恢复：失败页解除驻留，正常渲染
+      } catch { /* 下次 hello 再试 */ }
       render();
     }
   });
@@ -4039,6 +4129,7 @@ async function boot() {
     await loadAll();
     state.connected = true;
   } catch (err) {
+    state.bootFailed = true; // render() 据此驻留失败页（SSE 重连成功后清除）
     $('#main').innerHTML = `<div class="empty"><div class="big">${t('boot.failTitle')}</div><div class="sub">${esc(err.message)}<br/><br/>${t('boot.failHint')}</div></div>`;
   }
   await syncPreferences(); // 服务端偏好覆盖本地缓存（失败静默沿用本地）
