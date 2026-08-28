@@ -9,6 +9,18 @@ import AudioUnit
 import Darwin
 import AVFoundation
 import AppKit // NSRunningApplication（进程是否为 .app —— collectAudioProcesses 的 isApp 标注）
+import os // os_unfair_lock（优先级捐赠 —— 电平累计锁在渲染线程上使用）
+
+/// os_unfair_lock 的堆封装（结构体直接存属性会被 Swift 拷贝，必须固定地址）。
+/// 与 NSLock 的区别在于优先级捐赠：渲染线程等锁时持锁的普通线程会被临时提升，
+/// 不会出现「快照线程持锁被抢占、实时线程干等」的优先级反转（audit C4）。
+final class UnfairLock: @unchecked Sendable {
+    private let p: UnsafeMutablePointer<os_unfair_lock>
+    init() { p = .allocate(capacity: 1); p.initialize(to: os_unfair_lock()) }
+    deinit { p.deinitialize(count: 1); p.deallocate() }
+    func lock() { os_unfair_lock_lock(p) }
+    func unlock() { os_unfair_lock_unlock(p) }
+}
 
 func die(_ msg: String) -> Never {
     let data = (msg + "\n").data(using: .utf8)!
@@ -602,6 +614,33 @@ final class FrameRing: @unchecked Sendable {
     var framesAvailable: Int {
         lock.lock(); let c = count; lock.unlock(); return c
     }
+
+    /// 丢弃全部积压（非主输出被提升为主时清残余延迟）。
+    func clear() {
+        lock.lock(); head = 0; tail = 0; count = 0; lock.unlock()
+    }
+
+    /// 预填静音垫底：新源/非主输出的 ring 从目标水位起步，避免起播阶段在零水位
+    /// 附近随机游走导致的频繁欠载补零（水位伺服只做 ±200ppm 的慢回中，救不了冷启动）。
+    func prefillSilence(_ frames: Int) {
+        guard frames > 0 else { return }
+        lock.lock()
+        let cap = buf.count / channels
+        let n = min(frames, cap - count)
+        if n > 0 {
+            // 静音即零 —— buf 初始为零且 pop 只在 count>0 时消费，直接推进 tail/count
+            var f = 0
+            while f < n {
+                let contiguous = min(n - f, cap - tail)
+                let base = tail * channels
+                for i in 0..<contiguous * channels { buf[base + i] = 0 }
+                tail = (tail + contiguous) % cap
+                f += contiguous
+            }
+            count += n
+        }
+        lock.unlock()
+    }
 }
 
 final class CoreSource {
@@ -624,15 +663,33 @@ final class CoreSource {
     var toneFreq: Double = 440
     var toneAmp: Float32 = 0.85
     var tonePhase: Double = 0
+    var pullScratch = [Float32]() // driveMix 拉流的复用缓冲（driveLock 串行化，无并发）
+    // 电平累计槽（meterLock 保护；取值即清零）——替代按 String 键的字典累计
+    var meterSums: [Double] = []
+    var meterN: Double = 0
+    // 健康监测：最后一次收到数据的 host time（IOProc 写、watchLoop 读；单调递增的
+    // 对齐 64 位写，撕裂风险可忽略）。聚合设备 master 失效后 IOProc 停摆，应用继续
+    // 出声但这一路永久无声 —— watchLoop 据此上报 source.stalled 让控制面重建。
+    var lastDataHostTime: UInt64 = 0
+    var stallReported = false
 
     init(key: String, kind: String, channels: Int) {
         self.key = key
         self.kind = kind
         self.channels = channels
-        self.ring = FrameRing(channels: channels, capacityFrames: 48000 * 2)
+        // 250ms 环 + 100ms 目标水位（watchLoop 伺服回中）。旧的 2s 容量只统计漂移
+        // 不纠正：快端延迟在长会话里单调涨到 2s，慢端每秒欠载补零。
+        self.ring = FrameRing(channels: channels, capacityFrames: kRingCapacityFrames)
         self.resampler = TapResampler()
+        if kind == "tap" || kind == "capture" {
+            ring.prefillSilence(kRingTargetFrames)
+        }
     }
 }
+
+/// ring 几何：容量 250ms / 伺服目标水位 100ms（@48k）。
+let kRingCapacityFrames = 12000
+let kRingTargetFrames = 4800
 
 final class CoreOutput {
     let key: String
@@ -642,12 +699,13 @@ final class CoreOutput {
     var unit: AudioUnit?
     var ioProc: AudioDeviceIOProcID?
     var isDriver = false
+    let popResampler = PopResampler() // 非主输出的取流端漂移补偿（主输出恒直通）
 
     init(key: String, hwId: AudioDeviceID, channels: Int) {
         self.key = key
         self.hwId = hwId
         self.channels = channels
-        self.ring = FrameRing(channels: channels, capacityFrames: 48000 * 2)
+        self.ring = FrameRing(channels: channels, capacityFrames: kRingCapacityFrames)
     }
 }
 
@@ -676,6 +734,20 @@ final class MixNode {
     var pluginError: String? // 加载失败原因（节点降级直通）
     var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int)] = []
 
+    // —— 渲染期状态（driveLock 串行化）——
+    // 预分配缓冲：渲染回调内零堆分配（parseGraph 按默认块长分配，超长块时按需增长一次）
+    var inScratch: [Float32] = []
+    var outScratch: [Float32] = []
+    var outValid = false // 本周期是否已产出（拓扑序防御：环破坏时读到 false 而非旧数据）
+    // 增益斜坡：目标值改变时在一个块内线性过渡（512 帧 ≈ 10.7ms），消除 fader 的
+    // zipper noise 与静音/取消静音的硬切咔哒。图重建时按节点键采纳旧值。
+    var gainSmoothed: Float32 = -1 // <0 = 未初始化（新节点直接落到目标值，不做起始斜坡）
+    var inputGainsSmoothed: [Float32] = []
+    // 电平累计槽（meterLock 保护；快照取值即清零）
+    var meterDevSums: [Double] = []
+    var meterOutSums: [Double] = []
+    var meterN: Double = 0
+
     init(key: String, kind: String, channels: Int, inChannels: Int, gain: Float32, muted: Bool, mono: Bool) {
         self.key = key
         self.kind = kind
@@ -685,6 +757,9 @@ final class MixNode {
         self.muted = muted
         self.mono = mono
     }
+
+    /// 本周期的目标增益（muted 也走斜坡 —— declick）。
+    var targetGain: Float32 { muted ? 0 : gain }
 }
 
 /// 节点图（已解析连线 + 拓扑序）。mix.set 原子替换。
@@ -740,7 +815,7 @@ final class RecordState {
         if shouldFlush { writer.async { self.flush() } }
     }
 
-    /// writer 队列（或 finish）调用：swap 缓冲 → 转 Int16 LE → 追加写。
+    /// writer 队列（或 finish）调用：swap 缓冲 → 转 Int16 LE → 追加写 → 回填头长度。
     private func flush() {
         ioLock.lock()
         let buf = pending; pending = []
@@ -759,23 +834,44 @@ final class RecordState {
         } catch {
             if writeError == nil { writeError = "\(error)" }
         }
+        // 每块回填一次长度（两次 4 字节 seek+write，都落在已缓存的首个 4K 页上）：
+        // 崩溃、断管 exit(3)、core.shutdown exit(0) 都不会走 finish，而长度为 0 的
+        // RIFF/data 头会让多数播放器把几十分钟完好的 PCM 判成空文件。
+        backfillHeader()
     }
 
-    /// 停止：排空缓冲 → 回填 RIFF/data 长度 → 关闭。返回 (frames, ms, error)。
-    func finish() -> (frames: Int, ms: Int, error: String?) {
-        writer.sync { self.flush() }
+    /// 把当前已写帧数写进 RIFF/data 长度字段。writer 队列或 finish 调用。
+    private func backfillHeader() {
         let dataBytes = UInt32(framesWritten) * UInt32(channels) * 2
         var riff = UInt32(36 + dataBytes).littleEndian
         var data = dataBytes.littleEndian
         do {
             try handle.seek(toOffset: 4); try handle.write(contentsOf: withUnsafeBytes(of: &riff) { Data($0) })
             try handle.seek(toOffset: 40); try handle.write(contentsOf: withUnsafeBytes(of: &data) { Data($0) })
-            try handle.close()
         } catch {
             if writeError == nil { writeError = "\(error)" }
         }
+    }
+
+    /// 停止：排空缓冲 → 回填 RIFF/data 长度 → 关闭。返回 (frames, ms, error)。
+    func finish() -> (frames: Int, ms: Int, error: String?) {
+        writer.sync {
+            self.flush()
+            self.backfillHeader() // pending 为空时 flush 早返回，这里补一次
+            try? self.handle.close()
+        }
         let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
         return (framesWritten, ms, writeError)
+    }
+
+    /// 进程退出路径调用（断管 / core.shutdown / 信号）：只排空与回填，不返回统计。
+    /// finish 是幂等的补集 —— 这里不关句柄，进程退出会关。
+    func salvage() {
+        writer.sync {
+            self.flush()
+            self.backfillHeader()
+            try? self.handle.synchronize()
+        }
     }
 }
 
@@ -785,17 +881,25 @@ final class CoreSession: @unchecked Sendable {
     var outputs: [String: CoreOutput] = [:]
     var graph = MixGraph(order: [])
     var records: [String: RecordState] = [:]
+    private var recordsByDevice: [String: [RecordState]] = [:] // 渲染路径按节点键取扇出（免每周期 filter/map 分配）
     private let lock = NSLock()
     private let emitLock = NSLock()
     private let driveLock = NSLock() // serializes driveMix (primary IOProc + fallback)
+    // 电平槽的锁：持有时间为微秒级（槽累加 / 快照偷换），os_unfair 有优先级捐赠。
+    // meterSnapshot 不再持 driveLock —— 旧实现每 100ms 在快照里持渲染锁构建字典，
+    // 是周期性的优先级反转窗口（audit C4）。
+    let meterLock = UnfairLock()
     private var running = true
-    var scratchPull = [Float32](repeating: 0, count: 4096 * 2)
     var scratchMix = [Float32](repeating: 0, count: 4096 * 2)
     var primaryOutput: CoreOutput?
 
-    // meter accumulators (reset every report window) — in/out 各自按通道累计
-    private var meterSources: [String: (sums: [Double], n: Double)] = [:]
-    private var meterDevices: [String: (devSums: [Double], outSums: [Double], n: Double)] = [:]
+    /// 异常退出前抢救所有进行中的录音：排空待写缓冲并回填 WAV 头长度。
+    /// finish 只在正常 record.stop 走 —— 断管 exit(3)、core.shutdown、SIGTERM 都
+    /// 曾直接退出，几十分钟的 PCM 完整躺在盘上却因头长度为 0 被播放器拒读。
+    func salvageAllRecordings() {
+        lock.lock(); let active = Array(records.values); lock.unlock()
+        for rec in active { rec.salvage() }
+    }
 
     func emit(_ obj: [String: Any]) {
         emitLock.lock()
@@ -816,7 +920,7 @@ final class CoreSession: @unchecked Sendable {
                     }
                     return true
                 }
-                if !ok { emitLock.unlock(); exit(3) } // parent closed the pipe
+                if !ok { emitLock.unlock(); salvageAllRecordings(); exit(3) } // parent closed the pipe
             }
         }
         emitLock.unlock()
@@ -936,24 +1040,42 @@ final class CoreSession: @unchecked Sendable {
             let bus = params["bus"] as? String ?? "device"
             let file = params["file"] as? String ?? "/tmp/wavway-rec.wav"
             let ch = (params["channels"] as? NSNumber)?.intValue ?? 2
+            // RecordState.init 做三次文件系统调用（create + open + 写 44B 头）。driveMix 进
+            // 渲染回调第一件事就是取这把 lock —— 在锁内建构造会让「点下录音」这一刻的
+            // 渲染回调等在一次磁盘写上（外置盘/APFS 快照/高负载下几毫秒到几十毫秒），
+            // 直接丢帧爆音。所以：锁外构造，构造完再短锁插表。
             lock.lock()
             let existing = records[key] != nil
-            if !existing {
-                do { records[key] = try RecordState(key: key, device: device, bus: bus, file: file, channels: ch) }
-                catch {
-                    lock.unlock()
-                    respond(id, result: [:], error: "\(error.localizedDescription)")
-                    return
-                }
-            }
             lock.unlock()
             if existing { respond(id, result: [:], error: "recording already active"); return }
+            let rec: RecordState
+            do { rec = try RecordState(key: key, device: device, bus: bus, file: file, channels: ch) }
+            catch {
+                respond(id, result: [:], error: "\(error.localizedDescription)")
+                return
+            }
+            lock.lock()
+            // 构造期间可能有并发 record.start 抢先插入了同一个 key
+            let raced = records[key] != nil
+            if !raced {
+                records[key] = rec
+                recordsByDevice[rec.device, default: []].append(rec)
+            }
+            lock.unlock()
+            if raced {
+                _ = rec.finish() // 丢弃这一份：关句柄并回填长度，不留半截文件
+                respond(id, result: [:], error: "recording already active"); return
+            }
             respond(id, result: ["key": key])
         case "record.stop":
             lock.lock()
             guard let key = params["key"] as? String, let rec = records.removeValue(forKey: key) else {
                 lock.unlock()
                 respond(id, result: [:], error: "no such recording"); return
+            }
+            if var list = recordsByDevice[rec.device] {
+                list.removeAll { $0 === rec }
+                if list.isEmpty { recordsByDevice.removeValue(forKey: rec.device) } else { recordsByDevice[rec.device] = list }
             }
             lock.unlock()
             let done = rec.finish() // 流式落盘收尾：排空 + 回填头长度
@@ -1005,6 +1127,7 @@ final class CoreSession: @unchecked Sendable {
         case "core.shutdown":
             stopPassiveMeters()
             running = false
+            salvageAllRecordings()
             respond(id, result: [:])
             exit(0)
         default:
@@ -1017,6 +1140,12 @@ final class CoreSession: @unchecked Sendable {
     private func parseGraph(_ params: [String: Any]) -> MixGraph {
         let nodesRaw = params["nodes"] as? [[String: Any]] ?? []
         let edgesRaw = params["edges"] as? [[String: Any]] ?? []
+        // 旧图节点表：滤波器状态与平滑增益按节点键采纳 —— 每次 mix.set 都新建
+        // BiquadState 意味着拖一下别处的音量就清零全部滤波器状态（可听瞬态咔哒）。
+        // 插件实例早就按节点键采纳复用（PluginInstanceCache），内置 DSP 同理。
+        lock.lock(); let oldGraph = graph; lock.unlock()
+        var oldByKey: [String: MixNode] = [:]
+        for n in oldGraph.order { oldByKey[n.key] = n }
         var byKey: [String: MixNode] = [:]
         var nodes: [MixNode] = []
         for n in nodesRaw {
@@ -1075,7 +1204,22 @@ final class CoreSession: @unchecked Sendable {
             } else {
                 node.bq = (1, 0, 0, 0, 0)
             }
-            node.biquads = (0..<node.channels).map { _ in BiquadState() }
+            // 采纳旧节点的渲染态：滤波器 z1/z2（音频线程独占写，交接后继续连续）与
+            // 平滑增益起点。系数变了也保留状态 —— 瞬态远小于清零重启。
+            if let old = oldByKey[node.key], old.kind == node.kind, old.channels == node.channels {
+                node.biquads = old.biquads
+                node.gainSmoothed = old.gainSmoothed
+                node.inputGainsSmoothed = old.inputGainsSmoothed
+            } else {
+                node.biquads = (0..<node.channels).map { _ in BiquadState() }
+            }
+            // 渲染缓冲预分配（默认块长；超长块在 driveMix 内一次性增长）
+            let cap = 4096
+            node.inScratch = [Float32](repeating: 0, count: cap * max(node.inChannels, 1))
+            node.outScratch = [Float32](repeating: 0, count: cap * node.channels)
+            // 槽形状与旧字典累计的最终形状一致（source 无输入侧、recorder 无输出侧）
+            node.meterDevSums = [Double](repeating: 0, count: node.kind == "source" ? 0 : node.inChannels)
+            node.meterOutSums = [Double](repeating: 0, count: node.kind == "recorder" ? 0 : node.channels)
             byKey[node.key] = node
             nodes.append(node)
         }
@@ -1135,14 +1279,14 @@ final class CoreSession: @unchecked Sendable {
     /// 按拓扑序执行节点图：源拉流 → 连线求和（多线进同一输入端口即混音）
     /// → 节点处理（gain/biquad）→ 终端扇出（硬件输出/录音）。
     /// Called from the primary output IOProc (audio thread) or the fallback thread.
-    /// 源拉流（source / soundcard 出侧共用）：ring/tone 取 frames 帧 → D 声道交错缓冲。
-    /// 计量点在 gain/mono 之前（pull 缓冲）：节点静音只哑化输出，电平条仍反映源信号。
-    private func pullSourceBuffer(node: MixNode, src: CoreSource, srcKey: String, frames: Int, D: Int, gain: Float32) -> [Float32] {
-        var outBuf = [Float32](repeating: 0, count: frames * D)
+    /// 源拉流（source / soundcard 出侧共用）：ring/tone 取 frames 帧 → 写入 node.outScratch
+    /// （D 声道交错）。计量点在 gain/mono 之前（pull 缓冲）：节点静音只哑化输出，电平条仍
+    /// 反映源信号。渲染路径零堆分配：pull 缓冲挂在源上复用、无 CoW（旧实现
+    /// `var pull = scratchPull` 在取指针时触发写时复制，预分配优化被整块击穿）。
+    private func pullSourceBuffer(node: MixNode, src: CoreSource, frames: Int, D: Int, gStart: Float32, gEnd: Float32) {
         let inSC = src.channels
-        if scratchPull.count < frames * inSC { scratchPull = [Float32](repeating: 0, count: frames * inSC) }
-        var pull = scratchPull
-        pull.withUnsafeMutableBufferPointer { bp in
+        if src.pullScratch.count < frames * inSC { src.pullScratch = [Float32](repeating: 0, count: frames * inSC) }
+        src.pullScratch.withUnsafeMutableBufferPointer { bp in
             if src.kind == "tone" {
                 for f in 0..<frames {
                     src.tonePhase += 2 * Double.pi * src.toneFreq / 48000.0
@@ -1153,162 +1297,239 @@ final class CoreSession: @unchecked Sendable {
                 src.ring.pop(into: bp.baseAddress!, frames: frames)
             }
         }
-        if node.mono {
-            for f in 0..<frames {
-                var s: Float32 = 0
-                for c in 0..<inSC { s += pull[f * inSC + c] }
-                s = s / Float32(inSC) * gain
-                for c in 0..<D { outBuf[f * D + c] = s }
+        let ramp = gStart != gEnd
+        let dg = ramp ? (gEnd - gStart) / Float32(frames) : 0
+        src.pullScratch.withUnsafeBufferPointer { pull in
+            node.outScratch.withUnsafeMutableBufferPointer { ob in
+                if node.mono {
+                    for f in 0..<frames {
+                        let g = ramp ? gStart + dg * Float32(f + 1) : gEnd
+                        var s: Float32 = 0
+                        for c in 0..<inSC { s += pull[f * inSC + c] }
+                        s = s / Float32(inSC) * g
+                        for c in 0..<D { ob[f * D + c] = s }
+                    }
+                } else {
+                    let n = min(inSC, D)
+                    for f in 0..<frames {
+                        let g = ramp ? gStart + dg * Float32(f + 1) : gEnd
+                        for c in 0..<n { ob[f * D + c] = pull[f * inSC + c] * g }
+                        for c in n..<D { ob[f * D + c] = 0 }
+                    }
+                }
             }
-        } else {
-            let n = min(inSC, D)
-            for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = pull[f * inSC + c] * gain } }
-        }
-        var prevS = meterSources[srcKey] ?? ([], 0)
-        while prevS.sums.count < D { prevS.sums.append(0) }
-        let mch = min(inSC, D)
-        var cnt = 0.0
-        for c in 0..<D {
-            var s = 0.0
-            if c < mch {
-                for f in 0..<frames { let v = Double(pull[f * inSC + c]); s += v * v; cnt += 1 }
+            // 源电平：与旧字典累计相同的形状与归一（sums[D]，n 按「帧×有值通道」计）
+            meterLock.lock()
+            if src.meterSums.count < D { src.meterSums.append(contentsOf: [Double](repeating: 0, count: D - src.meterSums.count)) }
+            let mch = min(inSC, D)
+            var cnt = 0.0
+            for c in 0..<mch {
+                var s = 0.0
+                for f in 0..<frames { let v = Double(pull[f * inSC + c]); s += v * v }
+                src.meterSums[c] += s
+                cnt += Double(frames)
             }
-            prevS.sums[c] += s
+            src.meterN += cnt
+            meterLock.unlock()
         }
-        meterSources[srcKey] = (prevS.sums, prevS.n + cnt)
-        return outBuf
     }
 
     func driveMix(frames: Int) {
         driveLock.lock()
         defer { driveLock.unlock() }
         lock.lock(); let g = graph; lock.unlock()
-        var outs: [String: [Float32]] = [:]
-        var outsCh: [String: Int] = [:]
+        // 渲染回调内零堆分配：所有节点缓冲在 parseGraph 预分配（超长块此处按需增长一次），
+        // 上游输出经 edgesIn 里的节点引用直读（不再有按 String 键的 outs 字典）。
+        for node in g.order {
+            node.outValid = false
+            if node.inScratch.count < frames * max(node.inChannels, 1) {
+                node.inScratch = [Float32](repeating: 0, count: frames * max(node.inChannels, 1))
+            }
+            if node.outScratch.count < frames * node.channels {
+                node.outScratch = [Float32](repeating: 0, count: frames * node.channels)
+            }
+        }
         for node in g.order {
             let D = node.channels
             let inCh = node.inChannels
-            let gain: Float32 = node.muted ? 0 : node.gain
+            // 增益斜坡：目标变化在本块内线性过渡（消 zipper noise / 静音咔哒）
+            let gEnd = node.targetGain
+            let gStart = node.gainSmoothed >= 0 ? node.gainSmoothed : gEnd
+            node.gainSmoothed = gEnd
+            let gRamp = gStart != gEnd
+            let gDelta = gRamp ? (gEnd - gStart) / Float32(frames) : 0
 
             // 1) 输入总线：按连线把上游输出声道累加到本节点输入声道
-            //    （mixer 的每输入端口音量 inputGains 在求和时应用 —— 缺省 1.0）
-            var inBuf = [Float32](repeating: 0, count: frames * max(inCh, 1))
+            //    （mixer 的每输入端口音量 inputGains 在求和时应用 —— 缺省 1.0，带斜坡）
             if inCh > 0 {
-                for e in node.edgesIn {
-                    guard let up = outs[e.from.key] else { continue }
-                    let uc = outsCh[e.from.key] ?? 1
-                    guard e.fromCh < uc, e.toCh < inCh else { continue }
-                    let uf = up.count / max(uc, 1)
-                    let n = min(frames, uf)
-                    let g: Float32 = e.toCh < node.inputGains.count ? node.inputGains[e.toCh] : 1
-                    if g == 1 {
-                        for f in 0..<n { inBuf[f * inCh + e.toCh] += up[f * uc + e.fromCh] }
-                    } else {
-                        for f in 0..<n { inBuf[f * inCh + e.toCh] += up[f * uc + e.fromCh] * g }
+                if node.inputGainsSmoothed.count != inCh {
+                    node.inputGainsSmoothed = (0..<inCh).map { $0 < node.inputGains.count ? node.inputGains[$0] : 1 }
+                }
+                node.inScratch.withUnsafeMutableBufferPointer { ib in
+                    for i in 0..<frames * inCh { ib[i] = 0 }
+                    for e in node.edgesIn {
+                        guard e.from.outValid else { continue }
+                        let uc = e.from.channels
+                        guard e.fromCh < uc, e.toCh < inCh else { continue }
+                        let pgEnd: Float32 = e.toCh < node.inputGains.count ? node.inputGains[e.toCh] : 1
+                        let pgStart = node.inputGainsSmoothed[e.toCh]
+                        e.from.outScratch.withUnsafeBufferPointer { up in
+                            if pgStart == pgEnd {
+                                if pgEnd == 1 {
+                                    for f in 0..<frames { ib[f * inCh + e.toCh] += up[f * uc + e.fromCh] }
+                                } else {
+                                    for f in 0..<frames { ib[f * inCh + e.toCh] += up[f * uc + e.fromCh] * pgEnd }
+                                }
+                            } else {
+                                let d = (pgEnd - pgStart) / Float32(frames)
+                                for f in 0..<frames { ib[f * inCh + e.toCh] += up[f * uc + e.fromCh] * (pgStart + d * Float32(f + 1)) }
+                            }
+                        }
                     }
                 }
+                for c in 0..<inCh { node.inputGainsSmoothed[c] = c < node.inputGains.count ? node.inputGains[c] : 1 }
             }
 
             // 2) 源节点：从 ring/tone 拉取恰好 frames 帧（欠载补零，时钟前进）
             if node.kind == "source" {
-                var outBuf = [Float32](repeating: 0, count: frames * D)
+                var pulled = false
                 if let srcKey = node.source {
                     // sources 由控制线程增删（tap 重启/设备增减），音频线程读取必须持锁
                     lock.lock()
                     let src = sources[srcKey]
                     lock.unlock()
                     if let src = src, !src.ended {
-                        outBuf = pullSourceBuffer(node: node, src: src, srcKey: srcKey, frames: frames, D: D, gain: gain)
+                        pullSourceBuffer(node: node, src: src, frames: frames, D: D, gStart: gStart, gEnd: gEnd)
+                        pulled = true
                     }
                 }
-                outs[node.key] = outBuf
-                outsCh[node.key] = D
-                accDeviceMeter(node.key, inBuf: nil, inCh: 0, outBuf: outBuf, outCh: D)
+                if !pulled {
+                    node.outScratch.withUnsafeMutableBufferPointer { ob in for i in 0..<frames * D { ob[i] = 0 } }
+                }
+                node.outValid = true
+                accDeviceMeter(node, inHasData: false, inCh: 0, outHasData: true, outCh: D, frames: frames)
                 continue
             }
 
             // 2.5) 双向声卡节点：出侧 = 采集源拉流（与 source 同语义，供下游连线拉取）；
             //      入侧 = 输入总线对齐增益后扇出到播放端点（与 sink 同语义）
             if node.kind == "soundcard" {
-                var outBuf = [Float32](repeating: 0, count: frames * D)
+                var pulled = false
                 if let srcKey = node.source {
                     lock.lock()
                     let src = sources[srcKey]
                     lock.unlock()
                     if let src = src, !src.ended {
-                        outBuf = pullSourceBuffer(node: node, src: src, srcKey: srcKey, frames: frames, D: D, gain: gain)
+                        pullSourceBuffer(node: node, src: src, frames: frames, D: D, gStart: gStart, gEnd: gEnd)
+                        pulled = true
                     }
                 }
+                if !pulled {
+                    node.outScratch.withUnsafeMutableBufferPointer { ob in for i in 0..<frames * D { ob[i] = 0 } }
+                }
                 if !node.muted, inCh > 0, let tKey = node.target {
-                    var playBuf = [Float32](repeating: 0, count: frames * D)
-                    let n = min(inCh, D)
-                    for f in 0..<frames { for c in 0..<n { playBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }
                     lock.lock()
                     let target = outputs[tKey]
                     lock.unlock()
-                    if let target = target { pushToOutput(target, buf: playBuf, ch: D, frames: frames) }
+                    if let target = target {
+                        // 入侧增益（带斜坡）就地作用到 scratchMix 装载路径
+                        pushToOutput(target, buf: node.inScratch, ch: inCh, frames: frames, gStart: gStart, gEnd: gEnd, outCh: D)
+                    }
                 }
-                outs[node.key] = outBuf
-                outsCh[node.key] = D
-                accDeviceMeter(node.key, inBuf: inCh > 0 ? inBuf : nil, inCh: inCh, outBuf: outBuf, outCh: D)
+                node.outValid = true
+                accDeviceMeter(node, inHasData: inCh > 0, inCh: inCh, outHasData: true, outCh: D, frames: frames)
                 continue
             }
 
             // 3) 处理 / 终端节点
-            var outBuf = [Float32]()
             var hasOut = false
             if node.kind == "recorder" {
-                // 录音机：输入总线直接落盘（records 由控制线程增删，读取持锁）
+                // 录音机：输入总线直接落盘（recordsByDevice 由控制线程维护，读取持锁；
+                // 免掉旧实现每周期的 values.filter{}.map{} 闭包分配）
                 lock.lock()
-                let active = records.values.filter { $0.device == node.key }.map { $0 }
+                let active = recordsByDevice[node.key]
                 lock.unlock()
-                for rec in active { rec.enqueue(inBuf, frames: frames, inCh: inCh) }
+                if let active = active {
+                    for rec in active { rec.enqueue(node.inScratch, frames: frames, inCh: inCh) }
+                }
             } else if node.kind == "filter" {
-                outBuf = [Float32](repeating: 0, count: frames * D)
                 let n = min(inCh, D)
-                for c in 0..<n {
-                    guard c < node.biquads.count else { continue }
-                    let st = node.biquads[c]
-                    let base = c
-                    for f in 0..<frames {
-                        let x = inBuf[f * max(inCh, 1) + base] * gain
-                        let y = node.bq.b0 * x + st.z1
-                        st.z1 = node.bq.b1 * x - node.bq.a1 * y + st.z2
-                        st.z2 = node.bq.b2 * x - node.bq.a2 * y
-                        outBuf[f * D + c] = y
+                node.inScratch.withUnsafeBufferPointer { ib in
+                    node.outScratch.withUnsafeMutableBufferPointer { ob in
+                        for i in 0..<frames * D { ob[i] = 0 }
+                        for c in 0..<n {
+                            guard c < node.biquads.count else { continue }
+                            let st = node.biquads[c]
+                            for f in 0..<frames {
+                                let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                                let x = ib[f * max(inCh, 1) + c] * gf
+                                let y = node.bq.b0 * x + st.z1
+                                st.z1 = node.bq.b1 * x - node.bq.a1 * y + st.z2
+                                st.z2 = node.bq.b2 * x - node.bq.a2 * y
+                                ob[f * D + c] = y
+                            }
+                        }
                     }
                 }
                 hasOut = true
             } else if node.kind == "plugin" {
-                // CLAP 插件：交错 → 平面 → plugin.process → 交错（后增益；失败直通）
-                outBuf = [Float32](repeating: 0, count: frames * D)
+                // 插件：交错 → 平面 → plugin.process → 交错。增益改为宿主侧后置斜坡
+                // （processBlock 传 1.0）—— 数学等价于旧的插件内后增益，但可逐帧过渡。
                 if let inst = node.pluginInst {
-                    inBuf.withUnsafeBufferPointer { inPtr in
-                        outBuf.withUnsafeMutableBufferPointer { outPtr in
+                    node.inScratch.withUnsafeBufferPointer { inPtr in
+                        node.outScratch.withUnsafeMutableBufferPointer { outPtr in
                             inst.processBlock(inBuf: inCh > 0 ? inPtr.baseAddress : nil, inCh: inCh,
-                                              outBuf: outPtr.baseAddress!, outCh: D, frames: frames, gain: gain)
+                                              outBuf: outPtr.baseAddress!, outCh: D, frames: frames, gain: 1.0)
+                        }
+                    }
+                    if gRamp || gEnd != 1.0 {
+                        node.outScratch.withUnsafeMutableBufferPointer { ob in
+                            for f in 0..<frames {
+                                let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                                for c in 0..<D { ob[f * D + c] *= gf }
+                            }
                         }
                     }
                 } else {
                     let n = min(inCh, D)
-                    for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }
+                    node.inScratch.withUnsafeBufferPointer { ib in
+                        node.outScratch.withUnsafeMutableBufferPointer { ob in
+                            for i in 0..<frames * D { ob[i] = 0 }
+                            for f in 0..<frames {
+                                let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                                for c in 0..<n { ob[f * D + c] = ib[f * max(inCh, 1) + c] * gf }
+                            }
+                        }
+                    }
                 }
                 hasOut = true
             } else if node.kind == "mixer" {
                 // mixer：全部输入声道求和 → 输出总线（配合 inputGains = N 路 fader 的混音台）
-                outBuf = [Float32](repeating: 0, count: frames * D)
                 let inC = max(inCh, 1)
-                for f in 0..<frames {
-                    var s: Float32 = 0
-                    for c in 0..<inCh { s += inBuf[f * inC + c] }
-                    for c in 0..<D { outBuf[f * D + c] = s * gain }
+                node.inScratch.withUnsafeBufferPointer { ib in
+                    node.outScratch.withUnsafeMutableBufferPointer { ob in
+                        for f in 0..<frames {
+                            let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                            var s: Float32 = 0
+                            for c in 0..<inCh { s += ib[f * inC + c] }
+                            s *= gf
+                            for c in 0..<D { ob[f * D + c] = s }
+                        }
+                    }
                 }
                 hasOut = true
             } else {
                 // virtual / sink：声道对齐 + 增益
-                outBuf = [Float32](repeating: 0, count: frames * D)
                 let n = min(inCh, D)
-                for f in 0..<frames { for c in 0..<n { outBuf[f * D + c] = inBuf[f * max(inCh, 1) + c] * gain } }
+                node.inScratch.withUnsafeBufferPointer { ib in
+                    node.outScratch.withUnsafeMutableBufferPointer { ob in
+                        for i in 0..<frames * D { ob[i] = 0 }
+                        for f in 0..<frames {
+                            let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                            for c in 0..<n { ob[f * D + c] = ib[f * max(inCh, 1) + c] * gf }
+                        }
+                    }
+                }
                 hasOut = true
             }
 
@@ -1319,49 +1540,65 @@ final class CoreSession: @unchecked Sendable {
                     let target = outputs[tKey]
                     lock.unlock()
                     if let target = target {
-                        pushToOutput(target, buf: outBuf, ch: D, frames: frames)
+                        pushToOutput(target, buf: node.outScratch, ch: D, frames: frames)
                     }
                 }
             }
-            if hasOut {
-                outs[node.key] = outBuf
-                outsCh[node.key] = D
-            }
-            accDeviceMeter(node.key, inBuf: inCh > 0 ? inBuf : nil, inCh: inCh, outBuf: hasOut ? outBuf : nil, outCh: hasOut ? D : 0)
+            node.outValid = hasOut
+            accDeviceMeter(node, inHasData: inCh > 0, inCh: inCh, outHasData: hasOut, outCh: hasOut ? D : 0, frames: frames)
         }
     }
 
-    private func accDeviceMeter(_ key: String, inBuf: [Float32]?, inCh: Int, outBuf: [Float32]?, outCh: Int) {
-        var prev = meterDevices[key] ?? ([], [], 0)
-        while prev.devSums.count < inCh { prev.devSums.append(0) }
-        while prev.outSums.count < outCh { prev.outSums.append(0) }
-        if let ib = inBuf, inCh > 0 {
-            for c in 0..<inCh {
-                var s = 0.0
-                for f in 0..<ib.count / max(inCh, 1) { let v = Double(ib[f * inCh + c]); s += v * v }
-                prev.devSums[c] += s
+    /// 电平累计：写入节点上的固定槽（meterLock 微秒级短持）。
+    private func accDeviceMeter(_ node: MixNode, inHasData: Bool, inCh: Int, outHasData: Bool, outCh: Int, frames: Int) {
+        meterLock.lock()
+        if inHasData, inCh > 0, node.meterDevSums.count >= inCh {
+            node.inScratch.withUnsafeBufferPointer { ib in
+                for c in 0..<inCh {
+                    var s = 0.0
+                    for f in 0..<frames { let v = Double(ib[f * inCh + c]); s += v * v }
+                    node.meterDevSums[c] += s
+                }
             }
         }
-        if let ob = outBuf, outCh > 0 {
-            for c in 0..<outCh {
-                var s = 0.0
-                for f in 0..<ob.count / max(outCh, 1) { let v = Double(ob[f * outCh + c]); s += v * v }
-                prev.outSums[c] += s
+        if outHasData, outCh > 0, node.meterOutSums.count >= outCh {
+            node.outScratch.withUnsafeBufferPointer { ob in
+                for c in 0..<outCh {
+                    var s = 0.0
+                    for f in 0..<frames { let v = Double(ob[f * outCh + c]); s += v * v }
+                    node.meterOutSums[c] += s
+                }
             }
         }
-        let n = Double(max(inCh > 0 ? inBuf!.count / max(inCh, 1) : 0, outCh > 0 ? outBuf!.count / max(outCh, 1) : 0))
-        meterDevices[key] = (prev.devSums, prev.outSums, prev.n + n)
+        let n = Double(max(inHasData && inCh > 0 ? frames : 0, outHasData && outCh > 0 ? frames : 0))
+        node.meterN += n
+        meterLock.unlock()
     }
 
-    private func pushToOutput(_ target: CoreOutput, buf: [Float32], ch: Int, frames: Int) {
-        if scratchMix.count < frames * target.channels { scratchMix = [Float32](repeating: 0, count: frames * target.channels) }
-        var mixed = scratchMix
-        let n = min(ch, target.channels)
-        for f in 0..<frames {
-            for c in 0..<target.channels { mixed[f * target.channels + c] = 0 }
-            for c in 0..<n { mixed[f * target.channels + c] = buf[f * ch + c] }
+    private func pushToOutput(_ target: CoreOutput, buf: [Float32], ch: Int, frames: Int,
+                              gStart: Float32 = 1, gEnd: Float32 = 1, outCh: Int = 0) {
+        let tc = target.channels
+        if scratchMix.count < frames * tc { scratchMix = [Float32](repeating: 0, count: frames * tc) }
+        // soundcard 入侧：buf 是 inScratch（inCh 交错），先对齐到 outCh 再套增益斜坡；
+        // 常规路径 gStart==gEnd==1、outCh==0，走纯对齐拷贝
+        let srcCh = ch
+        let n = min(outCh > 0 ? min(srcCh, outCh) : srcCh, tc)
+        let ramp = gStart != gEnd
+        let d = ramp ? (gEnd - gStart) / Float32(frames) : 0
+        scratchMix.withUnsafeMutableBufferPointer { mp in
+            buf.withUnsafeBufferPointer { bp in
+                for f in 0..<frames {
+                    let g = ramp ? gStart + d * Float32(f + 1) : gEnd
+                    for c in 0..<tc { mp[f * tc + c] = 0 }
+                    if g == 1 {
+                        for c in 0..<n { mp[f * tc + c] = bp[f * srcCh + c] }
+                    } else {
+                        for c in 0..<n { mp[f * tc + c] = bp[f * srcCh + c] * g }
+                    }
+                }
+            }
         }
-        target.ring.push(mixed, frames: frames)
+        target.ring.push(scratchMix, frames: frames)
     }
 
     private func reportMeters() {
@@ -1467,31 +1704,52 @@ final class CoreSession: @unchecked Sendable {
     /// 形状：sources:{key:{rms, ch:[…]}}、devices:{key:{device:{rms,ch}, output:{rms,ch}}}
     /// （ch = 每通道 RMS —— GUI 电平条按通道显示）
     func meterSnapshot() -> [String: Any] {
-        driveLock.lock()
-        defer { driveLock.unlock() }
+        // 不再持 driveLock（旧实现每 100ms 在这里持渲染锁建字典 + 开方 —— NSLock 无
+        // 优先级继承，负载下是周期性的细碎爆音源）。改为 meterLock 短持偷值：先在锁内
+        // 把各槽的累计值拷出并清零（微秒级），字典与开方全部在锁外做。
+        lock.lock()
+        let g = graph
+        let srcRefs = Array(sources.values)
+        lock.unlock()
+
+        var srcRaw: [(key: String, sums: [Double], n: Double)] = []
+        var devRaw: [(key: String, devSums: [Double], outSums: [Double], n: Double)] = []
+        meterLock.lock()
+        for src in srcRefs where src.meterN > 0 {
+            srcRaw.append((src.key, src.meterSums, src.meterN))
+            for i in src.meterSums.indices { src.meterSums[i] = 0 }
+            src.meterN = 0
+        }
+        for node in g.order {
+            devRaw.append((node.key, node.meterDevSums, node.meterOutSums, node.meterN))
+            for i in node.meterDevSums.indices { node.meterDevSums[i] = 0 }
+            for i in node.meterOutSums.indices { node.meterOutSums[i] = 0 }
+            node.meterN = 0
+        }
+        meterLock.unlock()
+
         var srcs: [String: Any] = [:]
-        for (k, v) in meterSources {
+        for v in srcRaw {
             let n = max(v.n, 1)
             var total = 0.0
             for s in v.sums { total += s }
             let ch = v.sums.map { ($0 / n).squareRoot() }
-            srcs[k] = ["rms": (total / (n * Double(max(v.sums.count, 1)))).squareRoot(), "ch": ch]
+            srcs[v.key] = ["rms": (total / (n * Double(max(v.sums.count, 1)))).squareRoot(), "ch": ch]
         }
         var devs: [String: Any] = [:]
-        for (k, v) in meterDevices {
+        for v in devRaw {
             let n = max(v.n, 1)
             var devTotal = 0.0
             for s in v.devSums { devTotal += s }
             var outTotal = 0.0
             for s in v.outSums { outTotal += s }
-            devs[k] = [
+            devs[v.key] = [
                 "device": ["rms": v.devSums.isEmpty ? 0 : (devTotal / (n * Double(v.devSums.count))).squareRoot(),
                            "ch": v.devSums.map { ($0 / n).squareRoot() }],
                 "output": ["rms": v.outSums.isEmpty ? 0 : (outTotal / (n * Double(v.outSums.count))).squareRoot(),
                            "ch": v.outSums.map { ($0 / n).squareRoot() }],
             ]
         }
-        meterSources = [:]; meterDevices = [:]
         // 被动输入电平（设备被外部录音）：ambient:{ "hwId": {rms, ch[]} }，取值即清零
         CoreSession.passiveSLock.lock()
         var ambient: [String: Any] = [:]
@@ -1591,15 +1849,39 @@ final class CoreSession: @unchecked Sendable {
         }
     }
 
+    /// 时钟漂移伺服（audit C1）：按 ring 水位微调重采样比。围绕 100ms 目标水位、
+    /// ±10ms 死区、最大 ±200ppm（0.35 音分，不可闻）；比例式 —— 稳态下恰好抵消晶振差
+    /// （100ppm 漂移的平衡水位偏移约 ±50ms，仍在 250ms 环内，欠载/过载双双归零）。
+    private func servoScale(level: Int) -> Double {
+        let err = Double(level - kRingTargetFrames)
+        if abs(err) < 480 { return 1.0 } // 死区 10ms
+        let c = max(-1.0, min(1.0, err / Double(kRingTargetFrames))) * 0.0002
+        return 1.0 + c
+    }
+
     func watchLoop() {
         installAmbientListeners()
         var lastActive: Set<Int32> = []
         var hundredMs = 0
+        var timebase = mach_timebase_info(numer: 0, denom: 0)
+        mach_timebase_info(&timebase)
+        let ticksPerSec = Double(timebase.denom) / Double(timebase.numer) * 1_000_000_000.0
         while running {
             Thread.sleep(forTimeInterval: 0.1)
             hundredMs += 1
-            lock.lock(); let hasOutput = !outputs.isEmpty; lock.unlock()
+            lock.lock()
+            let hasOutput = !outputs.isEmpty
+            let srcRefs = Array(sources.values)
+            let outRefs = Array(outputs.values)
+            lock.unlock()
             if hasOutput { reportMeters() } // IOProc-driven mixing has no timer to do it
+            // 漂移伺服：源在推流端（重采样比）、非主输出在取流端（微重采样）回中水位
+            for s in srcRefs where s.kind != "tone" {
+                s.resampler.setServoScale(servoScale(level: s.ring.framesAvailable))
+            }
+            for o in outRefs where !o.isDriver {
+                o.popResampler.setScale(servoScale(level: o.ring.framesAvailable))
+            }
             // 环境巡检：属性变化立即触发；否则 500ms 例行差分（捕捉 per-app 播放/录音标志翻转）
             if ambientDirty || hundredMs % 5 == 0 {
                 ambientDirty = false
@@ -1612,6 +1894,7 @@ final class CoreSession: @unchecked Sendable {
             lock.lock()
             let tapSources = sources.values.filter { $0.kind == "tap" }.map { $0 }
             lock.unlock()
+            let now = mach_absolute_time()
             for s in tapSources {
                 live.insert(s.pid)
                 do {
@@ -1621,6 +1904,20 @@ final class CoreSession: @unchecked Sendable {
                         s.ended = true
                         emit(["event": "source.ended", "data": ["key": s.key, "pid": s.pid, "reason": "process-gone"]])
                     }
+                }
+                // 聚合健康（audit C8）：tap 的私有聚合以创建时的默认输出为 master，
+                // master 切换/消失（AirPods 断开最典型）后 IOProc 停摆 —— 应用继续出声、
+                // wavway 这一路永久无声。进程存活检查抓不到它；按「持续 3 秒零回调」上报，
+                // 控制面收到 source.stalled 重建 tap。
+                if !s.ended, s.lastDataHostTime > 0, !s.stallReported {
+                    let idleSec = Double(now &- s.lastDataHostTime) / ticksPerSec
+                    if idleSec > 3.0 {
+                        s.stallReported = true
+                        emit(["event": "source.stalled", "data": ["key": s.key, "pid": s.pid, "idleSec": Int(idleSec)]])
+                    }
+                } else if s.stallReported, s.lastDataHostTime > 0,
+                          Double(now &- s.lastDataHostTime) / ticksPerSec < 1.0 {
+                    s.stallReported = false // 自愈（master 恢复）：允许下次再报
                 }
             }
             _ = lastActive; lastActive = live
@@ -1778,7 +2075,13 @@ extension CoreSession {
         out.unit = unit
         lock.lock()
         let hadDriver = outputs.values.contains { $0.isDriver }
-        if !hadDriver { out.isDriver = true; primaryOutput = out }
+        if !hadDriver {
+            out.isDriver = true; primaryOutput = out
+        } else {
+            // 非主输出：预填目标水位的静音垫底 —— 否则水位在零附近随机游走、频繁欠载
+            // 补零；伺服只做 ±200ppm 慢回中，冷启动救不了（audit C1）
+            out.ring.prefillSilence(kRingTargetFrames)
+        }
         outputs[key] = out
         lock.unlock()
         emit(["event": "log", "data": ["msg": "output \(key) hw \(hwId) \(channels)ch\(out.isDriver ? " [driver]" : "")"]])
@@ -1822,6 +2125,9 @@ extension CoreSession {
         if out.isDriver || primaryOutput === out {
             primaryOutput = outputs.values.first
             primaryOutput?.isDriver = true
+            // 被提升的输出从此与图同回调推拉：清掉伺服垫底的积压，不然这段水位
+            // 变成主输出上的固定附加延迟
+            primaryOutput?.ring.clear()
         }
         lock.unlock()
         emit(["event": "log", "data": ["msg": "output \(key) stopped"]])
@@ -1861,8 +2167,9 @@ func coreSourceInput(_ src: CoreSource, _ input: UnsafePointer<AudioBufferList>)
             for f in 0..<frames { interleaved[f * channels + c] = p[f] }
         }
     }
+    src.lastDataHostTime = mach_absolute_time() // watchLoop 健康监测（聚合 master 失效即停摆）
     var out = interleaved
-    if abs(src.inRate - 48000) > 0.5 {
+    if src.resampler.shouldRun(inRate: src.inRate, outRate: 48000) {
         out = src.resampler.process(interleaved, frames: frames, channels: channels, fromRate: src.inRate, toRate: 48000)
     }
     // adapt channel count to the ring's channel count (2)
@@ -1900,9 +2207,10 @@ let coreCaptureCallback: @convention(c) (
 // convenience wrapper: build a pseudo interleaved payload and feed coreSourceInput
 func coreSourceInput(_ src: CoreSource, withList chunk: [Float32], channels: Int) {
     // capture 以设备原生采样率开流（如 MacBook 麦克风 44.1k）→ 统一重采样到 48k 图
+    src.lastDataHostTime = mach_absolute_time()
     var out = chunk
     let frames = chunk.count / channels
-    if abs(src.inRate - 48000) > 0.5 {
+    if src.resampler.shouldRun(inRate: src.inRate, outRate: 48000) {
         out = src.resampler.process(chunk, frames: frames, channels: channels, fromRate: src.inRate, toRate: 48000)
     }
     src.ring.push(out, frames: out.count / channels)
@@ -1931,7 +2239,12 @@ let coreRenderCallback: @convention(c) (
         if let data = b.mData, b.mDataByteSize > 0 {
             let frames = Int(b.mDataByteSize) / (4 * out.channels)
             data.assumingMemoryBound(to: Float32.self).withMemoryRebound(to: Float32.self, capacity: frames * out.channels) { p in
-                out.ring.pop(into: p, frames: frames)
+                // 非主输出按自己的设备时钟消费，与推图的主时钟有 30–100ppm 常态晶振差：
+                // 伺服介入后走微重采样（水位回中），否则原始直通。主输出恒直通
+                //（生产与消费同回调，无漂移）。
+                if out.isDriver || !out.popResampler.popResampled(from: out.ring, into: p, frames: frames, channels: out.channels) {
+                    out.ring.pop(into: p, frames: frames)
+                }
             }
         }
     }
@@ -2053,6 +2366,16 @@ func runCore() {
     let session = CoreSession()
     coreSessionRef = session
     FileHandle.standardError.write("ww-audio core: ready (JSON lines on stdin/stdout)\n".data(using: .utf8)!)
+    // SIGTERM/SIGINT：抢救录音（回填 WAV 头）再退。signal handler 内做文件 IO 不是
+    // async-signal-safe —— 经 DispatchSource 转到队列上处理。
+    signal(SIGTERM, SIG_IGN)
+    signal(SIGINT, SIG_IGN)
+    let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    sigTerm.setEventHandler { session.salvageAllRecordings(); exit(0) }
+    sigTerm.resume()
+    let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+    sigInt.setEventHandler { session.salvageAllRecordings(); exit(0) }
+    sigInt.resume()
     let mixThread = Thread { session.mixLoop() }
     mixThread.name = "wavway-mix"; mixThread.start()
     let watchThread = Thread { session.watchLoop() }
@@ -2067,7 +2390,7 @@ func runCore() {
             if errno == EINTR { continue }
             break
         }
-        if n == 0 { exit(0) } // stdin closed: controlling daemon is gone
+        if n == 0 { session.salvageAllRecordings(); exit(0) } // stdin closed: controlling daemon is gone
         buffer.append(buf, count: n)
         while let nl = buffer.firstIndex(of: 0x0A) {
             let lineData = buffer[buffer.startIndex..<nl]
@@ -2113,7 +2436,16 @@ func runGraphSelftest() {
         session.driveMix(frames: frames)
         if t == 0 && getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] first tick done\n".data(using: .utf8)!) }
     }
-    let snap = session.meterSnapshot()
+    // reapply：同一张图再 mix.set 一次（模拟拖参数滑杆触发的重编译），继续跑几拍。
+    // 配合输出的 pluginInstancesCreated 断言插件实例被采纳复用而非重建 ——
+    // AU 身份串曾两处生成不一致（"au|#…" vs "au|…"），缓存命中恒 false，每次调参
+    // 都重建实例、混响尾清零（audit P3 的回归测试钩子）。
+    if obj["reapply"] as? Bool == true {
+        _ = session.applyGraphParams(params)
+        for _ in 0..<10 { session.driveMix(frames: frames) }
+    }
+    var snap = session.meterSnapshot()
+    snap["pluginInstancesCreated"] = PluginInstanceCache.shared.created
     if let out = try? JSONSerialization.data(withJSONObject: snap) {
         FileHandle.standardOutput.write(out)
     }
@@ -2407,38 +2739,140 @@ final class TapResampler: @unchecked Sendable {
     var pos: Double = 0 // absolute position within the (virtual) continuous input stream
     var consumed: Double = 0 // input frames consumed so far (integer boundary bookkeeping)
     let lock = NSLock()
+    //	时钟漂移伺服：watchLoop 按 ring 水位微调（1±200ppm），乘在 step 上。
+    //	一旦偏离过 1.0 就保持 engaged —— 48k 源的旁路直通与重采样之间来回切换会因
+    //	相位簿记重置产生咔哒；engaged 后即使回到 1.0（step 恒 1、frac 恒定）数值上也
+    //	等于直通，且相位连续。
+    private var servoScale: Double = 1.0
+    private var engaged = false
+
+    func setServoScale(_ s: Double) {
+        lock.lock()
+        servoScale = s
+        if s != 1.0 { engaged = true }
+        lock.unlock()
+    }
+
+    /// 源回调据此决定是否走重采样：非 48k 恒走；48k 源在伺服首次介入后粘住。
+    func shouldRun(inRate: Float64, outRate: Float64) -> Bool {
+        if abs(inRate - outRate) > 0.5 { return true }
+        lock.lock(); let e = engaged; lock.unlock()
+        return e
+    }
 
     func reset(channels: Int) {
         lock.lock(); lastFrame = [Float32](repeating: 0, count: channels); pos = 0; consumed = 0; lock.unlock()
     }
 
     /// Seamless linear-interpolation resample; keeps phase continuity across calls.
+    /// 逐帧 Array 切片版本每输出帧两次堆分配（每源每秒近十万次小分配）——现在整块
+    /// 预分配一次，循环内只做指针索引。
     func process(_ input: [Float32], frames: Int, channels: Int, fromRate: Float64, toRate: Float64) -> [Float32] {
         lock.lock(); defer { lock.unlock() }
         if lastFrame.count != channels { lastFrame = [Float32](repeating: 0, count: channels); pos = consumed }
-        // virtual stream: [lastFrame] ++ input ; read positions pos..pos+step*... 
-        let step = fromRate / toRate
+        // virtual stream: [lastFrame] ++ input ; read positions pos..pos+step*...
+        let step = (fromRate / toRate) * servoScale
         let base = consumed // position of input[0] in the virtual stream
-        var out: [Float32] = []
-        out.reserveCapacity(Int(Double(frames) * toRate / fromRate) * channels + channels)
-        var read = pos
         let end = base + Double(frames) - 1.0 // last available virtual index
-        while read < end {
-            let idx = read - base
-            let i0 = Int(floor(idx))
-            let frac = Float32(idx - Double(i0))
-            let a: [Float32]
-            let b: [Float32]
-            if i0 < 0 { a = lastFrame; b = input.prefix(channels).map { $0 } }
-            else { a = Array(input[(i0 * channels)..<((i0 + 1) * channels)]); b = (i0 + 1) < frames ? Array(input[((i0 + 1) * channels)..<((i0 + 2) * channels)]) : a }
-            for c in 0..<channels { out.append(a[c] + (b[c] - a[c]) * frac) }
-            read += step
+        var outFrames = pos < end ? Int(ceil((end - pos) / step)) : 0
+        var out = [Float32](repeating: 0, count: outFrames * channels)
+        var read = pos
+        var w = 0
+        input.withUnsafeBufferPointer { ip in
+            lastFrame.withUnsafeBufferPointer { lp in
+                out.withUnsafeMutableBufferPointer { op in
+                    while read < end && w < outFrames {
+                        let idx = read - base
+                        let i0 = Int(floor(idx))
+                        let frac = Float32(idx - Double(i0))
+                        if i0 < 0 {
+                            for c in 0..<channels {
+                                let a = lp[c], b = ip[c]
+                                op[w * channels + c] = a + (b - a) * frac
+                            }
+                        } else {
+                            let hasNext = (i0 + 1) < frames
+                            for c in 0..<channels {
+                                let a = ip[i0 * channels + c]
+                                let b = hasNext ? ip[(i0 + 1) * channels + c] : a
+                                op[w * channels + c] = a + (b - a) * frac
+                            }
+                        }
+                        w += 1
+                        read += step
+                    }
+                }
+            }
         }
+        if w < outFrames { out.removeLast((outFrames - w) * channels); outFrames = w }
         // retain the final input frame and advance bookkeeping
-        if frames > 0 { lastFrame = Array(input[((frames - 1) * channels)...]) }
+        if frames > 0 {
+            for c in 0..<channels { lastFrame[c] = input[(frames - 1) * channels + c] }
+        }
         consumed += Double(frames)
         pos = read
         return out
+    }
+}
+
+/// 非主输出的取流端微重采样：主输出时钟推图（push 定速），非主输出按自己的设备时钟
+/// pop —— 晶振差 30–100ppm 是常态，没有补偿时慢端每秒欠载补零一两次（连续音乐上
+/// 每秒一次细咔哒）、快端延迟单调涨满整个 ring。watchLoop 按 ring 水位设 scale
+///（1±200ppm），本类在 pop 时做保相位的线性插值，把消费速率对齐到设备时钟。
+final class PopResampler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scale = 1.0 // input frames consumed per output frame
+    private var engaged = false // 与 TapResampler 同理：介入后粘住，避免直通↔插值切换的相位跳变
+    private var inited = false
+    private var phase = 0.0 // [0,1) 位于 prev 与 cur 两输入帧之间
+    private var prev: [Float32] = []
+    private var cur: [Float32] = []
+    private var scratch: [Float32] = []
+
+    func setScale(_ s: Double) {
+        lock.lock()
+        scale = s
+        if s != 1.0 { engaged = true }
+        lock.unlock()
+    }
+
+    /// 已介入时从 ring 弹出并重采样恰好 frames 帧到 out，返回 true；未介入返回 false
+    ///（调用方走原始直通 pop）。ring 不足由 FrameRing.pop 补零（欠载语义不变）。
+    func popResampled(from ring: FrameRing, into out: UnsafeMutablePointer<Float32>, frames: Int, channels: Int) -> Bool {
+        lock.lock()
+        if !engaged { lock.unlock(); return false }
+        let r = scale
+        if !inited || prev.count != channels {
+            prev = [Float32](repeating: 0, count: channels)
+            cur = [Float32](repeating: 0, count: channels)
+            phase = 0
+            inited = true
+            ring.pop(into: &cur, frames: 1)
+        }
+        // 本次总共前进的输入帧数：floor(phase + frames*r) —— 结束相位回落到 [0,1)
+        let advances = max(0, Int(floor(phase + Double(frames) * r)))
+        if scratch.count < advances * channels { scratch = [Float32](repeating: 0, count: advances * channels) }
+        if advances > 0 {
+            scratch.withUnsafeMutableBufferPointer { sp in ring.pop(into: sp.baseAddress!, frames: advances) }
+        }
+        var next = 0
+        scratch.withUnsafeBufferPointer { sp in
+            for f in 0..<frames {
+                let fr = Float32(phase)
+                for c in 0..<channels { out[f * channels + c] = prev[c] + (cur[c] - prev[c]) * fr }
+                phase += r
+                while phase >= 1.0 {
+                    phase -= 1.0
+                    for c in 0..<channels {
+                        prev[c] = cur[c]
+                        cur[c] = next < advances ? sp[next * channels + c] : cur[c]
+                    }
+                    next += 1
+                }
+            }
+        }
+        lock.unlock()
+        return true
     }
 }
 let tapResampler = TapResampler()
