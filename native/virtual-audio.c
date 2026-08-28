@@ -15,8 +15,11 @@
            GET  -> CFArray of {uid, name, channels}
            SET  -> CFDictionary command {action: add|remove|update, uid, name?, channels?}
          mutations notify the HAL (box/plugin device-list) so devices appear/disappear
-         immediately; channel-count changes go through RequestDeviceConfigurationChange
-         (stream format change) so IO is stopped/restarted around them
+         immediately; channel-count and sample-rate changes are STAGED (pendingChannels /
+         gRequestedSampleRate) and only committed inside PerformDeviceConfigurationChange,
+         where the HAL guarantees IO is stopped — committing them early would let the IO
+         path read the live buffers with a geometry they were not allocated for. The
+         sample rate is shared, so its change is requested on every device at once.
 
      Limits: devices <= 16, channels <= 64, sources of commands: any local client
      (the property only reaches this code through coreaudiod).
@@ -148,25 +151,35 @@ static const Float32 kVolume_MaxDB = 0.0;
 
 typedef struct VADevice
 {
+    //	`inUse` and `channels` are written while BOTH locks are held and read under
+    //	either one, so the IO path can validate a slot and its geometry with only
+    //	gIO_Mutex (see WavwayVA_DoIOOperation).
     Boolean         inUse;
     AudioObjectID   id;             //	device object ID (block base)
     CFStringRef     uid;            //	retained, persistent
     CFStringRef     name;           //	retained, user visible
     UInt32          channels;
+    UInt32          pendingChannels; //	requested count, committed in PerformDeviceConfigurationChange
 
     //	IO state (guarded by gIO_Mutex)
     UInt64          ioRunning;
+    UInt64          pendingStops;   //	StopIO calls the HAL still owes a device removed from this slot
     Float32*        ring;
+    UInt32          ringChannels;   //	geometry the ring was allocated with (must equal `channels` to use it)
     Boolean         ringCleared;
     Float64         lastWriteEndSampleTime;
 
-    //	controls (guarded by gState_Mutex)
-    Float32         volumeIn;
-    Float32         volumeOut;
-    Boolean         muteIn;
-    Boolean         muteOut;
+    //	controls: written from the control path, read from the IO path every cycle.
+    //	Atomic so the IO path does not need gState_Mutex to sample them.
+    _Atomic Float32 volumeIn;
+    _Atomic Float32 volumeOut;
+    _Atomic Boolean muteIn;
+    _Atomic Boolean muteOut;
 } VADevice;
 
+//	Lock order is always gState_Mutex → gIO_Mutex. The IO path takes gIO_Mutex only:
+//	the control path builds CF objects and calls WriteToStorage under gState_Mutex,
+//	and holding that on the render thread stalls every wavway device system-wide.
 static pthread_mutex_t              gState_Mutex                 = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t              gIO_Mutex                    = PTHREAD_MUTEX_INITIALIZER;
 static UInt32                       gPlugIn_RefCount             = 0;
@@ -184,7 +197,11 @@ static Float64                      gHostTicksPerFrame           = 0.0;
 static UInt64                       gClock_AnchorHostTime        = 0;
 static Float64                      gClock_PreviousTicks         = 0.0;
 static UInt64                       gClock_NumberTimeStamps      = 0;
-static Boolean                      gClock_Started               = false;
+//	Number of devices with at least one IO client (guarded by gIO_Mutex). The virtual
+//	clock is re-anchored on every 0→1 transition: GetZeroTimeStamp only advances one
+//	ring period per call, so a stamp left behind after an idle stretch would take
+//	thousands of cycles to catch up to wall time (BlackHole re-anchors the same way).
+static UInt32                       gIO_ActiveDevices            = 0;
 
 //==================================================================================================
 #pragma mark Prototypes
@@ -307,6 +324,32 @@ static VADevice* find_device_by_id(AudioObjectID inObjectID)
     return &gDevices[slot];
 }
 
+//	Slot lookup that ignores `inUse`: StopIO for a device removed while it still had
+//	clients must still find its slot to drain the outstanding count (see free_device).
+static VADevice* find_slot_by_id(AudioObjectID inObjectID)
+{
+    if(inObjectID < kDeviceID_Base || (inObjectID - kDeviceID_Base) % kDeviceID_Block != 0)
+    {
+        return NULL;
+    }
+    UInt32 slot = (inObjectID - kDeviceID_Base) / kDeviceID_Block;
+    if(slot >= kMax_Devices || device_object_id(slot) != inObjectID)
+    {
+        return NULL;
+    }
+    return &gDevices[slot];
+}
+
+//	Restart the shared virtual clock from now. Call with gIO_Mutex held, whenever the
+//	first device starts IO or the sample rate changes (the stored tick offsets are in
+//	old-rate units and would otherwise be reinterpreted at the new rate).
+static void reanchor_clock(void)
+{
+    gClock_AnchorHostTime = mach_absolute_time();
+    gClock_PreviousTicks = 0.0;
+    gClock_NumberTimeStamps = 0;
+}
+
 static VADevice* find_device_by_sub_object(AudioObjectID inObjectID)
 {
     if(inObjectID < kDeviceID_Base + kDeviceSubID_Stream_Input)
@@ -397,15 +440,34 @@ static VADevice* find_device_by_uid(CFStringRef uid)
     return NULL;
 }
 
+//	Caller holds gState_Mutex.
 static void free_device(VADevice* dev)
 {
-    //	ring buffer is owned by the IO path; take the IO lock to free it safely
+    //	ring buffer and the slot's IO bookkeeping are owned by the IO path
     pthread_mutex_lock(&gIO_Mutex);
     if(dev->ring != NULL)
     {
         free(dev->ring);
         dev->ring = NULL;
     }
+    dev->ringChannels = 0;
+    //	Removing a device with live clients: the HAL still owes us one StopIO per
+    //	client, and those arrive after the slot is already free. Carry the count
+    //	over to pendingStops so the late stops drain it (StopIO uses find_slot_by_id
+    //	for exactly this) instead of leaving ioRunning stuck above zero forever,
+    //	which used to make the slot permanently unallocatable — the only recovery
+    //	being `killall coreaudiod`.
+    if(dev->ioRunning > 0)
+    {
+        dev->pendingStops += dev->ioRunning;
+        dev->ioRunning = 0;
+        if(gIO_ActiveDevices > 0)
+        {
+            --gIO_ActiveDevices;
+        }
+    }
+    //	published under both locks so the IO path can trust it while holding gIO_Mutex
+    dev->inUse = false;
     pthread_mutex_unlock(&gIO_Mutex);
     if(dev->uid != NULL)
     {
@@ -417,7 +479,7 @@ static void free_device(VADevice* dev)
         CFRelease(dev->name);
         dev->name = NULL;
     }
-    dev->inUse = false;
+    dev->pendingChannels = 0;
 }
 
 //	Serialize the device table for host storage. Caller releases the result.
@@ -474,8 +536,11 @@ static UInt32 deserialize_devices(CFArrayRef array)
         dev->uid = CFRetain(uid);
         dev->name = CFRetain(name);
         dev->channels = (UInt32)channels;
+        dev->pendingChannels = 0;
         dev->ioRunning = 0;
+        dev->pendingStops = 0;
         dev->ring = NULL;
+        dev->ringChannels = 0;
         dev->ringCleared = true;
         dev->lastWriteEndSampleTime = 0.0;
         dev->volumeIn = 1.0;
@@ -487,18 +552,73 @@ static UInt32 deserialize_devices(CFArrayRef array)
     return loaded;
 }
 
+//	Caller holds gState_Mutex. Snapshots the table under the lock (cheap — at most 16
+//	small dictionaries) but hands the actual WriteToStorage to a background queue:
+//	that call reaches coreaudiod's storage layer and can take milliseconds, and every
+//	millisecond spent holding gState_Mutex here is a millisecond of stalled IO on
+//	every wavway device (add/remove/rename/channel changes all land in this path).
 static void persist_devices(void)
 {
     if(gPlugIn_Host == NULL)
     {
         return;
     }
+    //	serial: back-to-back snapshots must reach storage in the order they were taken
+    static dispatch_once_t once;
+    static dispatch_queue_t queue;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.wavway.va.persist", DISPATCH_QUEUE_SERIAL); });
+
     CFArrayRef array = serialize_devices();
     if(array != NULL)
     {
-        gPlugIn_Host->WriteToStorage(gPlugIn_Host, CFSTR("devices"), array);
-        CFRelease(array);
+        //	ownership of `array` moves into the block (plain C blocks do not retain)
+        dispatch_async(queue, ^{
+            if(gPlugIn_Host != NULL)
+            {
+                gPlugIn_Host->WriteToStorage(gPlugIn_Host, CFSTR("devices"), array);
+            }
+            CFRelease(array);
+        });
     }
+}
+
+//	Stage a new nominal sample rate and run EVERY device through the HAL's
+//	config-change machinery. gSampleRate / gHostTicksPerFrame are shared by all
+//	devices, so changing one card's rate re-times all of them: requesting the change
+//	on only the edited device left the others running IO while their zero timestamps
+//	silently switched cadence, and their clients kept feeding at the old rate (48k→96k
+//	played back at double speed). Caller holds gState_Mutex.
+static void request_sample_rate_change(Float64 newRate)
+{
+    if(gRequestedSampleRate == newRate)
+    {
+        return;
+    }
+    gRequestedSampleRate = newRate;
+
+    //	wrapped in a struct so the block captures the ids by value (C arrays cannot be)
+    struct { AudioObjectID ids[kMax_Devices]; UInt32 count; } snapshot = { { 0 }, 0 };
+    for(UInt32 i = 0; i < kMax_Devices; ++i)
+    {
+        if(gDevices[i].inUse)
+        {
+            snapshot.ids[snapshot.count++] = gDevices[i].id;
+        }
+    }
+    if(snapshot.count == 0)
+    {
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        if(gPlugIn_Host == NULL)
+        {
+            return;
+        }
+        for(UInt32 i = 0; i < snapshot.count; ++i)
+        {
+            gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, snapshot.ids[i], ChangeAction_SetSampleRate, NULL);
+        }
+    });
 }
 
 //	Notify the HAL that the set of devices changed. Called after the table was
@@ -767,6 +887,10 @@ static OSStatus	WavwayVA_PerformDeviceConfigurationChange(AudioServerPlugInDrive
     {
         case ChangeAction_SetSampleRate:
         {
+            //	The rate is global, so the first device to reach Perform commits it and
+            //	the rest arrive as no-ops — but they still had their IO stopped and
+            //	restarted around it, which is the point of requesting the change on
+            //	every device (see request_sample_rate_change).
             Float64 newRate = gRequestedSampleRate;
             gRequestedSampleRate = 0.0;
             if(newRate >= 1.0)
@@ -777,23 +901,43 @@ static OSStatus	WavwayVA_PerformDeviceConfigurationChange(AudioServerPlugInDrive
                 Float64 theHostClockFrequency = (Float64)theTimeBaseInfo.denom / (Float64)theTimeBaseInfo.numer;
                 theHostClockFrequency *= 1000000000.0;
                 gHostTicksPerFrame = theHostClockFrequency / gSampleRate;
+                //	the stored tick offsets are in old-rate units
+                pthread_mutex_lock(&gIO_Mutex);
+                reanchor_clock();
+                pthread_mutex_unlock(&gIO_Mutex);
             }
             break;
         }
 
         case ChangeAction_SetChannels:
-            //	the new channel count was already stored by the command handler;
-            //	reallocate the ring buffer for the new geometry
+        {
+            //	IO is stopped: commit the staged channel count and drop the ring so the
+            //	next StartIO reallocates it at the new geometry
+            Boolean committed = false;
             pthread_mutex_lock(&gIO_Mutex);
+            if(dev->pendingChannels >= 1 && dev->pendingChannels <= kMax_Channels &&
+               dev->pendingChannels != dev->channels)
+            {
+                dev->channels = dev->pendingChannels;
+                committed = true;
+            }
+            dev->pendingChannels = 0;
             if(dev->ring != NULL)
             {
                 free(dev->ring);
                 dev->ring = NULL;
             }
+            dev->ringChannels = 0;
             dev->ringCleared = true;
             dev->lastWriteEndSampleTime = 0.0;
             pthread_mutex_unlock(&gIO_Mutex);
+            if(committed)
+            {
+                persist_devices();
+                DebugMsg("committed channels=%d", (int)dev->channels);
+            }
             break;
+        }
 
         case ChangeAction_SetName:
             //	name already updated by the command handler
@@ -813,9 +957,28 @@ Done:
 
 static OSStatus	WavwayVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
 {
-    #pragma unused(inDeviceObjectID, inChangeAction, inChangeInfo)
+    #pragma unused(inChangeInfo)
     OSStatus theAnswer = 0;
     FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_AbortDeviceConfigurationChange: bad driver reference");
+
+    //	the change never happened: drop what was staged for it, otherwise the next
+    //	unrelated config change would commit a stale request
+    pthread_mutex_lock(&gState_Mutex);
+    if(inChangeAction == ChangeAction_SetSampleRate)
+    {
+        gRequestedSampleRate = 0.0;
+    }
+    else if(inChangeAction == ChangeAction_SetChannels)
+    {
+        VADevice* dev = find_device_by_id(inDeviceObjectID);
+        if(dev != NULL)
+        {
+            pthread_mutex_lock(&gIO_Mutex);
+            dev->pendingChannels = 0;
+            pthread_mutex_unlock(&gIO_Mutex);
+        }
+    }
+    pthread_mutex_unlock(&gState_Mutex);
 
 Done:
     return theAnswer;
@@ -1298,14 +1461,14 @@ static OSStatus	apply_config_command(CFDictionaryRef cmd)
         }
         VADevice* dev = NULL;
         UInt32 slot = 0;
+        pthread_mutex_lock(&gIO_Mutex);
         for(UInt32 i = 0; i < kMax_Devices; ++i)
         {
-            //	skip slots whose previous device still has IO running (HAL teardown
-            //	may lag the remove command)
-            pthread_mutex_lock(&gIO_Mutex);
-            Boolean busy = gDevices[i].ioRunning > 0;
-            pthread_mutex_unlock(&gIO_Mutex);
-            if(!gDevices[i].inUse && !busy)
+            //	skip slots the HAL has not finished tearing down: either IO is still
+            //	running, or free_device parked outstanding StopIO calls on the slot
+            //	(teardown lags the remove command). Reusing such a slot would let a
+            //	late StopIO decrement the new device's count.
+            if(!gDevices[i].inUse && gDevices[i].ioRunning == 0 && gDevices[i].pendingStops == 0)
             {
                 dev = &gDevices[i];
                 slot = i;
@@ -1314,18 +1477,23 @@ static OSStatus	apply_config_command(CFDictionaryRef cmd)
         }
         if(dev == NULL)
         {
+            pthread_mutex_unlock(&gIO_Mutex);
             return kAudioHardwareIllegalOperationError;
         }
-        memset(dev, 0, sizeof(VADevice));
-        dev->inUse = true;
+        //	fields the IO path reads under gIO_Mutex are published while both locks
+        //	are held (no memset: it would clobber pendingStops on a draining slot)
         dev->id = device_object_id(slot);
-        dev->uid = CFRetain(uid);
-        dev->name = CFRetain(name);
         dev->channels = (UInt32)channels;
+        dev->pendingChannels = 0;
         dev->ioRunning = 0;
         dev->ring = NULL;
+        dev->ringChannels = 0;
         dev->ringCleared = true;
         dev->lastWriteEndSampleTime = 0.0;
+        dev->inUse = true;
+        pthread_mutex_unlock(&gIO_Mutex);
+        dev->uid = CFRetain(uid);
+        dev->name = CFRetain(name);
         dev->volumeIn = 1.0;
         dev->volumeOut = 1.0;
         dev->muteIn = false;
@@ -1376,10 +1544,15 @@ static OSStatus	apply_config_command(CFDictionaryRef cmd)
            CFNumberGetValue(chNum, kCFNumberSInt32Type, &channels) && channels >= 1 && channels <= kMax_Channels &&
            (UInt32)channels != dev->channels)
         {
-            dev->channels = (UInt32)channels;
-            persist_devices();
-            //	the stream format changed: run it through the HAL's config-change
-            //	machinery so IO is stopped and restarted around the new geometry
+            //	Do NOT commit dev->channels here. The ring is sized for the current
+            //	channel count, and the HAL only stops IO once it gets around to
+            //	PerformDeviceConfigurationChange — in between, DoIOOperation would
+            //	index the old ring with the new stride (2→64 channels overruns the
+            //	4 MB allocation by ~62/64 of it, inside coreaudiod). Stage it exactly
+            //	the way the sample rate does and commit it in Perform; persistence
+            //	moves there too so storage can never disagree with the live geometry
+            //	if the HAL aborts the change.
+            dev->pendingChannels = (UInt32)channels;
             AudioObjectID deviceID = dev->id;
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
                 if(gPlugIn_Host != NULL)
@@ -2171,17 +2344,8 @@ static OSStatus	VA_SetDevicePropertyData(AudioServerPlugInDriverRef inDriver, Au
                 }
             }
             FailWithAction(!found, theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetDevicePropertyData: unsupported sample rate");
-            if(gRequestedSampleRate != theAskedRate)
-            {
-                gRequestedSampleRate = theAskedRate;
-                AudioObjectID deviceID = dev->id;
-                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                    if(gPlugIn_Host != NULL)
-                    {
-                        gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, ChangeAction_SetSampleRate, NULL);
-                    }
-                });
-            }
+            //	the rate is shared: every device has to be stopped and restarted around it
+            request_sample_rate_change(theAskedRate);
             break;
         }
 
@@ -2448,17 +2612,8 @@ static OSStatus	VA_SetStreamPropertyData(AudioServerPlugInDriverRef inDriver, Au
                 }
             }
             FailWithAction(!found, theAnswer = kAudioHardwareIllegalOperationError, Done, "VA_SetStreamPropertyData: unsupported sample rate");
-            if(gRequestedSampleRate != theAskedRate)
-            {
-                gRequestedSampleRate = theAskedRate;
-                AudioObjectID deviceID = dev->id;
-                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                    if(gPlugIn_Host != NULL)
-                    {
-                        gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, ChangeAction_SetSampleRate, NULL);
-                    }
-                });
-            }
+            //	the rate is shared: every device has to be stopped and restarted around it
+            request_sample_rate_change(theAskedRate);
             break;
         }
 
@@ -2811,20 +2966,30 @@ static OSStatus	WavwayVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjec
     FailWithAction(dev->ioRunning == UINT64_MAX, theAnswer = kAudioHardwareIllegalOperationError, Done_io, "WavwayVA_StartIO: overflow error");
     if(dev->ioRunning == 0)
     {
+        if(dev->ring != NULL && dev->ringChannels != dev->channels)
+        {
+            //	geometry changed while the slot was idle
+            free(dev->ring);
+            dev->ring = NULL;
+        }
         if(dev->ring == NULL)
         {
             dev->ring = calloc(kRing_Buffer_Frames * dev->channels, sizeof(Float32));
             FailWithAction(dev->ring == NULL, theAnswer = kAudioHardwareUnspecifiedError, Done_io, "WavwayVA_StartIO: could not allocate the ring buffer");
+            dev->ringChannels = dev->channels;
         }
         dev->ringCleared = true;
         dev->lastWriteEndSampleTime = 0.0;
-        if(!gClock_Started)
+        //	First device to go live re-anchors the shared clock. Anchoring only once
+        //	per driver load meant that after an idle night the stored zero timestamp
+        //	was hours behind wall time, and GetZeroTimeStamp advances at most one
+        //	16384-frame period (~341 ms @48k) per call — the HAL then sees the device
+        //	clock racing for minutes, with overload logs and glitching throughout.
+        if(gIO_ActiveDevices == 0)
         {
-            gClock_Started = true;
-            gClock_AnchorHostTime = mach_absolute_time();
-            gClock_PreviousTicks = 0.0;
-            gClock_NumberTimeStamps = 0;
+            reanchor_clock();
         }
+        ++gIO_ActiveDevices;
     }
     dev->ioRunning += 1;
 
@@ -2845,21 +3010,36 @@ static OSStatus	WavwayVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObject
     FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_StopIO: bad driver reference");
 
     pthread_mutex_lock(&gState_Mutex);
-    VADevice* dev = find_device_by_id(inDeviceObjectID);
-    //	If the device was just removed, its slot may already be free; accept the stop.
+    //	Deliberately a slot lookup, not find_device_by_id: when a device is removed
+    //	while clients still hold it, the HAL's stops arrive after the slot went free.
+    //	Those late stops must still drain the slot's bookkeeping or it can never be
+    //	handed out again (see free_device / apply_config_command "add").
+    VADevice* dev = find_slot_by_id(inDeviceObjectID);
     if(dev != NULL)
     {
         pthread_mutex_lock(&gIO_Mutex);
-        if(dev->ioRunning > 0)
+        if(dev->pendingStops > 0)
+        {
+            dev->pendingStops -= 1;
+        }
+        else if(dev->ioRunning > 0)
         {
             dev->ioRunning -= 1;
-        }
-        if(dev->ioRunning == 0 && dev->ring != NULL)
-        {
-            free(dev->ring);
-            dev->ring = NULL;
-            dev->ringCleared = true;
-            dev->lastWriteEndSampleTime = 0.0;
+            if(dev->ioRunning == 0)
+            {
+                if(gIO_ActiveDevices > 0)
+                {
+                    --gIO_ActiveDevices;
+                }
+                if(dev->ring != NULL)
+                {
+                    free(dev->ring);
+                    dev->ring = NULL;
+                    dev->ringChannels = 0;
+                    dev->ringCleared = true;
+                    dev->lastWriteEndSampleTime = 0.0;
+                }
+            }
         }
         pthread_mutex_unlock(&gIO_Mutex);
     }
@@ -2876,12 +3056,15 @@ static OSStatus	WavwayVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, A
 
     FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetZeroTimeStamp: bad driver reference");
 
-    pthread_mutex_lock(&gState_Mutex);
-    VADevice* dev = find_device_by_id(inDeviceObjectID);
-    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_GetZeroTimeStamp: bad device ID");
-    pthread_mutex_unlock(&gState_Mutex);
-
+    //	realtime path: gIO_Mutex only, same rationale as DoIOOperation
     pthread_mutex_lock(&gIO_Mutex);
+    VADevice* dev = find_slot_by_id(inDeviceObjectID);
+    if(dev == NULL || !dev->inUse)
+    {
+        pthread_mutex_unlock(&gIO_Mutex);
+        theAnswer = kAudioHardwareBadObjectError;
+        goto Done;
+    }
 
     UInt64 theCurrentHostTime = mach_absolute_time();
     Float64 theHostTicksPerRingBuffer = gHostTicksPerFrame * (Float64)kRing_Buffer_Frames;
@@ -2899,11 +3082,6 @@ static OSStatus	WavwayVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, A
     *outSeed = 1;
 
     pthread_mutex_unlock(&gIO_Mutex);
-
-    goto Done;
-
-Done_state:
-    pthread_mutex_unlock(&gState_Mutex);
 
 Done:
     return theAnswer;
@@ -2964,16 +3142,27 @@ static OSStatus	WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, Audi
 
     FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_DoIOOperation: bad driver reference");
 
-    pthread_mutex_lock(&gState_Mutex);
-    VADevice* dev = find_device_by_id(inDeviceObjectID);
-    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_DoIOOperation: bad device ID");
-    AudioObjectID streamSub = inStreamObjectID - dev->id + kDeviceSubID_Device;
-    FailWithAction(streamSub != kDeviceSubID_Stream_Input && streamSub != kDeviceSubID_Stream_Output, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_DoIOOperation: bad stream ID");
-
-    //	Both locks are held for the whole operation: table mutations (add/remove/
-    //	channel changes) also take state→io, so the device cannot change shape
-    //	underneath us mid-operation. The critical sections are memcpy-sized.
+    //	IO takes gIO_Mutex only. Everything it reads (inUse / channels / ring) is
+    //	published while both locks are held, so this stays coherent — while no longer
+    //	waiting behind the control path, which builds CF objects and persists the
+    //	device table under gState_Mutex. Holding that here meant every add / remove /
+    //	rename / channel change froze the audio of every wavway device system-wide.
     pthread_mutex_lock(&gIO_Mutex);
+
+    VADevice* dev = find_slot_by_id(inDeviceObjectID);
+    if(dev == NULL || !dev->inUse)
+    {
+        pthread_mutex_unlock(&gIO_Mutex);
+        theAnswer = kAudioHardwareBadObjectError;
+        goto Done;
+    }
+    AudioObjectID streamSub = inStreamObjectID - dev->id + kDeviceSubID_Device;
+    if(streamSub != kDeviceSubID_Stream_Input && streamSub != kDeviceSubID_Stream_Output)
+    {
+        pthread_mutex_unlock(&gIO_Mutex);
+        theAnswer = kAudioHardwareBadObjectError;
+        goto Done;
+    }
 
     UInt32 channels = dev->channels;
     Float32 volumeIn = dev->volumeIn;
@@ -2982,10 +3171,11 @@ static OSStatus	WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, Audi
     Boolean muteOut = dev->muteOut;
 
     Float32* ring = dev->ring;
-    if(ring == NULL || dev->ioRunning == 0)
+    //	ringChannels != channels can only happen if a config change slipped past the
+    //	HAL's IO stop; bail to silence rather than index the ring with the wrong stride
+    if(ring == NULL || dev->ioRunning == 0 || dev->ringChannels != channels)
     {
         pthread_mutex_unlock(&gIO_Mutex);
-        pthread_mutex_unlock(&gState_Mutex);
         if(inOperationID == kAudioServerPlugInIOOperationReadInput && ioMainBuffer != NULL)
         {
             memset(ioMainBuffer, 0, inIOBufferFrameSize * channels * sizeof(Float32));
@@ -3044,7 +3234,6 @@ static OSStatus	WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, Audi
         if(inIOCycleInfo->mCurrentTime.mSampleTime > inIOCycleInfo->mOutputTime.mSampleTime + inIOBufferFrameSize)
         {
             pthread_mutex_unlock(&gIO_Mutex);
-            pthread_mutex_unlock(&gState_Mutex);
             DebugMsg("overload error: WriteMix missed the deadline");
             theAnswer = kAudioHardwareUnspecifiedError;
             goto Done;
@@ -3059,11 +3248,6 @@ static OSStatus	WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, Audi
     }
 
     pthread_mutex_unlock(&gIO_Mutex);
-    pthread_mutex_unlock(&gState_Mutex);
-    goto Done;
-
-Done_state:
-    pthread_mutex_unlock(&gState_Mutex);
 
 Done:
     return theAnswer;
