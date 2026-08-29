@@ -1001,6 +1001,7 @@ function canvasEmptyHtml() {
       ${task('podcast', ICON.mic)}
     </div>
     <div class="ce-hint">${hasOut ? t('canvas.demoHint') : t('canvas.demoNoOut')}</div>
+    <div class="ce-legend"><span class="lg-line lg-user"></span>${t('legend.userShort')}<span class="lg-line lg-sys"></span>${t('legend.sysShort')}</div>
   </div>`;
 }
 
@@ -4391,6 +4392,8 @@ function renderInspector() {
 /** 快捷键速查（? / 工具栏按钮）：键盘操作一等公民的可见性保障。 */
 function shortcutsHtml() {
   const row = (keys, desc) => `<div class="sc-row"><span class="sc-desc">${desc}</span><span class="sc-keys">${keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span></div>`;
+  // 连线语言图例：五维编码（颜色/虚实/深浅/宽度/虚框）显性化，不再靠用户自己悟
+  const legend = (sample, desc) => `<div class="sc-row"><span class="sc-desc">${desc}</span><span class="sc-keys">${sample}</span></div>`;
   return `
     <div class="shortcuts-card" role="dialog" aria-modal="true" aria-label="${t('shortcuts.title')}">
       <div class="sc-head">
@@ -4398,6 +4401,11 @@ function shortcutsHtml() {
         <button class="btn icon ghost" data-action="close-shortcuts" aria-label="${t('common.close')}">${tiny(ICON.x, 13)}</button>
       </div>
       <div class="sc-body">
+        <div class="sc-group">${t('shortcuts.groupFlow')}</div>
+        ${legend('<span class="lg-line lg-user"></span>', t('legend.user'))}
+        ${legend('<span class="lg-line lg-sys"></span>', t('legend.sys'))}
+        ${legend('<span class="lg-line lg-solid"></span><span class="lg-line lg-dash"></span>', t('legend.flowState'))}
+        ${legend('<span class="lg-card"></span>', t('legend.transient'))}
         <div class="sc-group">${t('shortcuts.groupCanvas')}</div>
         ${row(['⌘', 'F'], t('shortcuts.search'))}
         ${row(['⌘', '滚轮'], t('shortcuts.zoom'))}

@@ -895,6 +895,15 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   const btn = page.locator('[data-action="demo-listen"]');
   ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
   ok('[任务] 常见空态任务入口（三任务胶囊）', (await page.locator('.canvas-empty .ce-task').count()) === 3);
+  ok('[图例] 空画布微型连线图例', (await page.locator('.canvas-empty .ce-legend .lg-line').count()) === 2);
+  // 帮助面板「连线语言」图例（五维编码显性化）
+  await page.click('#shortcuts-btn');
+  await page.waitForTimeout(400);
+  ok('[图例] 帮助面板连线语言分组 + 4 条样本', (await page.locator('.shortcuts-card .sc-group', { hasText: /连线语言|Link language/ }).count()) === 1
+    && (await page.locator('.shortcuts-card .lg-line').count()) === 4
+    && (await page.locator('.shortcuts-card .lg-card').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
   // 任务卡 → 建图 + HUD 接管（步骤按图状态自动打勾）
   await page.locator('.ce-task', { hasText: '播客' }).click();
   await page.waitForTimeout(1200);
