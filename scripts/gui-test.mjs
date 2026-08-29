@@ -538,6 +538,28 @@ const idleMuted = await page.locator(`.flow-g[data-from="${seedIdleAppId}"]`).ev
 const idleOp2 = await idlePath.evaluate((el) => getComputedStyle(el).opacity);
 ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idleOp2) < 0.7, `${idleMuted} ${idleOp2}`);
 
+/* ---- 节点重命名（双击标题）：改名落库（自定义名存 params.name；头部已有 pin+× 双钮不误触） ---- */
+{
+  const seed = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const p = snap.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'mixer'));
+    return { pid: p.id, name: p.nodes.find((n) => n.kind === 'mixer')?.params?.name };
+  });
+  const mixerCard = page.locator('.pnode.kind-mixer').first();
+  await mixerCard.locator('.node-title').dblclick();
+  await page.waitForTimeout(250);
+  const inputShown = (await page.locator('.pnode-title-input').count()) === 1;
+  const newName = `Mix ${Date.now() % 10000}`;
+  await page.locator('.pnode-title-input').fill(newName);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  const stored = await page.evaluate(async (pid) => {
+    const snap = await (await fetch('/api/profiles')).json();
+    return snap.data.profiles.find((x) => x.id === pid)?.nodes.find((n) => n.kind === 'mixer')?.params?.name;
+  }, seed.pid);
+  ok('[重命名] 双击标题改名落库（params.name）', inputShown && stored === newName, `${seed.name} -> ${stored}`);
+}
+
 /* ---- 原有：静音按钮切换 ---- */
 await page.click('.card .mute-btn >> nth=0');
 await page.waitForTimeout(600);
