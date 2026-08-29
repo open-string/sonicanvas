@@ -12,6 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const PREFIX = process.argv[2] || 'exp';
+const THEME = process.env.THEME || 'dark';
+const LANG = process.env.LANG_ || 'zh';
+const VW = Number(process.env.VW || 1440);
 const OUT = join(ROOT, 'docs', 'uiux');
 mkdirSync(OUT, { recursive: true });
 
@@ -78,12 +81,12 @@ if (hasDriver) {
 
 const { chromium } = loadPlaywright();
 const browser = await chromium.launch({ headless: true });
-const ctx = await browser.newContext({ viewport: { width: 1440, height: 820 }, deviceScaleFactor: 2 });
+const ctx = await browser.newContext({ viewport: { width: VW, height: 820 }, deviceScaleFactor: 2 });
 const page = await ctx.newPage();
-await page.addInitScript(() => {
-  localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: 'dark', lang: 'zh' }));
+await page.addInitScript(([th, lg]) => {
+  localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, theme: th, lang: lg }));
   localStorage.removeItem('wavway-goal');
-});
+}, [THEME, LANG]);
 await page.goto(url, { waitUntil: 'networkidle' });
 await page.waitForTimeout(1200);
 const shot = (name) => page.screenshot({ path: join(OUT, `${PREFIX}-${name}.png`) });
@@ -122,6 +125,34 @@ await page.keyboard.press('Escape');
 await page.click('#settings-btn');
 await page.waitForTimeout(400);
 await shot('settings');
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+
+/* 运行态：录音机开始录音 + 信号发生器播放 → 卡片运行态外观 */
+await page.evaluate(async () => {
+  const snap = await (await fetch('/api/profiles')).json();
+  const p = snap.data.profiles[0];
+  const rec = p.nodes.find((n) => n.kind === 'recorder');
+  const tone = p.nodes.find((n) => n.kind === 'tone');
+  await fetch('/api/record/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nodeId: rec.id }) }).catch(() => {});
+  await fetch(`/api/profiles/${p.id}/nodes/${tone.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ on: true }) }).catch(() => {});
+}).catch(() => {});
+await page.waitForTimeout(1500);
+await shot('running');
+
+/* 快捷键速查 + ⌘F 搜索 + Profile 弹层 */
+await page.click('#shortcuts-btn');
+await page.waitForTimeout(400);
+await shot('shortcuts');
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+await page.keyboard.press('Meta+f');
+await page.waitForTimeout(400);
+await page.keyboard.press('Escape');
+await page.waitForTimeout(200);
+await page.click('#profile-capsule .pc-btn, #profile-actions [data-action="open-profiles"]').catch(() => {});
+await page.waitForTimeout(400);
+await shot('profiles');
 
 /* 量测：自动（虚框）节点 */
 const dashed = await page.$$eval('.unpinned', (els) => els.map((e) => e.dataset.node));

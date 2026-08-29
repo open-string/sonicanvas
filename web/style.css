@@ -1145,6 +1145,10 @@ html.app-shell #status-bar { padding-left: calc(78px + 16px); }
 /* 检查器打开时画布内浮件避让（FAB/小地图可能被面板盖住） */
 body.insp-open .fab { right: 288px; }
 body.insp-open #minimap { right: 284px; }
+/* 小地图可见时 FAB 左移让位（两者同居右下角，重叠会互相遮盖）；
+   与检查器同时打开 → 再往左一档（小地图让位到 284） */
+body.mm-visible .fab { right: 212px; }
+body.insp-open.mm-visible .fab { right: 480px; }
 
 /* ---------- 快捷键速查（? / 工具栏按钮） ---------- */
 #shortcuts-layer { position: fixed; inset: 0; z-index: 82; display: grid; place-items: center; background: var(--scrim); backdrop-filter: blur(3px); }

@@ -745,7 +745,7 @@ function updateMinimap() {
   const p = selectedProfile();
   const sc = $('#canvas-scroll');
   const nodes = p ? visibleNodes(p) : [];
-  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; return; }
+  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; document.body.classList.remove('mm-visible'); return; }
   // 视口（field 坐标）
   const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
   const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
@@ -764,8 +764,9 @@ function updateMinimap() {
     && x1 <= vx + vw + MINIMAP_VIS_MARGIN && y1 <= vy + vh + MINIMAP_VIS_MARGIN;
   if (strictlyOutside) mm._show = true;
   else if (insideWithMargin) mm._show = false;
-  if (!mm._show) { mm.style.display = 'none'; return; }
+  if (!mm._show) { mm.style.display = 'none'; document.body.classList.remove('mm-visible'); return; }
   mm.style.display = 'block';
+  document.body.classList.add('mm-visible'); // FAB 避让（同角叠加，见 CSS body.mm-visible .fab）
   mm.setAttribute('width', MINIMAP_W);
   mm.setAttribute('height', MINIMAP_H);
   x0 -= MINIMAP_PAD; y0 -= MINIMAP_PAD; x1 += MINIMAP_PAD; y1 += MINIMAP_PAD;

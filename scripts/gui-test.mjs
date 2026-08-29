@@ -952,6 +952,8 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
       });
       ok('[minimap] 节点出视野后显示（节点矩形+连线+视口框）',
         mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
+      const fabRight = parseFloat(await page.$eval('.fab', (el) => getComputedStyle(el).right));
+      ok('[minimap] FAB 左移避让（不压小地图）', fabRight >= 200, `fab.right=${fabRight}`);
     }
     // 联动断言用相对位移：节点落点随 placeVisible 的视口位置非确定（内容原点 x0 不固定），
     // 绝对阈值 vx>10 会因此假失败 —— 改为「滚 260 → 视口框同步右移」
