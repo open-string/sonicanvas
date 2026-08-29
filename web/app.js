@@ -4293,7 +4293,7 @@ function renderStatusBar() {
       : `<span class="sb-seg sb-grow">${t('statusbar.noProfile')}</span>`,
     p ? `<span class="sb-seg">${t('statusbar.graph', { n: nodeN, m: edgeN })}</span>` : '',
     recN ? `<span class="sb-seg sb-rec"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
-    `<span class="sb-seg sb-zoom"><kbd>?</kbd> ${t('shortcuts.title')}</span>`,
+    `<button class="sb-seg sb-help" data-action="open-shortcuts" title="${t('shortcuts.title')}"><kbd>?</kbd> ${t('shortcuts.title')}</button>`,
   ].join('');
 }
 

@@ -1018,6 +1018,12 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
     const after = await page.evaluate(() => document.querySelector('#canvas-scroll').scrollLeft);
     ok('[minimap] 点击跳转画布', after < before, `${before} -> ${after}`);
   }
+  // 状态栏帮助入口：? 键盘快捷键 可点击直达帮助面板（原来只是静态文字）
+  await page.click('#status-bar .sb-help');
+  await page.waitForTimeout(300);
+  ok('[帮助] 状态栏 ? 入口打开帮助面板', (await page.locator('#shortcuts-layer[aria-hidden="false"] .shortcuts-card').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
   const demo = await page.evaluate(async () => {
     const snap = await (await fetch('/api/profiles')).json();
     const p = snap.data.profiles.find((x) => x.name === 'EmptyDemo');

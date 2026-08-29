@@ -1094,7 +1094,9 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 #status-bar .dot { width: 6px; height: 6px; }
 #status-bar .sb-rec { color: var(--rec-text); }
 #status-bar .sb-rec .dot { background: var(--rec); box-shadow: 0 0 6px rgba(240, 78, 94, 0.7); animation: pulse-o 1.6s infinite; }
-#status-bar .sb-zoom { color: var(--text-3); }
+/* 状态栏帮助入口（? 键盘快捷键/连线语言）：可点击直达帮助面板 */
+#status-bar .sb-help { background: none; border: none; color: var(--text-3); font: inherit; cursor: pointer; padding: 2px 6px; border-radius: 4px; transition: color var(--t-fast), background var(--t-fast); }
+#status-bar .sb-help:hover { color: var(--text); background: var(--tile-bg); }
 #status-bar kbd {
   font: 9.5px var(--mono); background: var(--tile-bg); border: 1px solid var(--line-strong);
   border-radius: 3px; padding: 0 4px; color: var(--text-2);
