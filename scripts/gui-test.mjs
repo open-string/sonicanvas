@@ -608,6 +608,30 @@ ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idle
   await page.waitForTimeout(700); // 激活还原 + 弹层关闭后的 SSE 重渲染
 }
 
+/* ---- 删除守卫：默认（allowDeleteActive=false）删除使用中节点 → 错误 toast + 节点保留 ---- */
+{
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowDeleteActive: false }),
+  }));
+  await page.waitForTimeout(600);
+  const recCard = page.locator('.card.kind-application:has(.rec-badge)');
+  if ((await recCard.count()) === 0) { ok('[守卫] 默认拒绝删除使用中应用（错误 toast + 节点保留）', false, '无录音中应用卡'); }
+  else {
+  const before = await page.locator('.card.kind-application').count();
+  await recCard.first().locator('.nh-close').click();
+  await page.waitForTimeout(700);
+  const after = await page.locator('.card.kind-application').count();
+  const errToast = await page.locator('.toast.err').count();
+  ok('[守卫] 默认拒绝删除使用中应用（错误 toast + 节点保留）', before >= 1 && after === before && errToast >= 1,
+    `nodes=${before}->${after} toast=${errToast}`);
+  }
+  // 恢复：测试骨架依赖可删（后续批删等用例）
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowDeleteActive: true }),
+  }));
+  await page.waitForTimeout(500);
+}
+
 /* ---- 原有：静音按钮切换 ---- */
 await page.click('.card .mute-btn >> nth=0');
 await page.waitForTimeout(600);
@@ -1247,7 +1271,10 @@ await page2.close();
   ok('[标题栏] 浏览器模式无红绿灯留位', bar.padL === '16px', bar.padL);
 }
 
-ok('[全局] 无页面 JS 错误', errors.length === 0, errors.slice(0, 3).join(' | '));
+// 守卫拒绝（删除使用中节点被服务端拒）会经 doAction 产生一条预期的 console.error（完整栈 + 上报为设计）——豁免
+const realErrors = errors.filter((e) => !/不能删除；可在设置中开启/.test(e));
+ok('[全局] 无页面 JS 错误', realErrors.length === 0,
+  realErrors.slice(0, 3).join(' | ') + (realErrors.length === 0 && errors.length ? `（豁免 ${errors.length} 条预期守卫日志）` : ''));
 await browser.close();
 await cleanupServer?.();
 console.log(results.join('\n'));
