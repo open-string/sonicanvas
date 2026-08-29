@@ -243,8 +243,9 @@ await page.waitForTimeout(400);
 ok('[设置] 主题+语言分段控件（通用 tab 默认）', (await page.locator('.st-row .seg').count()) === 2);
 ok('[设置] 三页签（通用/插件/关于）', (await page.locator('.st-tabs [data-action="settings-tab"]').count()) === 3);
 ok('[设置] 权限状态 chip（未授权=警示态）', /missing/.test(await page.locator('.perm-chip').getAttribute('class')));
-ok('[设置] selfNode 项已移除（通用 tab 4 开关）', (await page.locator('#set-general .switch input').count()) === 4
-  && (await page.locator('#set-general [data-set="selfNode"]').count()) === 0);
+ok('[设置] selfNode 项已移除（通用 tab 5 开关，含 goalGuide）', (await page.locator('#set-general .switch input').count()) === 5
+  && (await page.locator('#set-general [data-set="selfNode"]').count()) === 0
+  && (await page.locator('#set-general [data-set="goalGuide"]').count()) === 1);
 await page.screenshot({ path: join(SHOT_DIR, 'settings-zh-dark.png') });
 await page.click('.st-row .seg [data-action="set-theme"][data-theme="light"]');
 await page.waitForTimeout(500);
@@ -927,6 +928,25 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   await page.locator('.gh-head').click();
   await page.waitForTimeout(300);
   ok('[任务] HUD 可折叠', (await page.locator('#goal-hud.collapsed').count()) === 1);
+  // 全局「不再引导」：HUD 上一键关闭 → HUD 隐藏 + 偏好同步服务端；设置里可恢复
+  await page.locator('.gh-head').click(); // 重新展开（foot 在折叠态不可见）
+  await page.waitForTimeout(200);
+  ok('[任务] 不再引导按钮（庆祝态 foot）', (await page.locator('#goal-hud [data-action="goal-never"]').count()) === 1);
+  await page.click('#goal-hud [data-action="goal-never"]');
+  await page.waitForTimeout(700);
+  ok('[任务] 不再引导 → HUD 隐藏', await page.evaluate(() => document.getElementById('goal-hud')?.hidden === true));
+  const ggPref = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data.goalGuide));
+  ok('[任务] goalGuide 偏好已同步服务端（false）', ggPref === false);
+  // 恢复开启（设置通用 tab），后续用例与 HUD 相关断言不受影响
+  await page.click('#settings-btn');
+  await page.waitForTimeout(400);
+  await page.click('.st-row:has([data-set="goalGuide"]) [data-set="goalGuide"]');
+  await page.waitForTimeout(600);
+  const ggBack = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data.goalGuide));
+  ok('[任务] 设置恢复 goalGuide（true）', ggBack === true);
+  ok('[任务] 恢复后 HUD 保持隐藏（无残留任务）', await page.evaluate(() => document.getElementById('goal-hud')?.hidden === true));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
   // 清理任务痕迹：删 EmptyDemo 重建（后续 minimap/一键试听断言需要空画布）
   await page.evaluate(async () => {
     const snap = await (await fetch('/api/profiles')).json();

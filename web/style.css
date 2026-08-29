@@ -1246,6 +1246,7 @@ body.insp-open.mm-visible .fab { right: 480px; }
 .gh-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 7px 12px 10px; border-top: 1px dashed var(--line); }
 .gh-foot .gh-hint { font-size: 10px; color: var(--text-3); }
+.gh-foot .gh-acts { display: inline-flex; gap: 2px; flex: none; }
 .gh-foot .gh-skip { font-size: 10.5px; color: var(--text-3); cursor: pointer; background: none; border: none;
   padding: 2px 4px; border-radius: 6px; font-family: var(--font); }
 .gh-foot .gh-skip:hover { color: var(--text-2); background: var(--tile-bg); }

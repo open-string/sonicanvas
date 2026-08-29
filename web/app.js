@@ -50,7 +50,7 @@ const SETTINGS_KEY = 'wavway-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, goalGuide: true, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -62,7 +62,7 @@ function saveSettings() {
 
 /** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。
  *  selfNode 已退出设置（wavway 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
@@ -73,6 +73,7 @@ function applyServerPrefs(prefs) {
   if (changed) {
     saveSettings();
     if (settings.meters) startMeters();
+    if (!settings.goalGuide) clearAllGoals(); // 其他端关闭了引导：本地任务一并遗忘
     render();
     updateSettingsDom(); // 弹层开着时同步刷新开关状态（局部，不重建卡片）
   }
@@ -3562,6 +3563,7 @@ document.addEventListener('change', async (e) => {
     saveSettings();
     pushPreference(setEl.dataset.set, setEl.checked);
     if (setEl.dataset.set === 'meters' && settings.meters) startMeters();
+    if (setEl.dataset.set === 'goalGuide' && !settings.goalGuide) clearAllGoals(); // 关闭引导：遗忘残留任务并隐藏 HUD
     if (String(setEl.dataset.set).startsWith('plugin')) {
       // 格式开关：目录经服务端偏好过滤 —— 重取并重渲染（分组即时显隐）
       state.plugins = null;
@@ -4030,10 +4032,12 @@ function permRowsHtml() {
 }
 
 /** 通用区开关：key / 名称 / 描述（全部经 i18n）。
- *  selfNode 已移除：wavway 自身节点恒不显示（无用户价值，少一个决策）。 */
+ *  selfNode 已移除：wavway 自身节点恒不显示（无用户价值，少一个决策）。
+ *  goalGuide：任务引导 HUD 总开关（HUD 上「不再引导」写入同一偏好）。 */
 const SETTINGS_TOGGLES = [
   ['flowAnim', 'settings.flowAnim', 'settings.flowAnimDesc'],
   ['meters', 'settings.meters', 'settings.metersDesc'],
+  ['goalGuide', 'settings.goalGuide', 'settings.goalGuideDesc'],
   ['allowDeleteActive', 'settings.deleteActive', 'settings.deleteActiveDesc'],
   ['autoOnboard', 'settings.autoOnboard', 'settings.autoOnboardDesc'],
 ];
@@ -4438,8 +4442,17 @@ const saveGoals = () => { try { localStorage.setItem(GOAL_KEY, JSON.stringify(go
 const getGoal = (pid) => goalStore[pid] || null;
 function setGoal(pid, goalId) {
   if (!pid) return;
+  // 全局「不再引导」：偏好关闭后不再挂任务（多端同步，设置里可恢复）
+  if (goalId && settings.goalGuide === false) return;
   if (goalId) goalStore[pid] = goalId; else delete goalStore[pid];
   saveGoals();
+}
+
+/** 清空全部任务记忆（关闭引导时一并遗忘旧 Profile 的残留目标）。 */
+function clearAllGoals() {
+  for (const k of Object.keys(goalStore)) delete goalStore[k];
+  saveGoals();
+  renderGoalHud();
 }
 
 /** 目标步骤按图状态推导（done 都是纯函数；HUD 每 render 重算）。 */
@@ -4485,7 +4498,7 @@ function renderGoalHud() {
   const goalId = p ? getGoal(p.id) : null;
   const goal = goalId ? GOALS[goalId] : null;
   hud.classList.toggle('collapsed', hudCollapsed);
-  if (!p || !goal) { hud.hidden = true; return; }
+  if (!p || !goal || settings.goalGuide === false) { hud.hidden = true; return; }
   hud.hidden = false;
   const marks = goal.steps.map((st) => !!st.done(p));
   const doneN = marks.filter(Boolean).length;
@@ -4508,7 +4521,7 @@ function renderGoalHud() {
           <div class="gh-done-sub">${t(goal.hintKey)}</div>
         </div>
       </div>
-      <div class="gh-foot"><span class="gh-hint">${t('goal.doneHint')}</span><button class="gh-skip" data-action="goal-skip">${t('goal.finish')}</button></div>`;
+      <div class="gh-foot"><span class="gh-hint">${t('goal.doneHint')}</span><span class="gh-acts"><button class="gh-skip" data-action="goal-never">${t('goal.neverAgain')}</button><button class="gh-skip" data-action="goal-skip">${t('goal.finish')}</button></span></div>`;
     return;
   }
   hud.innerHTML = `
@@ -4522,7 +4535,7 @@ function renderGoalHud() {
     </div>
     <div class="gh-foot">
       <span class="gh-hint">${t('goal.stepN', { n: currentIdx + 1, total: marks.length })}</span>
-      <button class="gh-skip" data-action="goal-skip">${t('goal.skip')}</button>
+      <span class="gh-acts"><button class="gh-skip" data-action="goal-never">${t('goal.neverAgain')}</button><button class="gh-skip" data-action="goal-skip">${t('goal.skip')}</button></span>
     </div>`;
 }
 
@@ -4532,6 +4545,14 @@ Object.assign(ACTIONS, {
     const p = selectedProfile();
     if (p) setGoal(p.id, null);
     renderGoalHud();
+  },
+  // 全局「不再引导」：写入同步偏好（设置可恢复），并遗忘全部 Profile 的残留任务
+  'goal-never': () => {
+    settings.goalGuide = false;
+    saveSettings();
+    pushPreference('goalGuide', false);
+    clearAllGoals();
+    toast(t('goal.neverToast'));
   },
 });
 
