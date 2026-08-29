@@ -455,6 +455,7 @@ function render() {
   pendingRender = false;
   renderTopbar();
   renderStatusBar();
+  renderGoalHud();
   renderMain();
   applyZoomDom(); // renderMain 重建 #field 会清掉 transform
   afterRender();
@@ -938,11 +939,17 @@ function renderMain() {
 
 function canvasEmptyHtml() {
   const hasOut = (state.physical.outputs || []).some((x) => !x.virtual);
+  const task = (id, icon) => `<button class="ce-task" data-action="template" data-t="${id}">${icon}<span>${t(`tpl.${id}.name`)}</span></button>`;
   return `
   <div class="canvas-empty">
     <b>${t('canvas.emptyTitle')}</b><br/>
     ${t('canvas.emptyBody')}<br/>
     <button class="btn sm primary" data-action="demo-listen">${ICON.wave} ${t('canvas.demoListen')}</button>
+    <div class="ce-tasks">
+      ${task('app', ICON.app)}
+      ${task('sys', ICON.cast)}
+      ${task('podcast', ICON.mic)}
+    </div>
     <div class="ce-hint">${hasOut ? t('canvas.demoHint') : t('canvas.demoNoOut')}</div>
   </div>`;
 }
@@ -1289,24 +1296,26 @@ const isAutoNode = (n) => n.params?.origin === 'auto' && !n.params?.pinned;
 /* ---------------- 空状态 / 模板 ---------------- */
 
 function emptyStateHtml() {
-  const tpl = (id, icon, tint, nameKey, descKey, flowKey) => `
+  /* 任务启动页（Guided 层）：新手想到的是任务不是节点图；每张任务卡带步骤预览，
+   * 点击建图并由 HUD 接管引导；空白画布降级为次入口。 */
+  const card = (id, icon, tint, nameKey, descKey, steps) => `
   <div class="template-card" data-action="template" data-t="${id}" role="button" tabindex="0">
     <span class="t-icon" style="color:${tint}">${icon}</span>
     <span class="t-name">${t(nameKey)}</span>
     <span class="t-desc">${t(descKey)}</span>
-    <span class="t-flow">${t(flowKey)}</span>
+    <span class="t-steps">${steps.map((sk, i) => `<span class="t-step${i === 0 ? ' current-hint' : ''}"><i>${i + 1}</i>${t(sk)}</span>`).join('')}</span>
   </div>`;
   return `
   <div class="empty">
-    <div style="display:flex;justify-content:center">${ICON.wave.replace('<svg', '<svg width="44" height="44" style="color:var(--accent);opacity:.9"')}</div>
-    <div class="big">${t('empty.title')}</div>
-    <div class="sub">${t('empty.sub')}</div>
+    <span class="hero-badge">${tiny(ICON.wave, 12)} ${t('empty.badge')}</span>
+    <div class="big">${t('empty.heroTitle')}</div>
+    <div class="sub">${t('empty.heroSub')}</div>
     <div class="template-grid">
-      ${tpl('blank', ICON.plus, 'var(--text-2)', 'tpl.blank.name', 'tpl.blank.desc', 'tpl.blank.flow')}
-      ${tpl('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', 'tpl.podcast.flow')}
-      ${tpl('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', 'tpl.app.flow')}
-      ${tpl('sys', ICON.globe, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', 'tpl.sys.flow')}
+      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
+      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', ['goal.obsCard.s1', 'goal.obsCard.s2'])}
+      ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
     </div>
+    <div class="blank-entry">${t('empty.blankLead')}<button data-action="template" data-t="blank">${t('tpl.blank.name')} →</button></div>
   </div>`;
 }
 
@@ -1338,6 +1347,7 @@ async function applyTemplate(id) {
       await connectAll(p.id, src, mix);
       await connectAll(p.id, mix, out);
       await api('PATCH', `/api/profiles/${p.id}`, { active: true });
+      setGoal(p.id, 'podcast');
       toast(t('toast.podcastReady'));
       return;
     }
@@ -1347,6 +1357,7 @@ async function applyTemplate(id) {
       const rs = findFreeSpot(390, 36, [], { w: 216, h: 150 });
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
       state.addTab = 'app';
+      setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
       render();
       await openAddPopover('[data-action="open-add"]', 'app');
@@ -1357,6 +1368,7 @@ async function applyTemplate(id) {
       state.selectedId = p.id;
       try {
         await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
+        setGoal(p.id, 'obs-card');
         toast(t('toast.sysReady'));
       } catch (err) {
         toast(t('toast.sysFail', { err: esc(err.message) }), { err: true });
@@ -4345,6 +4357,113 @@ function closeShortcuts() {
   layer.innerHTML = '';
   layer.onkeydown = null;
 }
+
+
+/* ================= Guided 层（方案 B 融合）：任务引导 HUD =================
+ * 模板即任务：任务卡建图 → HUD 左上角常驻步骤清单，步骤按图状态自动打勾
+ * （纯前端推导，不改服务端语义）。泳道表头不随融合引入 —— 自由画布不加空间限制。 */
+const GOAL_KEY = 'wavway-goal';
+const goalStore = (() => { try { return JSON.parse(localStorage.getItem(GOAL_KEY) || '{}'); } catch { return {}; } })();
+const saveGoals = () => { try { localStorage.setItem(GOAL_KEY, JSON.stringify(goalStore)); } catch { /* 隐私模式 */ } };
+const getGoal = (pid) => goalStore[pid] || null;
+function setGoal(pid, goalId) {
+  if (!pid) return;
+  if (goalId) goalStore[pid] = goalId; else delete goalStore[pid];
+  saveGoals();
+}
+
+/** 目标步骤按图状态推导（done 都是纯函数；HUD 每 render 重算）。 */
+const GOALS = {
+  'record-app': {
+    icon: () => ICON.app,
+    labelKey: 'goal.recordApp',
+    hintKey: 'goal.recordApp.hint',
+    steps: [
+      { key: 'goal.recordApp.s1', done: (p) => p.nodes.some((n) => n.kind === 'application' || n.kind === 'input' || n.kind === 'system') },
+      { key: 'goal.recordApp.s2', done: (p) => p.nodes.some((n) => n.kind === 'recorder') && p.edges.some((e) => { const t2 = p.nodes.find((n) => n.id === e.to.node); return t2?.kind === 'recorder'; }) },
+      { key: 'goal.recordApp.s3', done: () => (state.recordings || []).length > 0 },
+    ],
+  },
+  'obs-card': {
+    icon: () => ICON.cast,
+    labelKey: 'goal.obsCard',
+    hintKey: 'goal.obsCard.hint',
+    steps: [
+      { key: 'goal.obsCard.s1', done: (p) => p.nodes.some((n) => n.kind === 'soundcard' || n.params?.capture || n.type === 'soundcard') },
+      { key: 'goal.obsCard.s2', done: (p) => p.edges.some((e) => { const t2 = p.nodes.find((n) => n.id === e.to.node); return t2?.kind === 'soundcard' || t2?.type === 'soundcard'; }) },
+    ],
+  },
+  'podcast': {
+    icon: () => ICON.mic,
+    labelKey: 'goal.podcast',
+    hintKey: 'goal.podcast.hint',
+    steps: [
+      { key: 'goal.podcast.s1', done: (p) => p.nodes.some((n) => n.kind === 'input' || n.kind === 'application') },
+      { key: 'goal.podcast.s2', done: (p) => p.nodes.some((n) => n.type === 'output' || n.kind === 'soundcard') },
+      { key: 'goal.podcast.s3', done: (p) => { const mix = p.nodes.find((n) => n.kind === 'mixer'); return !!mix && p.edges.some((e) => e.to.node === mix.id) && p.edges.some((e) => e.from.node === mix.id); } },
+    ],
+  },
+};
+
+let hudCollapsed = false;
+
+/** 任务 HUD：左上角常驻，跟随当前选中 Profile；全部步骤完成 → 完成态。 */
+function renderGoalHud() {
+  const hud = $('#goal-hud');
+  if (!hud) return;
+  const p = selectedProfile();
+  const goalId = p ? getGoal(p.id) : null;
+  const goal = goalId ? GOALS[goalId] : null;
+  hud.classList.toggle('collapsed', hudCollapsed);
+  if (!p || !goal) { hud.hidden = true; return; }
+  hud.hidden = false;
+  const marks = goal.steps.map((st) => !!st.done(p));
+  const doneN = marks.filter(Boolean).length;
+  const allDone = doneN === marks.length;
+  const currentIdx = marks.findIndex((m) => !m);
+  const headHtml = `
+    <div class="gh-head" data-action="goal-collapse" role="button" tabindex="0" title="${t('goal.collapseTitle')}">
+      <span class="gh-ico">${tiny(goal.icon(), 15)}</span>
+      <span class="gh-name">${t(goal.labelKey)}</span>
+      <span class="gh-count">${doneN}/${marks.length}</span>
+      <span class="gh-chev">${tiny(ICON.chevDown, 13)}</span>
+    </div>`;
+  if (allDone) {
+    hud.innerHTML = `
+      ${headHtml}
+      <div class="gh-done">
+        <span class="gh-tick">${tiny(ICON.check, 17)}</span>
+        <div style="min-width:0">
+          <div class="gh-done-name">${t('goal.doneTitle')}</div>
+          <div class="gh-done-sub">${t(goal.hintKey)}</div>
+        </div>
+      </div>
+      <div class="gh-foot"><span class="gh-hint">${t('goal.doneHint')}</span><button class="gh-skip" data-action="goal-skip">${t('goal.finish')}</button></div>`;
+    return;
+  }
+  hud.innerHTML = `
+    ${headHtml}
+    <div class="gh-body">
+      ${goal.steps.map((st, i) => `
+      <div class="gh-step ${marks[i] ? 'done' : ''} ${i === currentIdx ? 'current' : ''}">
+        <span class="gh-dot">${marks[i] ? tiny(ICON.check, 10) : i + 1}</span>
+        <span>${t(st.key)}</span>
+      </div>`).join('')}
+    </div>
+    <div class="gh-foot">
+      <span class="gh-hint">${t('goal.stepN', { n: currentIdx + 1, total: marks.length })}</span>
+      <button class="gh-skip" data-action="goal-skip">${t('goal.skip')}</button>
+    </div>`;
+}
+
+Object.assign(ACTIONS, {
+  'goal-collapse': () => { hudCollapsed = !hudCollapsed; renderGoalHud(); },
+  'goal-skip': () => {
+    const p = selectedProfile();
+    if (p) setGoal(p.id, null);
+    renderGoalHud();
+  },
+});
 
 Object.assign(ACTIONS, {
   'open-shortcuts': () => openShortcuts(),
