@@ -939,10 +939,8 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 
 /* ================= responsive ================= */
 
-@media (max-width: 900px) {
-  .pc-btn { max-width: 200px; }
-  .card, .pnode { width: 210px; }
-}
+/* 窄窗不再缩卡片（曾 210px）：卡宽单一事实 230px，落位几何（estW）与渲染恒一致；
+   窄窗由画布滚动消化 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
