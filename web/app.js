@@ -1264,7 +1264,7 @@ function procNodeHtml(n) {
     body = `
       <div class="card-controls">
         <label class="hint sc-ch">
-          <select data-action="proc-inchannels" style="padding:2px 4px;font-size:11px" aria-label="${t('mixer.inputs')}">
+          <select data-action="proc-inchannels" aria-label="${t('mixer.inputs')}">
             ${chans.map((c) => `<option value="${c}" ${c === n.inChannels ? 'selected' : ''}>${c}</option>`).join('')}
           </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
         </label>
