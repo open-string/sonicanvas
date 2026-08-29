@@ -172,3 +172,12 @@
 - **播客任务模板第一列落位避让 HUD**：任务模板必挂引导 HUD（常驻左上 ~56..219），模板麦克风原落 (36,36) 正好被盖住——起点降到 HUD 下方 y240。实测点完任务卡后麦克风、混音器、输出全部可见（绿线 4 条、生效）。
 
 验证基线不变：后端 **149/149**、GUI **ALL PASS**（145 项）、i18n zh/en **398 键对称**、`wavway-app.swift` 编译通过。
+
+## 7. 体验循环追加二（同分支续作）
+
+- **undo/redo 按钮禁用态**：引擎补 `redoDepth()`；`/api/undo`、`/api/redo` 响应与 `GET /api/profiles`、SSE `profiles` 快照附带双向栈深；GUI `applyUndoDepths`/`applySnapshot` 跟随置灰（栈空 = disabled）。按钮从「永远可点、点了无反应」变为状态可视；键盘 ⌘Z 不受限。此前报告 §5 的本条遗留清零。
+- **落位避让 HUD 泛化**：`hudFieldRect`（viewport→field 坐标换算）并入 `placeObstacles`，`placeFree`/`placeVisible` 通用生效——任务进行中任何 GUI 侧新增节点（不只是一列模板）都不会落到 HUD 底下。
+- **浅色主题细节走查**：权限引导弹层、连线 tooltip（悬停高亮两端卡片 + 断开钮）、检查器、录音文件等浮层在 light token 下全部协调，无硬编码色残留。
+- **用户流程复验**：双击标题重命名（自定义名存 `params.name`）、框选批删、⌘Z/⇧⌘Z 回退、导入导出均已有断言覆盖且通过；节点头加 pin+× 后双击改名目标（标题文本）不受影响。
+
+验证基线不变：后端 **149/149**（undo 深度断言并入）、GUI **ALL PASS**（150 项）、i18n zh/en **398 键对称**。
