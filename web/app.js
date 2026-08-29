@@ -1306,7 +1306,8 @@ function procNodeHtml(n) {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
     body = `
       <div class="card-controls">
-        <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}">
+        <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}"
+          aria-label="${rec ? t('rec.stopAria') : t('rec.button')}" ${rec ? 'aria-live="polite"' : ''}>
           ${rec ? `${ICON.stop}<span class="rec-time" data-rec-time>${recTimeText(rec.ms)}</span>` : `${ICON.rec} ${t('rec.button')}`}
         </button>
         ${rec ? `<span class="rec-state">${t('rec.recording')}</span>` : ''}

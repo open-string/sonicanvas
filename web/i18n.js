@@ -184,6 +184,7 @@ const zh = {
   'filter.freq': '截止频率',
 
   'rec.button': '录音',
+  'rec.stopAria': '停止录音',
   'rec.recording': '正在录制',
   'rec.started': '正在录制 — 再次点击停止并保存',
   'rec.stopped': '录制已停止',
@@ -616,6 +617,7 @@ const en = {
   'filter.freq': 'Cutoff frequency',
 
   'rec.button': 'Record',
+  'rec.stopAria': 'Stop recording',
   'rec.recording': 'Recording',
   'rec.started': 'Recording — click again to stop and save',
   'rec.stopped': 'Recording stopped',
