@@ -2672,7 +2672,7 @@ function addBodyHtml() {
       items.push(popoverRow({
         icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))', name: c.name,
         // meta 只保留通道数与「默认」标记；managed 信息本就多余（可删按钮已区分托管卡），长 meta 会把名称挤截断
-        meta: t('sc.rowMeta', { n: c.channels }) + (c.default ? ` · ${t('add.metaDefault')}` : ''),
+        meta: t('sc.rowMeta', { n: c.channels }) + (c.default ? ` · ${t('add.flagDefault')}` : ''),
         state: st,
         data: st === 'add'
           ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
@@ -2709,7 +2709,9 @@ function addBodyHtml() {
   for (const o of outs) {
     const { state: st, nodes } = devState([devNode(o.id)]);
     items.push(popoverRow({
-      icon: ICON.speaker, name: o.name, meta: o.default ? t('add.metaDefault') : t('add.metaOut'),
+      icon: ICON.speaker, name: o.name,
+      // 分组头已标方向，行 meta 只留状态旗标（系统默认）—— 不再逐行重复「输出/输入」
+      meta: o.default ? t('add.flagDefault') : '',
       state: st,
       data: st === 'add'
         ? { 'data-action': 'add-device', 'data-cap': 'out', 'data-ref-id': esc(o.id), 'data-ref-name': esc(o.name) }
@@ -2721,7 +2723,7 @@ function addBodyHtml() {
   for (const i of ins) {
     const { state: st, nodes } = devState([devNode(i.id)]);
     items.push(popoverRow({
-      icon: ICON.mic, name: i.name, meta: i.virtual ? t('add.metaVirtual') : t('add.metaIn'),
+      icon: ICON.mic, name: i.name, meta: i.virtual ? t('add.flagVirtual') : '',
       state: st,
       data: st === 'add'
         ? { 'data-action': 'add-device', 'data-cap': 'in', 'data-ref-id': esc(i.id), 'data-ref-name': esc(i.name) }
