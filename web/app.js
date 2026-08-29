@@ -4101,7 +4101,7 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
           <div class="st-events">
-            <div class="micro-label">${t('settings.recentEvents')}<span class="ev-count">${state.eventLog.length}</span><button class="btn icon sm ghost ev-copy" data-action="events-copy" title="${t('settings.copyEvents')}" aria-label="${t('settings.copyEvents')}">${tiny(ICON.download, 12)}</button></div>
+            <div class="micro-label">${t('settings.recentEvents')}<span class="ev-count">${state.eventLog.length}</span><button class="btn icon sm ghost ev-copy" data-action="events-copy" title="${t('settings.copyEvents')}" aria-label="${t('settings.copyEvents')}">${tiny(ICON.copy, 12)}</button></div>
             <div class="ev-scroll">${evRows || `<div class="ev-empty">${t('settings.noEvents')}</div>`}</div>
           </div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
