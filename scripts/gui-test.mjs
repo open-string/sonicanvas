@@ -906,6 +906,17 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   });
   ok('[任务] 任务建图 + HUD 接管（播客：新 Profile 3 节点、生效、三步即成 → 庆祝态）',
     hud.nodes && hud.hasGraph && hud.selected && hud.hudVisible && hud.done && hud.count === '3/3', JSON.stringify(hud));
+  // HUD（展开/庆祝态）不遮挡任何节点 —— 模板第一列与落位算法都要避开 HUD 矩形
+  const hudOverlap = await page.evaluate(() => {
+    const hud = document.getElementById('goal-hud');
+    if (!hud || hud.hidden) return false;
+    const a = hud.getBoundingClientRect();
+    return [...document.querySelectorAll('.card, .pnode')].some((el) => {
+      const b = el.getBoundingClientRect();
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    });
+  });
+  ok('[任务] HUD 不遮挡任何节点（模板落位避开）', !hudOverlap);
   // 折叠交互
   await page.locator('.gh-head').click();
   await page.waitForTimeout(300);

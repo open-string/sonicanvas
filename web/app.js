@@ -357,9 +357,32 @@ function nodeRects(p, excludeIds = []) {
 
 /** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列（web/lib/place.js）。 */
 
+/** 引导 HUD 的矩形（field 坐标）：展开且可见时作为落位障碍 —— 新增节点不再落到 HUD 底下。
+ *  HUD 是 viewport 固定件，换算需扣掉滚动容器偏移并除以缩放（zoom 原点在内容 0,0）。 */
+function hudFieldRect() {
+  const hud = $('#goal-hud');
+  const sc = $('#canvas-scroll');
+  if (!hud || hud.hidden || hudCollapsed || !sc) return null;
+  const r = hud.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const sr = sc.getBoundingClientRect();
+  return {
+    x: (r.left - sr.left + sc.scrollLeft) / canvasZoom,
+    y: (r.top - sr.top + sc.scrollTop) / canvasZoom,
+    w: r.width / canvasZoom, h: r.height / canvasZoom,
+  };
+}
+
+/** 落位障碍 = 既有节点（+ 展开中的 HUD）。 */
+function placeObstacles(p, selfId = null) {
+  const hud = hudFieldRect();
+  const rects = nodeRects(p, selfId ? [selfId] : []);
+  return hud ? [...rects, { id: '__hud__', ...hud }] : rects;
+}
+
 /** 新增节点的落点：期望位置被占则自动找空位（不覆盖既有节点）。 */
 function placeFree(p, x, y, selfId = null) {
-  return findFreeSpot(x, y, nodeRects(p, selfId ? [selfId] : []), { w: 230, h: 200 });
+  return findFreeSpot(x, y, placeObstacles(p, selfId), { w: 230, h: 200 });
 }
 
 /** 优先落在画布当前可视区内（列按距视口中心由近及远扫描，新节点落在用户视野中央而非边缘）；
@@ -369,7 +392,7 @@ function placeVisible(p, laneX, laneY, selfId = null) {
   const field = $('#field');
   const size = { w: 230, h: 200 };
   if (sc && field) {
-    const others = nodeRects(p, selfId ? [selfId] : []);
+    const others = placeObstacles(p, selfId);
     const vx = Math.max(0, sc.scrollLeft / canvasZoom);
     const vy = Math.max(0, sc.scrollTop / canvasZoom);
     const vw = Math.min(sc.clientWidth / canvasZoom, field.scrollWidth - vx);

@@ -148,11 +148,40 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 await page.keyboard.press('Meta+f');
 await page.waitForTimeout(400);
+await page.keyboard.type('fake');
+await page.waitForTimeout(400);
+await shot('search');
 await page.keyboard.press('Escape');
 await page.waitForTimeout(200);
 await page.click('#profile-capsule .pc-btn, #profile-actions [data-action="open-profiles"]').catch(() => {});
 await page.waitForTimeout(400);
 await shot('profiles');
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+
+/* 连线 tooltip（悬停用户绿线）+ 权限弹层 + 录音文件弹层（浅色走查重点） */
+const hit = page.locator('.flow-g[data-flow-type="user"] .flow-hit').first();
+if (await hit.count()) {
+  await hit.scrollIntoViewIfNeeded();
+  await hit.hover();
+  await page.waitForTimeout(500);
+  await shot('flow-tip');
+}
+await page.click('#settings-btn');
+await page.waitForTimeout(300);
+await page.click('.perm-chip');
+await page.waitForTimeout(400);
+await shot('perms');
+await page.keyboard.press('Escape');
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+await page.evaluate(async () => {
+  const snap = await (await fetch('/api/profiles')).json();
+  const p = snap.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'recorder'));
+  window.__recId = p?.nodes.find((n) => n.kind === 'recorder')?.id;
+});
+const recBtn = page.locator('.pnode.kind-recorder [data-action="rec-files"]');
+if (await recBtn.count()) { await recBtn.first().click(); await page.waitForTimeout(500); await shot('rec-files'); await page.keyboard.press('Escape'); }
 
 /* 量测：自动（虚框）节点 */
 const dashed = await page.$$eval('.unpinned', (els) => els.map((e) => e.dataset.node));
