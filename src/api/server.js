@@ -194,6 +194,7 @@ const ROUTES = [
       });
       nodeId = node.id;
     } catch { /* 同名节点已存在：不再重复上画布 */ }
+    pushEventHook?.(`虚拟声卡已创建：${created.name}（${ch} 通道）`);
     return ok({ ...created, profileId: profile.id, nodeId }, 201);
   }],
   ['PATCH', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
@@ -220,6 +221,7 @@ const ROUTES = [
         try { c.engine.updateNode(profile.id, node.id, patch); } catch { /* 端口裁剪竞态：下一轮同步 */ }
       }
     }
+    pushEventHook?.(`虚拟声卡已更新：${updated?.name || uid}${channels !== undefined ? `（${channels} 通道）` : ''}`);
     return ok(updated);
   }],
   ['DELETE', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
@@ -229,6 +231,7 @@ const ROUTES = [
     const before = (await c.hardware.vaList?.().catch(() => []))?.find?.((d) => d.uid === uid);
     if (before?.id != null) await c.hardware.quiesceDevice?.(before.id);
     const removed = await c.hardware.vaRemove(uid);
+    if (before?.name) pushEventHook?.(`虚拟声卡已删除：${before.name}`);
     removeSoundcardNodesByUid(c.engine, uid);
     return ok(removed);
   }],
@@ -481,6 +484,7 @@ async function systemAudioOn(engine, hardware, body = {}) {
     }
     wired = { profileId: profile.id, source: sysNode.id, output: outNode?.id || null };
   }
+  if (okSet) pushEventHook?.('系统声音采集已开启');
   return { active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: engine.meta.systemAudioPrev, wired, loopbackVolumeNormalized };
 }
 
@@ -510,6 +514,7 @@ async function systemAudioOff(engine, hardware) {
     engine.deleteMeta('systemAudioLoopVol');
   }
   engine._changed();
+  pushEventHook?.('系统声音采集已关闭');
   return { active: false, restoredTo: restored ? prev : null };
 }
 
