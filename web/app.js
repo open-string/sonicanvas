@@ -4108,8 +4108,13 @@ function settingsBodyHtml() {
         </section>`;
   }
   if (settingsTab === 'about') {
+    // 事件分类着色：失败（红）/ 自动节点增（绿前缀）删（灰删线感）/ 其他中性 —— 最近事件一眼可扫读
+    const evClass = (msg) => /失败|error|stalled|exited/i.test(msg) ? 'ev-bad'
+      : /autolife:\s*\+/.test(msg) ? 'ev-add'
+      : /autolife:\s*-/.test(msg) ? 'ev-del' : '';
+    const locale = settings.lang === 'zh' ? 'zh-CN' : 'en-US';
     const evRows = state.eventLog.slice(-14).reverse().map((e) => `
-      <div class="ev-row"><span class="ev-time">${new Date(e.at).toLocaleTimeString()}</span><span class="ev-msg">${esc(e.msg)}</span></div>`).join('');
+      <div class="ev-row ${evClass(e.msg)}"><span class="ev-time">${new Date(e.at).toLocaleTimeString(locale)}</span><span class="ev-msg">${esc(e.msg)}</span></div>`).join('');
     return `
         <section id="set-about">
           <h3>${t('settings.about')}</h3>

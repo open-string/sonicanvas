@@ -823,6 +823,11 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .ev-row { display: flex; gap: 10px; padding: 2.5px 0; font-size: 11px; line-height: 1.5; }
 .ev-row .ev-time { flex: none; font: 10px var(--mono); color: var(--text-3); padding-top: 1px; font-variant-numeric: tabular-nums; }
 .ev-row .ev-msg { color: var(--text-2); word-break: break-word; }
+.ev-row.ev-add .ev-msg { color: var(--text); }
+.ev-row.ev-add .ev-msg::before { content: "+ "; color: var(--ok); font-family: var(--mono); }
+.ev-row.ev-del .ev-msg { color: var(--text-3); }
+.ev-row.ev-del .ev-msg::before { content: "− "; font-family: var(--mono); }
+.ev-row.ev-bad .ev-msg { color: var(--danger); }
 .ev-empty { font-size: 11px; color: var(--text-3); padding: 2px 0; }
 
 .perm-list { display: flex; flex-direction: column; gap: 8px; text-align: left; }
