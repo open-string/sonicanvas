@@ -1,7 +1,7 @@
 import { createServer as httpCreateServer } from 'node:http';
 import { readFile, mkdir, readdir, stat } from 'node:fs/promises';
 import { readFileSync, copyFileSync } from 'node:fs';
-import { join, extname, normalize, dirname, resolve, sep } from 'node:path';
+import { join, extname, normalize, dirname, resolve, sep, basename } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
@@ -306,6 +306,8 @@ const ROUTES = [
     if (!nodeId) throw new Error('nodeId is required（录音机节点）');
     if (!c.hardware?.recordStart) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
     const r = await c.hardware.recordStart(nodeId);
+    const recNode = [...c.engine.profiles.values()].flatMap((p) => p.nodes).find((n) => n.id === nodeId);
+    pushEventHook?.(`录音开始：${recNode?.name || recNode?.params?.name || '录音机'}`);
     c.broadcast?.('recordings', c.hardware.recordingStatus ? c.hardware.recordingStatus() : []);
     return ok(r, 201);
   }],
@@ -325,6 +327,7 @@ const ROUTES = [
         copyFileSync(dest, named);
         r.wav.file = named;
       }
+      pushEventHook?.(`录音完成：${basename(r.wav.file)} · ${Math.max(1, Math.round((r.wav.ms || 0) / 1000))}s`);
     }
     c.broadcast?.('recordings', c.hardware.recordingStatus ? c.hardware.recordingStatus() : []);
     return ok(r);
