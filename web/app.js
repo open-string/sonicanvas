@@ -1334,7 +1334,7 @@ async function applyTemplate(id) {
       const placed = [];
       const spot = (x, y, w, h) => { const s = findFreeSpot(x, y, placed, { w, h }); placed.push({ x: s.x, y: s.y, w, h }); return s; };
       const s1 = spot(36, 36, 230, 170);
-      const s2 = spot(390, 36, 216, 260);
+      const s2 = spot(390, 36, 230, 260);
       const s3 = spot(780, 36, 230, 170);
       const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic0.id, name: mic0.name }, pinned: true, volume: 0.85, x: s1.x, y: s1.y });
       const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: t('tpl.podcast.mixerName'), pinned: true, x: s2.x, y: s2.y });
@@ -1349,7 +1349,7 @@ async function applyTemplate(id) {
     if (id === 'app') {
       const p = await api('POST', '/api/profiles', { name: t('tpl.app.name'), active: true }); // 新建即切换为生效配置
       state.selectedId = p.id;
-      const rs = findFreeSpot(390, 36, [], { w: 216, h: 150 });
+      const rs = findFreeSpot(390, 36, [], { w: 230, h: 150 });
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
       state.addTab = 'app';
       setGoal(p.id, 'record-app');
@@ -2647,7 +2647,8 @@ function addBodyHtml() {
     };
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
-    if (vd.driver) {
+    // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
+    if (vd.driver && !q) {
       // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
       // 「一键创建」而不是「先想名字再创建」
       const suggested = suggestCardName();

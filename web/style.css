@@ -607,7 +607,7 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .vol-row { display: flex; align-items: center; gap: 7px; margin-top: 6px; flex-wrap: nowrap; }
 .vol-row .vol { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .vol-row .vol-val {
-  width: 34px; text-align: right; color: var(--text-2); font-family: var(--mono);
+  width: 36px; text-align: right; color: var(--text-2); font-family: var(--mono);
   font-size: 10.5px; font-variant-numeric: tabular-nums; flex: none;
 }
 .vol-row .mute-btn { flex: none; }
@@ -620,8 +620,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 }
 .vol { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 120px; }
 .vol .vol-val {
-  width: 42px; text-align: right; color: var(--text-2); font-family: var(--mono);
-  font-size: 11px; font-variant-numeric: tabular-nums; flex: none;
+  width: 36px; text-align: right; color: var(--text-2); font-family: var(--mono);
+  font-size: 10.5px; font-variant-numeric: tabular-nums; flex: none;
 }
 
 /* per-card meter */
@@ -645,7 +645,7 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .mix-gain-row { display: flex; align-items: center; gap: 7px; }
 .mix-gain-row .mg-l { width: 14px; font-size: 9.5px; font-family: var(--mono); color: var(--text-3); text-align: center; flex: none; }
 .mix-gain-row input[type="range"] { flex: 1; min-width: 70px; }
-.mix-gain-row .mg-v { width: 32px; text-align: right; color: var(--text-2); font-family: var(--mono); font-size: 10px; font-variant-numeric: tabular-nums; flex: none; }
+.mix-gain-row .mg-v { width: 36px; text-align: right; color: var(--text-2); font-family: var(--mono); font-size: 10px; font-variant-numeric: tabular-nums; flex: none; }
 
 .peak {
   position: absolute; top: -2.5px; width: 3px; height: 11px; border-radius: 1.5px;
@@ -958,7 +958,7 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
   flex: 1; border: none; background: transparent; color: var(--text-2);
   padding: 6px 10px; border-radius: 999px; cursor: pointer; font-size: 12.5px; font-family: var(--font); font-weight: 600;
 }
-.st-tabs button:hover { color: var(--text-1); }
+.st-tabs button:hover { color: var(--text); }
 .st-tabs button.active { background: var(--accent); color: var(--on-accent); }
 
 /* 权限状态 chip（设置头部；缺失时可点开权限弹层） */
@@ -1011,16 +1011,12 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .sc-meter .dm { flex: 1; height: 5px; border-radius: 3px; background: var(--meter-bg); overflow: visible; position: relative; }
 .sc-meter .dm > i { display: block; height: 100%; width: 0%; background: var(--meter-grad); border-radius: 3px; position: relative; }
 
-/* 添加弹层：虚拟声卡创建表单 */
-.vd-create { padding: 2px 0 8px; border-bottom: 1px dashed var(--border); margin-bottom: 8px; }
+/* 添加弹层：虚拟声卡创建表单（控件走全局 input/select 面漆，这里只管布局 ——
+   曾用已废弃的 --border/--surface-2/--text-1 旧 token，回退 currentColor 导致边框发白） */
+.vd-create { padding: 2px 0 8px; border-bottom: 1px dashed var(--line); margin-bottom: 8px; }
 .vd-form { display: flex; gap: 6px; align-items: center; }
-.vd-form .vd-name {
-  flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px;
-  background: var(--surface-2, var(--surface)); color: var(--text-1);
-  border: 1px solid var(--border); border-radius: 8px; outline: none;
-}
-.vd-form .vd-name:focus { border-color: var(--accent); }
-.vd-form .vd-ch { padding: 5px 4px; font-size: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2, var(--surface)); color: var(--text-1); }
+.vd-form .vd-name { flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.vd-form .vd-ch { padding: 5px 4px; font-size: 12px; }
 
 /* 添加弹层行内第二操作位（wavway 虚拟声卡删除） */
 .pop-item .pi-extra { flex: none; margin-left: auto; }
