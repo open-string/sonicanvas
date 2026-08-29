@@ -1179,7 +1179,7 @@ function soundcardCardHtml(n) {
         </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
       </label>
       <button class="btn icon sm danger ghost" data-action="vdev-del" data-uid="${esc(n.ref.uid)}" data-node="${n.id}"
-        title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.x, 12)}</button>
+        title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>
     </div>` : '';
   const meterSide = (kind, title) => `
     <div class="sc-meter" title="${title}">
