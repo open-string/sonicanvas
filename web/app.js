@@ -4124,7 +4124,7 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
           <div class="st-events">
-            <div class="micro-label">${t('settings.recentEvents')}</div>
+            <div class="micro-label">${t('settings.recentEvents')}<button class="btn icon sm ghost ev-copy" data-action="events-copy" title="${t('settings.copyEvents')}" aria-label="${t('settings.copyEvents')}">${tiny(ICON.download, 12)}</button></div>
             ${evRows || `<div class="ev-empty">${t('settings.noEvents')}</div>`}
           </div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
@@ -4570,6 +4570,23 @@ function renderGoalHud() {
 
 Object.assign(ACTIONS, {
   'goal-collapse': () => { hudCollapsed = !hudCollapsed; renderGoalHud(); },
+  // 复制最近事件到剪贴板（提 bug 时随附诊断线索）
+  'events-copy': async () => {
+    const locale = settings.lang === 'zh' ? 'zh-CN' : 'en-US';
+    const text = state.eventLog.map((e) => `[${new Date(e.at).toLocaleTimeString(locale)}] ${e.msg}`).join('\n');
+    if (!text) { toast(t('settings.noEvents')); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t('settings.eventsCopied', { n: state.eventLog.length }));
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast(t('settings.eventsCopied', { n: state.eventLog.length })); }
+      catch { toast(t('settings.copyFailed'), { err: true }); }
+      ta.remove();
+    }
+  },
   'goal-skip': () => {
     const p = selectedProfile();
     if (p) setGoal(p.id, null);
@@ -4609,6 +4626,6 @@ Object.assign(ACTIONS, {
     setSelection(null);
   },
 });
-EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('insp-close').add('insp-locate');
+EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('insp-close').add('insp-locate').add('events-copy');
 
 boot();

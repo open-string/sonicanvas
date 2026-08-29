@@ -283,6 +283,12 @@ ok('[设置] 关于 tab 版本行', (await page.locator('#set-about .st-kv').cou
 ok('[设置] 最近事件分区（环形缓冲回看）', (await page.locator('#set-about .ev-row').count()) >= 1
   && (await page.locator('#set-about .st-events .micro-label').count()) === 1,
   String(await page.locator('#set-about .ev-row').count()));
+// 复制事件按钮：剪贴板获得时间线文本（诊断随提 bug 附上）
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: daemonUrl });
+await page.click('#set-about .ev-copy');
+await page.waitForTimeout(400);
+const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+ok('[设置] 复制事件到剪贴板', /\[\d{1,2}:\d{2}:\d{2}/.test(clip) && /(autolife|audio core)/.test(clip), clip.slice(0, 60));
 ok('[设置] 三 tab 高度全等（定高 + 滚动）', hGeneral === hPlugins && hPlugins === hAbout, `${hGeneral}/${hPlugins}/${hAbout}`);
 // 权限 chip → 独立引导弹层（设置关闭、单一目的）
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="general"]');
