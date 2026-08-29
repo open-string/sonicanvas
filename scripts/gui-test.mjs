@@ -185,6 +185,9 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   // 设备不支持音量时滑杆可缺省（如 Fake Mic inVolume=null），布局统一性看：单行、恰好 1 个静音钮
   ok(`[${tag}] 音量行单行统一`, volRows.length > 0 && volRows.every((r) => r.h <= 30 && r.sliders <= 1 && r.mutes === 1) && heights.size === 1,
     JSON.stringify(volRows));
+  // 可达性：节点卡容器 = group 角色 + 名称标签（读屏可报节点）
+  const a11y = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({ role: el.getAttribute('role'), label: el.getAttribute('aria-label') })));
+  ok(`[${tag}] 节点卡 group 角色 + aria-label`, a11y.length > 0 && a11y.every((x) => x.role === 'group' && !!x.label), JSON.stringify(a11y.find((x) => !x.label || x.role !== 'group') || 'all-ok'));
   const flowCount = await page.locator('.flow-g').count();
   ok(`[${tag}] 连线渲染`, flowCount >= 4, String(flowCount));
   // 种子数据走 engine 直加（不入撤销栈）：首次加载无用户操作 → undo/redo 双灰（深度由快照携带）

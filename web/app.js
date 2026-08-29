@@ -1111,7 +1111,7 @@ function sourceCardHtml(n, p) {
         <span class="pd"></span><span class="pl">${ch + 1}</span>
       </span>`).join('')}</div>` : '';
     return `
-  <div class="card kind-application ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-application ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     <div class="app-ports ${sysFlow ? 'sys-on' : playing ? 'sys-off' : ''}" title="${sysFlow ? t('app.sysFlowOn') : ''}">
       ${portsHtml(n, 'out')}
     </div>
@@ -1137,7 +1137,7 @@ function sourceCardHtml(n, p) {
     const amp = n.params.amp ?? 0.85;
     const on = !!n.params.on;
     return `
-  <div class="card kind-tone ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-tone ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('tone'))}
     <div class="card-controls">
@@ -1161,7 +1161,7 @@ function sourceCardHtml(n, p) {
   }
 
   return `
-  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel(n.kind))}
     ${inputEntry ? devCtl : volRowHtml({
@@ -1204,7 +1204,7 @@ function outputCardHtml(n) {
   const outEntry = (state.physical.outputs || []).find((x) => x.id === n.ref?.id);
   const outCtl = devCtlHtml(outEntry?.hwId, 'output', outEntry);
   return `
-  <div class="card kind-device has-in-ports ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-device has-in-ports ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.speaker, (n.ref?.name || kindLabel('device')).replace(/ \((Input|Output)\)$/, ''))}
     ${outCtl}
@@ -1240,7 +1240,7 @@ function soundcardCardHtml(n) {
       <span class="dm"><i data-meter="nd-${n.id}-${kind}-R"></i></span>
     </div>`;
   return `
-  <div class="card kind-soundcard has-in-ports ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-soundcard has-in-ports ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.wave, n.ref?.name || kindLabel('soundcard'))}
     ${chCtl}
@@ -1315,7 +1315,7 @@ function procNodeHtml(n) {
   }
   const meterBars = n.kind === 'mixer' ? 1 : 2;
   return `
-  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
+  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, nodeLabel(n))}
