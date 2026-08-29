@@ -65,6 +65,9 @@ engine.addEdge(p.id, { from: { node: rev.id, ch: 1 }, to: { node: out.id, ch: 1 
 engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
 engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: rec.id, ch: 1 } });
 engine.updatePreferences({ autoOnboard: false });
+// 播放中的应用节点（FakeMusic）：展示 端口合并（红环徽标 + 红线锚同端口）与 AutoLife 自动上画布
+const appN = engine.addNode(p.id, { kind: 'application', app: 'FakeMusic', pinned: true, x: 690, y: 560 });
+void appN;
 
 const { chromium } = loadPlaywright();
 const browser = await chromium.launch({ headless: true });
