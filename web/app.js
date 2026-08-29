@@ -1044,45 +1044,37 @@ function sourceCardHtml(n, p) {
   const inputEntry = n.kind === 'input' ? (state.physical.inputs || []).find((x) => x.id === n.ref?.id) : null;
   const devCtl = inputEntry ? devCtlHtml(inputEntry.hwId, 'input', inputEntry) : '';
 
-  // 应用节点：上下两层 —— 上层 = 默认输出（系统默认流，开关 + 专属端口），
-  // 下层 = wavway 连线（音量/静音只管路由副本，不关联默认输出）
+  // 应用节点（端口合并版）：单一出端口列同时承载 绿=wavway 路由流 与 红=默认输出系统流
+  //（播放且默认输出开 → 端口带红环徽标，红线锚定同一端口；无系统流则无徽标）。
+  // 默认输出开关降为纤细一行（不再占用独立端口列），录音端口仍居左（输入方向）。
   if (app) {
     const origOn = n.ref.muteOriginal !== true;
     const playing = !!appInfo?.playing;
-    // 录音中的应用：输入端口 = 实际录音声道（系统录音链路红线的锚点，不可手动连线）
+    const sysFlow = playing && origOn;
     const recInfo = appInfo?.recording ? ((appInfo.inputDeviceInfo || [])[0] ?? null) : null;
     const recCh = Math.min(recInfo?.channels || 2, MAX_GUI_PORTS);
     const recPorts = recInfo ? `<div class="ports pr-in">${Array.from({ length: Math.max(1, recCh) }, (_, ch) => `
       <span class="port orig rec dir-in" data-recport="${n.id}:${ch}" title="${t('app.recPort', { n: ch + 1 })}">
         <span class="pd"></span><span class="pl">${ch + 1}</span>
       </span>`).join('')}</div>` : '';
-    // 默认输出端口：播放中显示（开=红 / 关=灰）；无播放 = 无系统流 → 端口与连线隐藏。
-    // 自动连线到输出设备，不支持手动连接。
-    const origPorts = playing ? `<div class="ports pr-out">${[0, 1].map((ch) => `
-      <span class="port orig dir-out ${origOn ? '' : 'off'}" data-origport="${n.id}:${ch}"
-        title="${t('app.origPort', { side: t(ch === 0 ? 'side.L' : 'side.R') })}">
-        <span class="pd"></span><span class="pl">${ch === 0 ? 'L' : 'R'}</span>
-      </span>`).join('')}</div>` : '';
     return `
-  <div class="card kind-application two-layer ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-application ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    <div class="app-ports ${sysFlow ? 'sys-on' : playing ? 'sys-off' : ''}" title="${sysFlow ? t('app.sysFlowOn') : ''}">
+      ${portsHtml(n, 'out')}
+    </div>
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('application'), recBadge)}
+    ${recPorts}
     <div class="app-orig-row">
       <span class="ao-label">${t('app.origLabel')}</span>
       <button class="btn icon sm mute-btn ${origOn ? '' : 'toggled'}" data-action="orig" data-node="${n.id}"
         title="${origOn ? t('app.origOn') : t('app.origOff')}" aria-label="${t('app.origLabel')}：${origOn ? t('common.on') : t('common.off')}">${origOn ? ICON.speaker : ICON.speakerOff}</button>
-      ${origPorts}
     </div>
-    <div class="layer-divider" title="${t('app.divider')}"></div>
-    <div class="app-taps-layer">
-      ${recPorts}
-      ${portsHtml(n, 'out')}
-      ${volRowHtml({
-        vol, muted, ariaName: n.ref?.name, muteTitle: t('app.muteTitle'),
-        volAttrs: `data-action="vol" data-node="${n.id}"`,
-        muteAttrs: `data-action="mute" data-node="${n.id}"`,
-      })}
-      ${meterHtml(n, 2, t('node.levelOut'))}
-    </div>
+    ${volRowHtml({
+      vol, muted, ariaName: n.ref?.name, muteTitle: t('app.muteTitle'),
+      volAttrs: `data-action="vol" data-node="${n.id}"`,
+      muteAttrs: `data-action="mute" data-node="${n.id}"`,
+    })}
+    ${meterHtml(n, 2, t('node.levelOut'))}
   </div>`;
   }
 
@@ -1526,10 +1518,18 @@ function drawFlows() {
     for (const tNode of targets) {
       const chans = Math.min(2, inPorts(tNode));
       for (let ch = 0; ch < chans; ch++) {
-        const fromEl = $(`[data-origport="${n.id}:${ch}"]`);
+        // 端口合并：系统流锚定应用的同一出端口；端口缺失（未渲染等）兜底卡片右缘
+        const fromEl = portEl(n.id, 'out', ch);
         const toEl = portEl(tNode.id, 'in', ch);
-        if (!fromEl || !toEl) continue;
-        const a = centerOf(fromEl, base);
+        if (!toEl) continue;
+        let a;
+        if (fromEl) {
+          a = centerOf(fromEl, base);
+        } else {
+          const r = $(`.card[data-node="${n.id}"]`)?.getBoundingClientRect();
+          if (!r) continue;
+          a = { x: r.right - base.left, y: r.top - base.top + r.height / 2 };
+        }
         const b = centerOf(toEl, base);
         upsertFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,

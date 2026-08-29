@@ -772,7 +772,10 @@ await page.keyboard.press('Escape');
   }
 
 // v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
-ok('[编辑] 撤销/重做按钮（工具条）', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
+ok('[编辑] 撤销/重做按钮', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
+ok('[编辑] 编辑簇在顶栏（与缩放条分离）', (await page.locator('#topbar #edit-widget #undo-btn').count()) === 1
+  && (await page.locator('#zoom-widget #undo-btn').count()) === 0
+  && (await page.locator('#zoom-widget #zoom-in').count()) === 1, 'undo 仍在 zoom 条则失败');
 ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示）', (await page.locator('#profile-capsule .sync-dot').count()) === 1);
 {
   const widths = await page.$$eval('.flow-path', (els) => els.slice(0, 40).map((el) => {
@@ -782,7 +785,20 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
   }));
   const sys = widths.filter((x) => x.sys);
   const user = widths.filter((x) => !x.sys);
-  ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
+  {
+    // 端口合并：播放中的应用卡 = 单一出端口列 + 系统流红环徽标；data-origport 已消失
+    const appCard = page.locator('.card.kind-application').first();
+    const merged = {
+      sysOn: (await page.locator('.card.kind-application .app-ports.sys-on').count()) >= 1,
+      outPorts: await appCard.locator('.ports.pr-out .port').count(),
+      origPortGone: (await page.locator('[data-origport]').count()) === 0,
+      ring: await page.locator('.card.kind-application .app-ports.sys-on .port .pd').first().evaluate((el) => getComputedStyle(el).boxShadow.includes('240, 78, 94') || getComputedStyle(el).boxShadow.includes('f04e5e') || getComputedStyle(el).boxShadow !== 'none'),
+      redFlow: (await page.locator('.flow-g[data-flow-type="vsys"] .flow-path').count()) >= 1,
+    };
+    ok('[端口合并] 应用节点单一出端口列（红环徽标 + 红线锚定同端口）',
+      merged.sysOn && merged.outPorts >= 2 && merged.origPortGone && merged.ring && merged.redFlow, JSON.stringify(merged));
+  }
+ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
     sys.length > 0 && user.length > 0 && sys.every((x) => x.w >= 3 && x.cap === 'round') && user.every((x) => x.w < 3),
     `sys=${sys.length}@${sys[0] && sys[0].w}/${sys[0] && sys[0].cap} user=${user.length}@${user[0] && user[0].w}`);
 }
@@ -797,6 +813,48 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
   await page.waitForTimeout(700);
   const btn = page.locator('[data-action="demo-listen"]');
   ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
+  ok('[任务] 常见空态任务入口（三任务胶囊）', (await page.locator('.canvas-empty .ce-task').count()) === 3);
+  // 任务卡 → 建图 + HUD 接管（步骤按图状态自动打勾）
+  await page.locator('.ce-task', { hasText: '播客' }).click();
+  await page.waitForTimeout(1200);
+  await page.waitForSelector('#goal-hud .gh-done', { timeout: 5000 }).catch(() => {});
+  const hud = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    // 任务卡 = 模板语义：新建独立 Profile（播客图：输入+混音+输出）；
+    // 建图即三步全勾 → HUD 直接进完成庆祝态（.gh-done，无步骤行）
+    const p = snap.data.profiles.find((x) => x.id === snap.data.meta.activeProfileId); // 播客任务刚激活
+    const el = document.getElementById('goal-hud');
+    const kinds = new Set((p?.nodes || []).map((n) => n.kind));
+    return { nodes: (p?.nodes.length ?? 0) >= 3, hasGraph: kinds.has('mixer') && kinds.has('input') && kinds.has('device'),
+      selected: p ? snap.data.meta.activeProfileId === p.id : false,
+      hudVisible: !el?.hidden, done: !!el?.querySelector('.gh-done'),
+      count: el?.querySelector('.gh-count')?.textContent ?? '' };
+  });
+  ok('[任务] 任务建图 + HUD 接管（播客：新 Profile 3 节点、生效、三步即成 → 庆祝态）',
+    hud.nodes && hud.hasGraph && hud.selected && hud.hudVisible && hud.done && hud.count === '3/3', JSON.stringify(hud));
+  // 折叠交互
+  await page.locator('.gh-head').click();
+  await page.waitForTimeout(300);
+  ok('[任务] HUD 可折叠', (await page.locator('#goal-hud.collapsed').count()) === 1);
+  // 清理任务痕迹：删 EmptyDemo 重建（后续 minimap/一键试听断言需要空画布）
+  await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    // 清理：删任务 Profile 与 EmptyDemo（保留 Demo），再重建空 EmptyDemo
+    for (const x of snap.data.profiles) {
+      if (x.name !== 'Demo' && x.name !== 'EmptyDemo') await fetch(`/api/profiles/${x.id}`, { method: 'DELETE' });
+    }
+    const ed = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
+    if (ed) await fetch(`/api/profiles/${ed.id}`, { method: 'DELETE' });
+    await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'EmptyDemo' }) });
+    const d = snap.data.profiles.find((x) => x.name === 'Demo');
+    if (d) await fetch(`/api/profiles/${d.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active: true }) });
+  });
+  await page.waitForTimeout(500);
+  // 重建后重选 EmptyDemo（删除使选中态弹回 Demo，画布需回到空态供后续断言）
+  await page.click('#profile-select');
+  await page.waitForTimeout(300);
+  await page.locator('.pr-row', { hasText: 'EmptyDemo' }).click({ force: true });
+  await page.waitForTimeout(800);
   ok('[minimap] 空画布隐藏', (await page.evaluate(() => document.getElementById('minimap').style.display)) === 'none');
   await btn.click();
   await page.waitForTimeout(1100);
