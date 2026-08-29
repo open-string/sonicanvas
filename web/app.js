@@ -3686,32 +3686,9 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-/* Profile 胶囊：点击展开下拉（切换 / 重命名 / 删除 / 新建）；双击名称直接重命名 */
-$('#profile-capsule').addEventListener('dblclick', (e) => {
-  if (!e.target.closest('.pc-name')) return;
-  const p = selectedProfile();
-  if (!p) return;
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'pc-name-input';
-  input.value = p.name;
-  input.style.width = '150px';
-  e.target.replaceWith(input);
-  renaming = true;
-  input.focus();
-  input.select();
-  const commit = async () => {
-    renaming = false;
-    const name = input.value.trim();
-    if (name && name !== p.name) await doAction(() => api('PATCH', `/api/profiles/${p.id}`, { name }));
-    render();
-  };
-  input.addEventListener('blur', commit);
-  input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') input.blur();
-    if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; render(); }
-  });
-});
+/* Profile 胶囊：点击展开下拉（切换 / 重命名 / 删除 / 新建）。
+ * （曾支持双击胶囊名称直接重命名——但首次点击就会打开全屏下拉层，第二次点击落在
+ *  backdrop 上只关弹层，双击实际不可达；重命名统一走下拉行的铅笔钮。） */
 
 /** Profile 下拉：列表（dot/名称/规模 + 重命名/删除）+ 底部新建（模板）。 */
 function openProfilePopover(view = 'list') {

@@ -566,6 +566,48 @@ ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idle
   ok('[重命名] 双击标题改名落库（params.name）', inputShown && stored === newName, `${seed.name} -> ${stored}`);
 }
 
+/* ---- 用户流程补覆盖：弹层重命名 + 删除生效中 Profile（确认流；自包含临时 Profile，不碰 Demo）。
+ *  全程 DOM 点击驱动：前序用例可能残留打开的浮层，指针点击会被 popover-layer 拦截。 ---- */
+{
+  const flow = await page.evaluate(async () => {
+    const out = {};
+    const prev = (await (await fetch('/api/profiles')).json()).data.meta.activeProfileId;
+    await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'FlowTmp', active: true }) });
+    await new Promise((r) => setTimeout(r, 700)); // SSE：胶囊/弹层切到 FlowTmp
+    document.querySelector('#profile-select')?.click(); // 打开配置下拉（DOM 点击，不被浮层拦截）
+    await new Promise((r) => setTimeout(r, 400));
+    const row = [...document.querySelectorAll('.pr-row')].find((r) => r.querySelector('.pr-name')?.textContent === 'FlowTmp');
+    if (!row) return { step: 'row', prev, pop: document.querySelector('#popover-layer .popover')?.className, rows: [...document.querySelectorAll('.pr-row .pr-name')].map((x) => x.textContent), html: document.querySelector('#popover-layer .pop-body')?.innerHTML.slice(0, 260) };
+    if (!row.querySelector('[data-action="prf-rename"]')) return { step: 'rename-btn', html: row.innerHTML.slice(0, 260), prev };
+    row.querySelector('[data-action="prf-rename"]').click();
+    await new Promise((r) => setTimeout(r, 250));
+    const input = document.querySelector('#popover-layer .pr-name-input');
+    if (!input) return { step: 'input', prev, html: document.querySelector('#popover-layer .pop-body')?.innerHTML.slice(0, 260) };
+    input.value = 'Renamed Profile';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 900));
+    const snap1 = await (await fetch('/api/profiles')).json();
+    out.renamed = snap1.data.profiles.some((x) => x.name === 'Renamed Profile');
+    const row2 = [...document.querySelectorAll('.pr-row')].find((r) => r.querySelector('.pr-name')?.textContent === 'Renamed Profile');
+    const delBtn = row2?.querySelector('[data-action="delete-profile"]');
+    if (!delBtn) return { step: 'del-btn', rows: [...document.querySelectorAll('.pr-row .pr-name')].map((x) => x.textContent), prev };
+    delBtn.click();
+    await new Promise((r) => setTimeout(r, 300));
+    out.modal = !!document.querySelector('#modal-layer .modal');
+    document.querySelector('#modal-layer [data-m="ok"]')?.click();
+    await new Promise((r) => setTimeout(r, 900));
+    const snap2 = await (await fetch('/api/profiles')).json();
+    out.deleted = !snap2.data.profiles.some((x) => x.name === 'Renamed Profile');
+    if (prev) await fetch(`/api/profiles/${prev}/activate`, { method: 'POST' });
+    document.body.click(); // 关闭配置弹层（不关会拦截后续所有指针点击）
+    return out;
+  });
+  ok('[配置] 弹层重命名落库', flow.renamed === true, JSON.stringify(flow));
+  ok('[配置] 删除确认弹窗 + 生效 Profile 删除', flow.modal === true && flow.deleted === true, JSON.stringify(flow));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700); // 激活还原 + 弹层关闭后的 SSE 重渲染
+}
+
 /* ---- 原有：静音按钮切换 ---- */
 await page.click('.card .mute-btn >> nth=0');
 await page.waitForTimeout(600);
