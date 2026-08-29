@@ -67,6 +67,7 @@ const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import
 
 // 最近事件读取钩子：routes 表在模块级定义，由 createApiServer 注入当前 server 的缓冲读取器
 let recentEventsHook = () => [];
+let pushEventHook = null; // 同上：routes 处产生事件（如插件扫描失败）→ 环形缓冲
 
 /** 用户图变更统一包裹：变更前捕获撤销快照，抛错则回退栈（失败的操作不消耗撤销历史、
  *  也不清空 redo）。600ms 内同 profile 的连续请求合并为一步（Delete 批删 = 一次 ⌘Z）。 */
@@ -235,6 +236,11 @@ const ROUTES = [
   // 响应按偏好过滤：pluginClap/pluginAu/pluginLv2/pluginVst3（布尔，默认全开）
   ['GET', /^\/api\/plugins$/, async (c) => {
     const r = await c.plugins.list({ refresh: c.query.get('refresh') === '1' });
+    if (r?.error) {
+      // 扫描失败进事件缓冲（与上一条同文案去重 —— GUI 每次重载都会拉一次目录）
+      const last = recentEventsHook().at(-1);
+      if (last?.msg !== `插件扫描失败: ${r.error}`) pushEventHook?.(`插件扫描失败: ${r.error}`);
+    }
     const prefs = c.engine.getPreferences();
     const fmtPref = { clap: prefs.pluginClap, au: prefs.pluginAu, lv2: prefs.pluginLv2, vst3: prefs.pluginVst3 };
     const enabled = Object.entries(fmtPref).filter(([, on]) => on !== false).map(([f]) => f);
@@ -545,11 +551,12 @@ function fail(err, status) {
   return { status: code, body: JSON.stringify({ ok: false, error: err.message }) };
 }
 
-export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins, onEvent = null, recentEvents = () => [] }) {
+export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins, onEvent = null, recentEvents = () => [], pushEvent = null }) {
   const sseClients = new Set();
   const pluginCatalog = plugins || new PluginCatalog();
   onEvent?.((entry) => broadcast('event-log', entry)); // startServer 的环形缓冲 → SSE 实时推送
   recentEventsHook = recentEvents; // routes 表在模块级：经钩子读取当前 server 的缓冲
+  pushEventHook = pushEvent;
 
   // profiles 快照附带撤销栈深（GUI 置灰 undo/redo 按钮）—— 快照本身不变，只加两个键
   engine.on('profiles', (snapshot) => broadcast('profiles', { ...snapshot, undoDepth: engine.undoDepth(), redoDepth: engine.redoDepth() }));
@@ -715,7 +722,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
       core.stop();
     }
   }
-  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins, onEvent: (fn) => { emitEvent = fn; }, recentEvents: () => [...eventLog] });
+  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins, onEvent: (fn) => { emitEvent = fn; }, recentEvents: () => [...eventLog], pushEvent });
   // 随包虚拟声卡驱动（仅打包 App）：启动即与系统 HAL 目录比对（同步，无随包驱动 = 开发模式 no-op）。
   const appRoot = new URL('../../', import.meta.url).pathname;
   const driverCheck = checkBundledDriver(appRoot);
