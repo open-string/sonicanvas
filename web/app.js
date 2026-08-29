@@ -1332,9 +1332,11 @@ async function applyTemplate(id) {
       const spk = state.physical.outputs.find((x) => !x.virtual) || state.physical.outputs[0];
       if (!mic0 || !spk) throw new Error(t('toast.noPhysical'));
       // 新 Profile 内累积占位（POST 返回的 p 是快照，不随 addNode 更新）
+      // 第一列起点在 HUD 下方（HUD 常驻左上 ~56..220，任务模板必挂 HUD）——
+      // 否则用户点完任务卡，第一步的麦克风节点正好被引导 HUD 盖住
       const placed = [];
       const spot = (x, y, w, h) => { const s = findFreeSpot(x, y, placed, { w, h }); placed.push({ x: s.x, y: s.y, w, h }); return s; };
-      const s1 = spot(36, 36, 230, 170);
+      const s1 = spot(36, 240, 230, 170);
       const s2 = spot(390, 36, 230, 260);
       const s3 = spot(780, 36, 230, 170);
       const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic0.id, name: mic0.name }, pinned: true, volume: 0.85, x: s1.x, y: s1.y });
