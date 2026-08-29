@@ -65,6 +65,9 @@ async function seedProfileCanvas({ engine, hardware }, profile) {
 
 const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
+// 最近事件读取钩子：routes 表在模块级定义，由 createApiServer 注入当前 server 的缓冲读取器
+let recentEventsHook = () => [];
+
 /** 用户图变更统一包裹：变更前捕获撤销快照，抛错则回退栈（失败的操作不消耗撤销历史、
  *  也不清空 redo）。600ms 内同 profile 的连续请求合并为一步（Delete 批删 = 一次 ⌘Z）。 */
 function withUndo(c, fn, status) {
@@ -89,6 +92,8 @@ const ROUTES = [
   // 用户偏好（多端同步，随 config.json 持久化；SSE preferences 事件广播）
   ['GET', /^\/api\/preferences$/, (c) => ok(c.engine.getPreferences())],
   ['PUT', /^\/api\/preferences$/, (c) => ok(c.engine.updatePreferences(c.body || {}))],
+  // 最近事件（核生命周期/自动节点/驱动安装…环形缓冲，最新在后；SSE event-log 实时追加）
+  ['GET', /^\/api\/events\/log$/, () => ok({ events: recentEventsHook() })],
   // GUI 轻量日志上报（doAction 捕获的错误 → daemon stdout/daemon.log，便于离线排查）
   ['POST', /^\/api\/log$/, (c) => {
     const { level = 'error', message = '', stack = '' } = c.body || {};
@@ -540,9 +545,11 @@ function fail(err, status) {
   return { status: code, body: JSON.stringify({ ok: false, error: err.message }) };
 }
 
-export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins }) {
+export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins, onEvent = null, recentEvents = () => [] }) {
   const sseClients = new Set();
   const pluginCatalog = plugins || new PluginCatalog();
+  onEvent?.((entry) => broadcast('event-log', entry)); // startServer 的环形缓冲 → SSE 实时推送
+  recentEventsHook = recentEvents; // routes 表在模块级：经钩子读取当前 server 的缓冲
 
   // profiles 快照附带撤销栈深（GUI 置灰 undo/redo 按钮）—— 快照本身不变，只加两个键
   engine.on('profiles', (snapshot) => broadcast('profiles', { ...snapshot, undoDepth: engine.undoDepth(), redoDepth: engine.redoDepth() }));
@@ -687,9 +694,20 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   const engine = new RoutingEngine({ home });
   const root = webRoot || new URL('../../web/', import.meta.url).pathname;
   const cmd = helperCmd || defaultHelperCmd(new URL('../..', import.meta.url).pathname);
+  // 最近事件环形缓冲（kimi UX#2：错误恢复引导）—— 核生命周期/自动节点/驱动安装等
+  // 值得用户知道的事件；经 SSE 'event-log' 实时推送，设置「关于」页可回看。
+  const eventLog = [];
+  let emitEvent = null; // createApiServer 就绪后接 SSE 广播
+  const pushEvent = (msg) => {
+    const entry = { at: Date.now(), msg: String(msg).slice(0, 300) };
+    eventLog.push(entry);
+    if (eventLog.length > 80) eventLog.shift();
+    try { emitEvent?.(entry); } catch { /* 广播失败不影响主流程 */ }
+    return entry;
+  };
   let hardware = null;
   if (useHardware && cmd) {
-    const core = new AudioCore(engine, { helperCmd: cmd, logger: (m) => console.log(`[audio-core] ${m}`) });
+    const core = new AudioCore(engine, { helperCmd: cmd, logger: (m) => { console.log(`[audio-core] ${m}`); pushEvent(m); } });
     try {
       const ok = await core.start();
       if (ok) hardware = core;
@@ -697,7 +715,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
       core.stop();
     }
   }
-  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins });
+  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins, onEvent: (fn) => { emitEvent = fn; }, recentEvents: () => [...eventLog] });
   // 随包虚拟声卡驱动（仅打包 App）：启动即与系统 HAL 目录比对（同步，无随包驱动 = 开发模式 no-op）。
   const appRoot = new URL('../../', import.meta.url).pathname;
   const driverCheck = checkBundledDriver(appRoot);
@@ -715,8 +733,8 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   };
   if (firstRunSeed && hardware && engine.profiles.size === 0) {
     if (driverCheck === 'needs-install') {
-      installBundledDriver({ appRoot, logger: (m) => console.log(`[driver] ${m}`) })
-        .catch((err) => console.log(`[driver] ${String(err)}`))
+      installBundledDriver({ appRoot, logger: (m) => { console.log(`[driver] ${m}`); pushEvent(m); } })
+        .catch((err) => { console.log(`[driver] ${String(err)}`); pushEvent(`驱动安装失败: ${err.message}`); })
         .finally(() => {
           // coreaudiod 刚重启：常驻核的 HAL 连接需要短暂恢复期，缓一拍再建卡（失败仍会降级 seed）
           setTimeout(() => seedFirstRun().catch(() => {}), 2000).unref?.();
@@ -736,7 +754,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭/调宽限）
   if (hardware && autolife) {
     const life = new AutoLife(engine, hardware, {
-      logger: (m) => console.log(`[autolife] ${m}`),
+      logger: (m) => { console.log(`[autolife] ${m}`); pushEvent(m); },
       ...(typeof autolife === 'object' ? autolife : {}),
     });
     life.start();

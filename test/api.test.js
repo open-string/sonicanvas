@@ -291,6 +291,16 @@ test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽�
   assert.equal(server.engine.getPreferences().selfNode, true);
 });
 
+test('最近事件：GET /api/events/log 环形缓冲（形状；无核环境可为空）', async () => {
+  const res = await api('GET', '/api/events/log');
+  assert.equal(res.status, 200);
+  assert.ok(Array.isArray(res.json.data.events), 'events 为数组');
+  for (const e of res.json.data.events) {
+    assert.equal(typeof e.at, 'number');
+    assert.equal(typeof e.msg, 'string');
+  }
+});
+
 test('GUI 日志上报：POST /api/log 恒 ok（fire-and-forget 端点）', async () => {
   const res = await api('POST', '/api/log', { level: 'error', message: 'x'.repeat(900), stack: 'Error: x\n  at foo\n  at bar' });
   assert.equal(res.status, 200);

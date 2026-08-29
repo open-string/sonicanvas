@@ -276,6 +276,10 @@ await page.click('.st-tabs [data-action="settings-tab"][data-tab="about"]');
 await page.waitForTimeout(300);
 const hAbout = await page.$eval('.settings-card', (el) => el.offsetHeight);
 ok('[设置] 关于 tab 版本行', (await page.locator('#set-about .st-kv').count()) >= 4);
+// 最近事件（密闭 env autolife 有 ±节点日志）：至少一条事件行（时间 + 消息）
+ok('[设置] 最近事件分区（环形缓冲回看）', (await page.locator('#set-about .ev-row').count()) >= 1
+  && (await page.locator('#set-about .st-events .micro-label').count()) === 1,
+  String(await page.locator('#set-about .ev-row').count()));
 ok('[设置] 三 tab 高度全等（定高 + 滚动）', hGeneral === hPlugins && hPlugins === hAbout, `${hGeneral}/${hPlugins}/${hAbout}`);
 // 权限 chip → 独立引导弹层（设置关闭、单一目的）
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="general"]');

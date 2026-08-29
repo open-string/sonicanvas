@@ -864,6 +864,13 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .st-kv span { color: var(--text-3); flex: none; }
 .st-kv code { font-family: var(--mono); font-size: 11px; color: var(--text-2); text-align: right; word-break: break-all; }
 .st-actions { display: flex; justify-content: flex-end; padding: 10px 10px 4px; }
+/* 最近事件（关于页）：环形缓冲回看，核重启/自动节点/驱动安装一目了然 */
+.st-events { margin: 12px 0 0; padding: 10px 12px; background: var(--tile-bg); border-radius: 10px; }
+.st-events .micro-label { margin-bottom: 6px; }
+.ev-row { display: flex; gap: 10px; padding: 2.5px 0; font-size: 11px; line-height: 1.5; }
+.ev-row .ev-time { flex: none; font: 10px var(--mono); color: var(--text-3); padding-top: 1px; font-variant-numeric: tabular-nums; }
+.ev-row .ev-msg { color: var(--text-2); word-break: break-word; }
+.ev-empty { font-size: 11px; color: var(--text-3); padding: 2px 0; }
 
 .perm-list { display: flex; flex-direction: column; gap: 8px; text-align: left; }
 .perm-row {

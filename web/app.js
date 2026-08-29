@@ -34,6 +34,7 @@ const state = {
   bootFailed: false, // loadAll 失败 → 失败页驻留（连上后由 SSE hello 清除）
   undoDepth: 0, // 撤销/重做栈深（服务端快照携带）—— 按钮置灰依据
   redoDepth: 0,
+  eventLog: [], // 最近事件（环形缓冲，服务端推 SSE event-log；设置「关于」页回看）
   hardware: null,
   sysAudio: null,
   recordings: [],
@@ -256,7 +257,7 @@ async function loadAll() {
   api('GET', '/api/plugins')
     .then((r) => { state.plugins = r; render(); })
     .catch(() => {});
-  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, vdevices] = await Promise.all([
+  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, vdevices, eventLog] = await Promise.all([
     api('GET', '/api/profiles'),
     api('GET', '/api/physical'),
     api('GET', '/api/apps'),
@@ -266,8 +267,10 @@ async function loadAll() {
     api('GET', '/api/permissions').catch(() => null),
     api('GET', '/api/health').catch(() => null),
     api('GET', '/api/vdevices').catch(() => null),
+    api('GET', '/api/events/log').catch(() => null),
   ]);
   applySnapshot(snap);
+  state.eventLog = eventLog?.events || [];
   state.physical = physical;
   state.apps = apps;
   state.hardware = hardware;
@@ -3816,6 +3819,13 @@ function connectSSE() {
   es.addEventListener('preferences', (ev) => {
     applyServerPrefs(JSON.parse(ev.data));
   });
+  // 最近事件（环形缓冲）：设置「关于」页开着时实时追加
+  es.addEventListener('event-log', (ev) => {
+    state.eventLog.push(JSON.parse(ev.data));
+    if (state.eventLog.length > 80) state.eventLog.shift();
+    const layer = $('#settings-layer');
+    if (layer?.getAttribute('aria-hidden') === 'false' && settingsTab === 'about') updateSettingsDom();
+  });
   // 音频系统事件：应用播放/录音状态、设备/默认设备变化 —— 单一刷新入口（节流 500ms）
   es.addEventListener('apps', (ev) => {
     state.apps = JSON.parse(ev.data);
@@ -4098,6 +4108,8 @@ function settingsBodyHtml() {
         </section>`;
   }
   if (settingsTab === 'about') {
+    const evRows = state.eventLog.slice(-14).reverse().map((e) => `
+      <div class="ev-row"><span class="ev-time">${new Date(e.at).toLocaleTimeString()}</span><span class="ev-msg">${esc(e.msg)}</span></div>`).join('');
     return `
         <section id="set-about">
           <h3>${t('settings.about')}</h3>
@@ -4106,6 +4118,10 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
+          <div class="st-events">
+            <div class="micro-label">${t('settings.recentEvents')}</div>
+            ${evRows || `<div class="ev-empty">${t('settings.noEvents')}</div>`}
+          </div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
         </section>`;
   }
