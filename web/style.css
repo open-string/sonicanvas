@@ -816,7 +816,10 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 /* 最近事件（关于页）：环形缓冲回看，核重启/自动节点/驱动安装一目了然 */
 .st-events { margin: 12px 0 0; padding: 10px 12px; background: var(--tile-bg); border-radius: 10px; }
 .st-events .micro-label { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.st-events .ev-count { font: 10px var(--mono); color: var(--text-3); }
 .st-events .ev-copy { margin-left: auto; padding: 2px 4px; }
+/* 事件列表内部滚动：事件多时版本/核心信息仍留在视野内 */
+.st-events .ev-scroll { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; }
 .ev-row { display: flex; gap: 10px; padding: 2.5px 0; font-size: 11px; line-height: 1.5; }
 .ev-row .ev-time { flex: none; font: 10px var(--mono); color: var(--text-3); padding-top: 1px; font-variant-numeric: tabular-nums; }
 .ev-row .ev-msg { color: var(--text-2); word-break: break-word; }
