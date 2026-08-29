@@ -422,6 +422,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .flow-dot { transition: opacity 0.35s ease; }
 
 /* ---------- 节点卡片（源/处理/输出统一绝对定位） ---------- */
+/* 宽度/材质全类型统一（230px、同面漆、同 1px 分层）——处理节点不再另持一套窄卡+渐变；
+   差异只在能力（端口方向/控件），不在卡片语言 */
 .card, .pnode {
   position: absolute; width: 230px;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card);
@@ -430,18 +432,15 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
   z-index: 5; /* 节点在连线（flow-svg z-index 3）之上 */
 }
 .pnode {
-  width: 216px;
-  background: linear-gradient(180deg, var(--elevated), var(--surface));
   padding: 0;
-  box-shadow: var(--shadow-1), var(--inset-light);
 }
 .card:hover, .pnode:hover { border-color: var(--line-strong); }
 .card.dragging, .pnode.dragging { box-shadow: var(--shadow-2); cursor: grabbing; z-index: 30; border-color: var(--accent); }
 /* 节点静音不降低卡片透明度（v9.3 统一语义：静音 = 喇叭图标 + 连线变灰实线，卡片保持常显，
    电平条按增益前计量继续反映源信号） */
-/* 自动显示的节点（活动停止后自动移除）：虚线边框区分手动添加 */
-.card.auto-node, .pnode.auto-node { border-style: dashed; border-color: var(--auto-border); }
-.card.auto-node:hover, .pnode.auto-node:hover { border-color: var(--line-strong); }
+/* 自动显示/未固定的节点（活动停止后自动隐藏）：虚线边框 = 临时（与「固定 = 常驻」一对） */
+.card.unpinned, .pnode.unpinned { border-style: dashed; border-color: var(--auto-border); }
+.card.unpinned:hover, .pnode.unpinned:hover { border-color: var(--line-strong); }
 .card.highlight, .pnode.highlight { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 4px 20px color-mix(in srgb, var(--accent) 20%, transparent); }
 /* 选中（点击/Shift 加选/框选多选；Delete 批删） */
 .card.selected, .pnode.selected { border-color: var(--accent); box-shadow: 0 0 0 1.5px var(--accent), 0 4px 22px color-mix(in srgb, var(--accent) 25%, transparent); }
@@ -543,7 +542,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 }
 .node-head:active { cursor: grabbing; }
 .card .node-head { margin: -4px -6px 4px; padding: 6px 6px 6px 2px; }
-.pnode .node-head { padding: 8px 10px 6px; margin: 0 0 2px; }
+/* pnode 头右缩进与 card 一致（关闭钮右缘同距 18px），行内容同左基线 10px */
+.pnode .node-head { padding: 8px 18px 6px 10px; margin: 0 0 2px; }
 .node-title {
   flex: 1; min-width: 0; font-weight: 600; font-size: 12.5px; line-height: 1.25;
   overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
@@ -553,7 +553,8 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
   width: 100%; font-size: 12.5px; font-weight: 600; padding: 2px 6px;
   background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: 5px;
 }
-.nh-close { padding: 3px 5px; flex: none; }
+.nh-close { padding: 3px 5px; flex: none; color: var(--text-3); }
+.nh-close:hover { color: var(--danger); background: rgba(240, 78, 94, 0.1); }
 /* pin：设备/应用节点常驻开关（未 pin = 虚线自动节点，无连线时自动隐藏） */
 .nh-pin { padding: 3px 5px; flex: none; color: var(--text-3); }
 .nh-pin:hover { color: var(--text); }
@@ -587,7 +588,7 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .port.rec .pd { border-color: rgba(240, 78, 94, 0.8); }
 .port.rec:hover .pd { transform: none; background: var(--surface); }
 
-.pnode-body { padding: 4px 11px 11px; display: flex; flex-direction: column; gap: 7px; }
+.pnode-body { padding: 4px 18px 12px 14px; display: flex; flex-direction: column; gap: 7px; }
 
 .card-icon, .node-head .card-icon {
   width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex: none;
@@ -794,6 +795,13 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .pop-sys b:hover { color: var(--accent-strong); }
 .pop-empty { padding: 26px 12px; text-align: center; color: var(--text-3); font-size: 12px; }
 .pop-foot { padding: 8px; border-top: 1px solid var(--line); }
+/* 设备 tab 底部指路条（文字链接，非设备行）：创建动作不混进物理设备列表 */
+.pop-foot-hint {
+  margin: 10px 10px 6px; padding: 7px 10px; text-align: center;
+  font-size: 11px; color: var(--text-3); cursor: pointer; border-radius: 7px;
+  border-top: 1px dashed var(--line); transition: color var(--t-fast), background var(--t-fast);
+}
+.pop-foot-hint:hover, .pop-foot-hint:focus-visible { color: var(--accent); background: var(--tile-bg); }
 
 /* Profile 下拉行 */
 .pr-row {

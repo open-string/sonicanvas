@@ -48,7 +48,7 @@ const SETTINGS_KEY = 'wavway-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -58,8 +58,9 @@ function saveSettings() {
 
 /* ---------------- 偏好服务端同步（多端一致；localStorage 作离线缓存） ---------------- */
 
-/** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
+/** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。
+ *  selfNode 已退出设置（wavway 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
@@ -123,12 +124,13 @@ function applyLang() {
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
 const animOn = () => settings.flowAnim && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** wavway 自身进程（node / ww-audio / Wavway 壳）在 HAL 的应用条目 —— 默认不显示。 */
+/** wavway 自身进程（node / ww-audio / Wavway 壳）在 HAL 的应用条目 —— 恒不显示
+ *  （它们是 wavway 的引擎室，不是用户路由的一部分；原设置项随本轮简化移除）。
+ *  服务端 AutoLife 同步推 selfNode:false 对齐。 */
 const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
 const isSelfApp = (name) => !!(name && SELF_APP_RE.test(String(name).trim()));
-/** 画布可见节点（设置关闭时滤掉 wavway 自身的应用节点；连线因端口缺失自动跳过）。 */
+/** 画布可见节点（恒滤掉 wavway 自身的应用节点；连线因端口缺失自动跳过）。 */
 function visibleNodes(p) {
-  if (settings.selfNode) return p.nodes;
   return p.nodes.filter((n) => !(n.kind === 'application' && isSelfApp(n.ref?.name)));
 }
 
@@ -588,7 +590,7 @@ async function handleShellCommand(cmd) {
   }
   if (cmd.startsWith('pref:')) {
     const key = cmd.slice('pref:'.length);
-    if (['meters', 'flowAnim', 'selfNode'].includes(key)) await togglePref(key);
+    if (['meters', 'flowAnim'].includes(key)) await togglePref(key);
     return;
   }
   switch (cmd) {
@@ -619,7 +621,6 @@ async function togglePref(key) {
   saveSettings();
   pushPreference(key, settings[key]);
   if (key === 'meters' && settings.meters) startMeters();
-  if (key === 'selfNode') render();
   renderTopbar(); // 推送新状态回菜单（打勾跟随）
 }
 
@@ -631,7 +632,7 @@ function pushUiState() {
     cmd: 'uiState',
     selectedId: state.selectedId,
     profiles: (state.profiles || []).map((p) => ({ id: p.id, name: p.name, active: isActive(p) })),
-    prefs: { meters: !!settings.meters, flowAnim: !!settings.flowAnim, selfNode: !!settings.selfNode },
+    prefs: { meters: !!settings.meters, flowAnim: !!settings.flowAnim },
   });
 }
 
@@ -977,21 +978,20 @@ function portsHtml(node, dir) {
 }
 
 /** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
- *  设备与应用节点画布唯一，用 pin 控制常驻（未 pin 且无连线 → 一段时间自动隐藏）；
- *  插件节点可多个同类，用 × 手动删除。 */
+ *  一种头一个故事：固定（图钉）= 常驻画布；× = 从画布移除 —— 设备/应用/处理节点全部一致。
+ *  设备与应用画布唯一（固定与否决定是否随活动自动隐藏）；插件节点可多个同类，× 直接删除。 */
 function nodeHeadHtml(node, icon, title, badge = '') {
   const pinnable = node.kind === 'input' || node.kind === 'application' || node.kind === 'device' || node.kind === 'soundcard';
-  let action;
+  let action = '';
   if (pinnable) {
     const pinned = !!node.params?.pinned;
-    action = `
+    action += `
     <button class="btn icon ghost nh-pin ${pinned ? 'pinned' : ''}" data-action="toggle-pin" data-node="${node.id}"
       aria-label="${pinned ? t('node.unpin') : t('node.pin')}" title="${pinned ? t('node.pinOn') : t('node.pinOff')}">${tiny(pinned ? ICON.pin : ICON.pinOff, 13)}</button>`;
-  } else {
-    action = `
-    <button class="btn icon danger ghost nh-close" data-action="rm-node" data-node="${node.id}"
-      aria-label="${t('node.remove')}" title="${t('node.remove')}">${tiny(ICON.x, 12)}</button>`;
   }
+  action += `
+    <button class="btn icon ghost nh-close" data-action="rm-node" data-node="${node.id}"
+      aria-label="${t('node.remove')}" title="${t('node.remove')}">${tiny(ICON.x, 12)}</button>`;
   return `
   <div class="node-head" data-drag title="${t('node.dragHint')}">
     <span class="card-icon">${icon}</span>
@@ -1058,7 +1058,7 @@ function sourceCardHtml(n, p) {
         <span class="pd"></span><span class="pl">${ch + 1}</span>
       </span>`).join('')}</div>` : '';
     return `
-  <div class="card kind-application ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-application ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     <div class="app-ports ${sysFlow ? 'sys-on' : playing ? 'sys-off' : ''}" title="${sysFlow ? t('app.sysFlowOn') : ''}">
       ${portsHtml(n, 'out')}
     </div>
@@ -1084,7 +1084,7 @@ function sourceCardHtml(n, p) {
     const amp = n.params.amp ?? 0.85;
     const on = !!n.params.on;
     return `
-  <div class="card kind-tone ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-tone ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('tone'))}
     <div class="card-controls">
@@ -1108,7 +1108,7 @@ function sourceCardHtml(n, p) {
   }
 
   return `
-  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel(n.kind))}
     ${inputEntry ? devCtl : volRowHtml({
@@ -1151,7 +1151,7 @@ function outputCardHtml(n) {
   const outEntry = (state.physical.outputs || []).find((x) => x.id === n.ref?.id);
   const outCtl = devCtlHtml(outEntry?.hwId, 'output', outEntry);
   return `
-  <div class="card kind-device has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-device has-in-ports ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.speaker, (n.ref?.name || kindLabel('device')).replace(/ \((Input|Output)\)$/, ''))}
     ${outCtl}
@@ -1187,7 +1187,7 @@ function soundcardCardHtml(n) {
       <span class="dm"><i data-meter="nd-${n.id}-${kind}-R"></i></span>
     </div>`;
   return `
-  <div class="card kind-soundcard has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-soundcard has-in-ports ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.wave, n.ref?.name || kindLabel('soundcard'))}
     ${chCtl}
@@ -1262,7 +1262,7 @@ function procNodeHtml(n) {
   }
   const meterBars = n.kind === 'mixer' ? 1 : 2;
   return `
-  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
+  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, nodeLabel(n))}
@@ -1282,8 +1282,11 @@ function freqText(f) {
   return f >= 1000 ? `${(f / 1000).toFixed(1)}k` : `${Math.round(f)}`;
 }
 
-/** 自动节点（服务端 AutoLife 管理，活动停止自动移除；用户连线即采纳=实线边框）。 */
-const isAutoNode = (n) => n.params?.origin === 'auto' && !n.params?.pinned;
+/** 未固定（临时）节点：虚框显示，活动停止自动隐藏 —— 手动与自动来源一致（AutoLife 回收
+ *  不分来源，视觉也应一个维度一个表达：固定 = 实框常驻，未固定 = 虚框临时）。
+ *  tone/system 是非活动驱动的常驻源（不参与回收），不标虚框；处理节点不参与固定。 */
+const isTransient = (n) => !n.params?.pinned
+  && (n.kind === 'input' || n.kind === 'application' || n.kind === 'device' || n.kind === 'soundcard');
 
 /* ---------------- 空状态 / 模板 ---------------- */
 
@@ -1779,6 +1782,8 @@ document.addEventListener('mouseout', (e) => {
 document.addEventListener('focusin', (e) => {
   const hit = e.target.closest?.('.flow-hit');
   if (hit) activateFlow(hit);
+  // 虚拟声卡自动命名：聚焦即全选建议名 —— 直接输入即覆盖，想保留就点「创建」
+  if (e.target.classList?.contains('vd-name')) e.target.select();
 });
 document.addEventListener('focusout', (e) => {
   // 焦点移入 tooltip（键盘去按「断开」）时保持显示 —— 无条件隐藏会让断开按钮
@@ -2531,6 +2536,17 @@ function refreshPopoverBody() {
   body.innerHTML = addBodyHtml(); // 行内自带状态；勿再调 markPopoverAdded（无限递归）
 }
 
+/** 虚拟声卡自动命名：默认「虚拟声卡」，重名时递增序号（对已有卡名去重，含大小写）。 */
+function suggestCardName() {
+  const taken = new Set((state.physical.cards || []).map((c) => String(c.name || '').toLowerCase()));
+  const base = t('sc.suggestName');
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let i = 2; i < 100; i++) {
+    if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+  }
+  return base;
+}
+
 /** 添加节点分类：设备（输出/输入/双向环回）/ 应用 / 插件（mixer·filter·recorder）。
  *  三类风格统一：右侧操作位 —— 设备/应用画布唯一，用 固定/已固定（pin/unpin）；
  *  插件可添加多个同类，用 +。双向设备（如 BlackHole）一次固定两个节点：输入 + 输出。 */
@@ -2594,7 +2610,7 @@ function addBodyHtml() {
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
-      .filter((a) => settings.selfNode || !isSelfApp(a.name))
+      .filter((a) => !isSelfApp(a.name))
       // 系统守护进程（arkaudiod 等非 .app 进程）默认隐藏；缺失标志（旧核）按应用保留
       .filter((a) => settings.showSystemProcesses || a.isApp !== false);
     return `
@@ -2632,10 +2648,13 @@ function addBodyHtml() {
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
     if (vd.driver) {
+      // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
+      // 「一键创建」而不是「先想名字再创建」
+      const suggested = suggestCardName();
       items.push(`
       <div class="vd-create">
         <div class="vd-form">
-          <input class="vd-name" type="text" maxlength="48" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
+          <input class="vd-name" type="text" maxlength="48" value="${esc(suggested)}" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
           <select class="vd-ch" aria-label="${t('sc.channels')}">
             ${[2, 4, 6, 8, 16, 32, 64].map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
           </select>
@@ -2665,7 +2684,8 @@ function addBodyHtml() {
     }
     return items.join('') || `<div class="pop-empty">${t('sc.tabEmpty')}</div>`;
   }
-  // 设备 tab：物理输出 / 输入分行列出（虚拟声卡在独立 tab）
+  // 设备 tab：物理输出 / 输入分组列出（新建虚拟声卡不在此列 —— 创建属「虚拟声卡」tab，
+  // 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
   // v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
   // 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
   const cardIds = new Set((state.physical.cards || []).map((c) => c.id));
@@ -2679,19 +2699,11 @@ function addBodyHtml() {
       : { state: 'pin', nodes };
   };
   const items = [];
-  // 虚拟声卡快捷入口：设备 tab 是默认首页，用户第一眼应看到「可新建 wavway 虚拟声卡」
-  //（创建表单本体在「虚拟声卡」tab —— 此行只负责把人带过去）
-  if (!q || [t('sc.shortcutName'), t('add.tabVCard')].some((s) => s.toLowerCase().includes(q))) {
-    items.push(popoverRow({
-      icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))',
-      name: t('sc.shortcutName'), meta: t('sc.shortcutMeta'),
-      state: 'plus', data: { 'data-action': 'add-tab', 'data-tab': 'vcard' },
-    }));
-  }
   // 「设为默认」hover 按钮：仅非默认设备显示（默认徽标已在 meta）
   const setDefaultBtn = (dev, scope) => (dev.default ? '' : `
     <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${dev.hwId}" data-scope="${scope}" data-name="${esc(dev.name)}"
       title="${t('add.setDefault')}" aria-label="${t('add.setDefault')}">${tiny(ICON.star, 13)}</button>`);
+  if (outs.length) items.push(`<div class="pop-group"><span>${t('add.outGroup')}</span></div>`);
   for (const o of outs) {
     const { state: st, nodes } = devState([devNode(o.id)]);
     items.push(popoverRow({
@@ -2703,6 +2715,7 @@ function addBodyHtml() {
       extra: setDefaultBtn(o, 'output'),
     }));
   }
+  if (ins.length) items.push(`<div class="pop-group"><span>${t('add.inGroup')}</span></div>`);
   for (const i of ins) {
     const { state: st, nodes } = devState([devNode(i.id)]);
     items.push(popoverRow({
@@ -2713,6 +2726,10 @@ function addBodyHtml() {
         : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
       extra: setDefaultBtn(i, 'input'),
     }));
+  }
+  // 指路条（文字链接，非设备行）：驱动在才有得建；搜索过滤时不打扰结果列表
+  if (!q && (state.vdevices || {}).driver) {
+    items.push(`<div class="pop-foot-hint" data-action="add-tab" data-tab="vcard" role="button" tabindex="0">${t('sc.deviceTabHint')}</div>`);
   }
   return items.join('') || `<div class="pop-empty">${t('add.noDevice')}</div>`;
 }
@@ -2937,9 +2954,9 @@ const ACTIONS = {
   },
   'vdev-create': async (el) => {
     const row = el.closest('.vd-create');
-    const name = $('.vd-name', row)?.value?.trim() || '';
+    // 名称留空 → 用建议名（自动命名兜底，不再报错打断创建）
+    const name = $('.vd-name', row)?.value?.trim() || suggestCardName();
     const channels = Number($('.vd-ch', row)?.value || 2);
-    if (!name) { toast(t('sc.nameRequired'), { err: true }); return; }
     closePopover();
     await doAction(async () => {
       await api('POST', '/api/vdevices', { name, channels });
@@ -3492,7 +3509,6 @@ document.addEventListener('change', async (e) => {
     saveSettings();
     pushPreference(setEl.dataset.set, setEl.checked);
     if (setEl.dataset.set === 'meters' && settings.meters) startMeters();
-    if (setEl.dataset.set === 'selfNode') render(); // 自身节点显隐即时生效
     if (String(setEl.dataset.set).startsWith('plugin')) {
       // 格式开关：目录经服务端偏好过滤 —— 重取并重渲染（分组即时显隐）
       state.plugins = null;
@@ -3960,11 +3976,11 @@ function permRowsHtml() {
   }).join('');
 }
 
-/** 通用区开关：key / 名称 / 描述（全部经 i18n）。 */
+/** 通用区开关：key / 名称 / 描述（全部经 i18n）。
+ *  selfNode 已移除：wavway 自身节点恒不显示（无用户价值，少一个决策）。 */
 const SETTINGS_TOGGLES = [
   ['flowAnim', 'settings.flowAnim', 'settings.flowAnimDesc'],
   ['meters', 'settings.meters', 'settings.metersDesc'],
-  ['selfNode', 'settings.selfNode', 'settings.selfNodeDesc'],
   ['allowDeleteActive', 'settings.deleteActive', 'settings.deleteActiveDesc'],
   ['autoOnboard', 'settings.autoOnboard', 'settings.autoOnboardDesc'],
 ];
@@ -4174,6 +4190,7 @@ async function boot() {
     $('#main').innerHTML = `<div class="empty"><div class="big">${t('boot.failTitle')}</div><div class="sub">${esc(err.message)}<br/><br/>${t('boot.failHint')}</div></div>`;
   }
   await syncPreferences(); // 服务端偏好覆盖本地缓存（失败静默沿用本地）
+  api('PUT', '/api/preferences', { selfNode: false }).catch(() => {}); // 自身节点恒不显示：对齐服务端 AutoLife（一次性迁移）
   render();
   connectSSE();
   startMeters();
@@ -4261,7 +4278,7 @@ function renderInspector() {
       <div class="insp-body">
         <div class="insp-sec">
           <div class="insp-kv"><span class="k">${t('inspector.channels')}</span><span class="v">${t('inspector.chVal', { out: outPorts(n), inn: inPorts(n) })}</span></div>
-          <div class="insp-kv"><span class="k">${t('inspector.origin')}</span><span class="v">${isAutoNode(n) ? t('inspector.originAuto') : t('inspector.originManual')}</span></div>
+          ${!isProc ? `<div class="insp-kv"><span class="k">${t('inspector.status')}</span><span class="v">${n.params?.pinned ? t('inspector.statusPinned') : t('inspector.statusTransient')}</span></div>` : ''}
           ${n.params?.volume != null ? `<div class="insp-kv"><span class="k">${t('inspector.volume')}</span><span class="v">${pct(n.params.volume)}%</span></div>` : ''}
           ${n.kind === 'tone' ? `<div class="insp-kv"><span class="k">${t('inspector.toneFreq')}</span><span class="v">${freqText(n.params?.freq)} · ${n.params?.on ? t('common.on') : t('common.off')}</span></div>` : ''}
         </div>

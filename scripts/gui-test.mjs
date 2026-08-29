@@ -190,6 +190,49 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   await page.screenshot({ path: join(SHOT_DIR, `canvas-${tag}.png`) });
 }
 
+/* ---- 本轮打磨回归：卡片宽度/材质统一 + 节点头统一 + 虚框=未固定 + 检查器状态行 ---- */
+{
+  const widths = await page.$$eval('.card, .pnode', (els) =>
+    [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().width)))]);
+  ok('[统一] 节点卡宽度全类型一致（230）', widths.length === 1 && widths[0] === 230, widths.join(','));
+  const bgP = await page.$eval('.pnode', (el) => getComputedStyle(el).backgroundColor);
+  const bgC = await page.$eval('.card', (el) => getComputedStyle(el).backgroundColor);
+  ok('[统一] 处理节点与源/输出卡同材质（同一面漆）', bgP === bgC, `${bgP} vs ${bgC}`);
+  const heads = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({
+    pin: !!el.querySelector('.nh-pin'), close: !!el.querySelector('.nh-close'),
+    pinnable: ['input', 'application', 'device', 'soundcard'].some((k) => el.classList.contains(`kind-${k}`)),
+  })));
+  ok('[节点头] 设备/应用 = pin + ×', heads.filter((s) => s.pinnable).every((s) => s.pin && s.close));
+  ok('[节点头] 处理节点 = 仅 ×', heads.filter((s) => !s.pinnable).every((s) => !s.pin && s.close));
+  ok('[节点头] × 移除入口全节点统一', heads.length > 0 && heads.every((s) => s.close));
+  // 虚框 = 未固定（不分来源）：把带连线的麦克风节点取消固定 → 虚线边框；重新固定 → 实框
+  const micId = await page.evaluate(async (pid) => {
+    const snap = await (await fetch('/api/profiles')).json();
+    return snap.data.profiles.find((p) => p.id === pid).nodes.find((n) => n.kind === 'input').id;
+  }, seedDemoProfileId);
+  const patchPinned = (val) => page.evaluate(async ([pid, nid, pinned]) => {
+    await fetch(`/api/profiles/${pid}/nodes/${nid}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned }),
+    });
+  }, [seedDemoProfileId, micId, val]);
+  await patchPinned(false);
+  await page.waitForTimeout(800);
+  const unpinned = page.locator('.card.unpinned');
+  ok('[虚框] 未固定节点存在且虚线边框（不分来源）', (await unpinned.count()) >= 1
+    && (await unpinned.first().evaluate((el) => getComputedStyle(el).borderTopStyle)) === 'dashed');
+  await patchPinned(true);
+  await page.waitForTimeout(600);
+  ok('[虚框] 固定后实框（虚框可逆）', !(await page.evaluate(([id]) => {
+    return document.querySelector(`.card[data-node="${id}"]`)?.classList.contains('unpinned') ?? true;
+  }, [micId])));
+  // 检查器：状态行（固定常驻）替代原「来源」行
+  await page.locator('.card.kind-input .node-head').first().click();
+  await page.waitForTimeout(400);
+  const inspText = await page.locator('#inspector .insp-body').innerText();
+  ok('[检查器] 状态行（固定常驻/临时），无「来源」行', /(固定常驻|Pinned)/.test(inspText) && !/(来源|Origin)/.test(inspText), inspText.slice(0, 60).replace(/\n/g, ' '));
+  await page.keyboard.press('Escape');
+}
+
 /* ---- 交互：设置 modal（切主题/语言 + 偏好服务端同步） ---- */
 await openWith({ lang: 'zh', theme: 'dark' });
 await page.click('#settings-btn');
@@ -197,6 +240,8 @@ await page.waitForTimeout(400);
 ok('[设置] 主题+语言分段控件（通用 tab 默认）', (await page.locator('.st-row .seg').count()) === 2);
 ok('[设置] 三页签（通用/插件/关于）', (await page.locator('.st-tabs [data-action="settings-tab"]').count()) === 3);
 ok('[设置] 权限状态 chip（未授权=警示态）', /missing/.test(await page.locator('.perm-chip').getAttribute('class')));
+ok('[设置] selfNode 项已移除（通用 tab 4 开关）', (await page.locator('#set-general .switch input').count()) === 4
+  && (await page.locator('#set-general [data-set="selfNode"]').count()) === 0);
 await page.screenshot({ path: join(SHOT_DIR, 'settings-zh-dark.png') });
 await page.click('.st-row .seg [data-action="set-theme"][data-theme="light"]');
 await page.waitForTimeout(500);
@@ -365,8 +410,18 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 await page.click('.fab');
 await page.waitForTimeout(400);
-await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
+await page.click('.seg [data-action="add-tab"][data-tab="device"]');
 await page.waitForTimeout(400);
+/* 本轮打磨：设备 tab 只列物理设备（输出/输入分组头），新建虚拟声卡不再以设备行混入 */
+ok('[设备 tab] 输出/输入分组头', (await page.locator('.pop-body .pop-group').count()) === 2
+  && /(output devices|输出设备)/i.test(await page.locator('.pop-body .pop-group').first().innerText())
+  && /(input devices|输入设备)/i.test(await page.locator('.pop-body .pop-group').nth(1).innerText()));
+ok('[设备 tab] 无「新建虚拟声卡」设备行', (await page.locator('.pop-item').filter({ hasText: /New wavway virtual device|新建 wavway 虚拟声卡/ }).count()) === 0);
+ok('[设备 tab] 底部指路条（驱动在）', (await page.locator('.pop-foot-hint').count()) === 1);
+await page.click('.pop-foot-hint'); // 指路条 → 切到虚拟声卡 tab
+await page.waitForTimeout(400);
+ok('[设备 tab] 指路条切到虚拟声卡 tab', (await page.locator('.seg [data-action="add-tab"][data-tab="vcard"].active').count()) === 1);
+await page.waitForTimeout(200);
 ok('[声卡] 独立 tab：创建表单（fake 驱动在）', (await page.locator('.vd-form').count()) === 1);
 ok('[声卡] 已有卡单行（soundcard 形态，不拆两行）', (await page.locator('[data-action="add-card"]').count()) >= 1,
   (await page.locator('[data-action="add-card"] .pi-name').allTextContents()).join(','));
@@ -379,6 +434,25 @@ ok('[声卡] 管理卡行内删除钮', (await page.locator('[data-action="vdev-
   ok('[声卡] 非托管卡无删除钮', nonManaged.length > 0, nonManaged.slice(0, 3).join(','));
 }
 await page.screenshot({ path: join(SHOT_DIR, 'add-vdevices-en-light.png') });
+/* 自动命名：表单预填建议名；清空直接创建 → 用建议名（不再报错打断） */
+const suggestedName = await page.inputValue('.vd-name');
+ok('[声卡] 创建表单预填自动名', !!suggestedName && suggestedName.trim().length > 0, suggestedName);
+await page.locator('.vd-name').fill('');
+await page.locator('[data-action="vdev-create"]').click();
+await page.waitForTimeout(1500);
+const autoCard = page.locator(`.card.kind-soundcard`).filter({ hasText: suggestedName });
+ok('[声卡] 清空名称 → 自动命名创建成功', (await autoCard.count()) === 1, suggestedName);
+await page.evaluate(async (name) => {
+  const r = await (await fetch('/api/vdevices')).json();
+  const hit = (r.data.devices || []).find((d) => d.name === name);
+  if (hit) await fetch(`/api/vdevices/${encodeURIComponent(hit.uid)}`, { method: 'DELETE' });
+}, suggestedName);
+await page.waitForTimeout(900);
+ok('[声卡] 自动命名卡清理', (await autoCard.count()) === 0);
+await page.click('.fab');
+await page.waitForTimeout(400);
+await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
+await page.waitForTimeout(400);
 await page.locator('.vd-name').fill('GUI Test Card');
 await page.locator('.vd-ch').selectOption('4');
 await page.locator('[data-action="vdev-create"]').click();

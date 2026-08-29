@@ -314,10 +314,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let editItem = NSMenuItem(); editItem.submenu = editMenu; main.addItem(editItem)
 
         // 显示：偏好开关（服务端同步）+ 缩放 + 重载
+        // （selfNode 项已随 UI 简化移除：wavway 自身节点恒不显示，GUI 启动时推 selfNode:false 对齐）
         let viewMenu = NSMenu(title: "显示")
         viewMenu.addItem(withTitle: "添加节点…", action: #selector(cmdAddNode(_:)), keyEquivalent: "N")
         viewMenu.addItem(.separator())
-        for (key, title) in [("meters", "能量条"), ("flowAnim", "连线流动动画"), ("selfNode", "显示 wavway 自身节点")] {
+        for (key, title) in [("meters", "能量条"), ("flowAnim", "连线流动动画")] {
             let it = NSMenuItem(title: title, action: #selector(prefToggled(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = key

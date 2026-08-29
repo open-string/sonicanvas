@@ -4,8 +4,8 @@
  *  （src/core/placement.js freeSpot）都用本模块的类型估计 —— 两端自此不再各持一份算法。 */
 export const NODE_GAP = 14; // 节点间呼吸间距
 
-/** 节点尺寸估计（未渲染时按类型估）。 */
-export const estW = (n) => (n.type === 'processor' ? 216 : 230);
+/** 节点尺寸估计（未渲染时按类型估）。宽度全类型统一 230（卡片语言一致，落位几何同源）。 */
+export const estW = () => 230;
 export const estH = (n) => n.kind === 'application' ? 230 : n.kind === 'mixer' ? 150 + (n.inChannels || 2) * 26
   : n.kind === 'recorder' ? 140 : n.kind === 'filter' ? 170 : 160;
 
