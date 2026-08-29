@@ -288,7 +288,6 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 
 .switch { position: relative; width: 36px; height: 20px; flex: none; cursor: pointer; display: inline-flex; align-items: center; }
 .switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.switch input:checked ~ .sw-label { color: var(--ok); font-weight: 600; } /* sw-label 预留：顶栏 Active 开关已去文字（绿点在胶囊上标识），暂无使用者 */
 .switch i {
   position: absolute; inset: 0; border-radius: 11px; background: var(--switch-bg); transition: background 0.15s; pointer-events: none;
 }
@@ -322,36 +321,8 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 .template-card:hover .t-icon { border-color: var(--accent); }
 .template-card .t-name { font-weight: 650; font-size: 13.5px; }
 .template-card .t-desc { color: var(--text-2); font-size: 11.5px; line-height: 1.5; }
-.template-card .t-flow { color: var(--text-3); font-size: 10.5px; font-family: var(--mono); margin-top: 2px; }
-
-/* profile header */
-.dev-header {
-  display: flex; align-items: center; gap: 14px; padding: 18px 26px 14px;
-  border-bottom: 1px solid var(--line); background: var(--bg);
-  position: sticky; top: 0; z-index: 5; flex-wrap: wrap;
-}
-.dev-id-block { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.dev-title .dev-name { max-width: 340px; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-.dev-title {
-  font-size: 19px; font-weight: 700; cursor: text; padding: 3px 8px; margin-left: -8px;
-  border-radius: 6px; border: 1px dashed transparent; display: inline-flex; align-items: center; gap: 7px;
-  max-width: 420px; overflow: hidden;
-}
-.dev-title:hover { border-color: var(--line-strong); background: var(--surface); }
-.dev-title .pencil { opacity: 0; transition: opacity var(--t-fast); color: var(--text-3); flex: none; }
-.dev-title:hover .pencil { opacity: 1; }
-.dev-title-input {
-  font-size: 18px; font-weight: 700; background: var(--surface); color: var(--text);
-  border: 1px solid var(--accent); border-radius: 6px; padding: 2px 8px; width: 320px;
-}
-.dev-sub { color: var(--text-3); font-size: 11px; font-family: var(--mono); padding-left: 1px; }
 .spacer { flex: 1; }
 
-.badge {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600;
-  border-radius: 999px; padding: 3px 9px; letter-spacing: 0.02em;
-}
-.badge.off { background: rgba(152, 162, 179, 0.12); color: var(--text-2); }
 @keyframes pulse-o { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
 /* ================= 统一自由画布（源/处理/输出同一坐标系） ================= */
@@ -372,9 +343,6 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
   pointer-events: none;
 }
 #field .canvas-empty b { color: var(--text-2); font-weight: 600; }
-/* 停用配置：节点与连线的显示与生效配置同一套规则（v10.1）——
-   节点不变灰；用户连线因未编译进核而无流 = 正常颜色虚线待命；红线按实际播放/录音绘制 */
-#profile-off-veil { position: absolute; inset: 0; pointer-events: none; display: none; }
 
 .flow-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
 .flow-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
@@ -596,11 +564,6 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
   background: color-mix(in srgb, var(--kind, #98a2b3) 13%, transparent);
   border: 1px solid color-mix(in srgb, var(--kind, #98a2b3) 25%, transparent);
 }
-.card-name { font-weight: 600; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card-kind { font-size: 10.5px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.08em; }
-.card-app-badge { font-size: 10px; color: var(--ok); display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
-.card-app-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ok); animation: pulse-o 1.6s infinite; }
-.card-ports-note { font-size: 10px; color: var(--text-3); font-family: var(--mono); }
 
 /* ===== 统一音量行（所有节点一致：一行 = 滑杆 + 百分比 + 静音图标按钮） ===== */
 .card-controls { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
@@ -652,8 +615,6 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
   background: var(--peak); left: 0%; opacity: 0; pointer-events: none;
   box-shadow: 0 0 5px var(--peak);
 }
-.mm-label { font-size: 10px; color: var(--text-3); font-family: var(--mono); display: flex; justify-content: space-between; }
-.mm-label b { color: var(--text-2); font-weight: 500; }
 
 .filter-row { display: flex; align-items: center; gap: 6px; }
 .filter-row select { flex: 1; padding: 3px 6px; font-size: 11.5px; }
@@ -763,8 +724,6 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .pop-item .pi-name .pi-meta { font-size: 10.5px; color: var(--text-3); font-weight: 400; }
 /* meta 可压缩省略（长说明文优先截断，名称保持完整）；须为 block，flex 容器内裸文本无法省略 */
 .pop-item .pi-meta { font-size: 10.5px; color: var(--text-3); display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pi-live { color: var(--ok); font-weight: 600; display: inline-flex; gap: 4px; align-items: center; }
-.pi-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--ok); animation: pulse-o 1.6s infinite; }
 /* 右侧操作位：设备/应用 = 固定/已固定（画布唯一）；插件 = 添加（可多个） */
 .pop-item .pi-act {
   opacity: 0; flex: none; display: inline-flex; align-items: center; gap: 4px;
@@ -777,11 +736,6 @@ html[data-theme="light"] .seg button.active { background: #ffffff; }
 .pi-act.ok { color: var(--ok); }
 .pop-item .pi-add { opacity: 0; color: var(--accent); transition: opacity var(--t-fast); }
 .pop-item:hover .pi-add, .pop-item:focus-within .pi-add { opacity: 1; }
-.pop-note {
-  margin: 6px 8px 10px; padding: 10px 12px; border-radius: 10px; font-size: 11.5px; line-height: 1.6;
-  background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text-2);
-}
-.pop-note b { color: var(--text); }
 /* 应用 tab 顶部的一行入口（未运行应用：点击弹出文件选择对话框） */
 .pop-sys {
   cursor: pointer;
