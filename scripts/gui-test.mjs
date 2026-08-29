@@ -1107,6 +1107,37 @@ await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 开
 await page.waitForTimeout(1500);
 const after = await page2.evaluate(() => document.body.classList.contains('no-meters'));
 ok('[多端] 偏好 SSE 同步（第二页电平条显隐跟随）', before === true && after === false, `before=${before} after=${after}`);
+// 跨页「不再引导」：第二页选中专用 Profile（HUD 显示）→ 第一页关 goalGuide → 第二页 HUD 跟随隐藏
+{
+  const prevActive = await page2.evaluate(async () => (await (await fetch('/api/profiles')).json()).data.meta.activeProfileId);
+  await page2.evaluate(async () => {
+    const mk = await (await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'GoalSync' }) })).json();
+    await fetch(`/api/profiles/${mk.data.id}/activate`, { method: 'POST' });
+    localStorage.setItem('wavway-goal', JSON.stringify({ [mk.data.id]: 'podcast' }));
+    window.__goalSyncPid = mk.data.id;
+  });
+  await page2.reload({ waitUntil: 'networkidle' });
+  await page2.waitForTimeout(900);
+  const hudOn = await page2.evaluate(() => !document.getElementById('goal-hud')?.hidden);
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goalGuide: false }),
+  }));
+  await page2.waitForTimeout(800);
+  const hudOff = await page2.evaluate(() => document.getElementById('goal-hud')?.hidden);
+  ok('[多端] 跨页 goalGuide 同步（第二页 HUD 跟随隐藏）', hudOn === true && hudOff === true, `on=${hudOn} off=${hudOff}`);
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goalGuide: true }),
+  }));
+  await page.waitForTimeout(400);
+  await page2.evaluate(async (prev) => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const g = snap.data.profiles.find((x) => x.name === 'GoalSync');
+    if (g) await fetch(`/api/profiles/${g.id}`, { method: 'DELETE' });
+    if (prev && prev !== g?.id) await fetch(`/api/profiles/${prev}/activate`, { method: 'POST' });
+  }, prevActive);
+  await page.waitForTimeout(500);
+}
+await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
 await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
 await page.waitForTimeout(400);
 await page.keyboard.press('Escape');
