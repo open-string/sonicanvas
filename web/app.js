@@ -2533,7 +2533,7 @@ function closePopover() {
 
 function positionPopover(anchor, el) {
   const r = anchor.getBoundingClientRect();
-  const w = Math.min(400, window.innerWidth - 24);
+  const w = Math.min(380, window.innerWidth - 24); // 与 .popover CSS 同宽（弹层宽度单一事实）
   let x = Math.min(Math.max(12, r.left), window.innerWidth - w - 12);
   el.style.left = x + 'px';
   el.style.width = w + 'px';
