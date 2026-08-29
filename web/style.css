@@ -1266,6 +1266,7 @@ body.insp-open.mm-visible .fab { right: 480px; }
 }
 #edit-widget button:hover { background: var(--overlay); border-color: var(--line-hover); color: var(--text); }
 #edit-widget button:active { transform: scale(0.94); }
+#edit-widget button:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
 #edit-widget button svg { width: 14px; height: 14px; }
 
 /* 端口合并（应用节点）：单一出端口列承载红/绿双流 —— 播放且默认输出开 → 端口点红环徽标 */

@@ -187,6 +187,9 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
     JSON.stringify(volRows));
   const flowCount = await page.locator('.flow-g').count();
   ok(`[${tag}] 连线渲染`, flowCount >= 4, String(flowCount));
+  // 种子数据走 engine 直加（不入撤销栈）：首次加载无用户操作 → undo/redo 双灰（深度由快照携带）
+  ok(`[${tag}] 初始无可撤销（undo/redo 置灰）`, await page.evaluate(() =>
+    document.getElementById('undo-btn')?.disabled === true && document.getElementById('redo-btn')?.disabled === true));
   await page.screenshot({ path: join(SHOT_DIR, `canvas-${tag}.png`) });
 }
 
@@ -850,6 +853,9 @@ ok('[编辑] 撤销/重做按钮', (await page.locator('#undo-btn').count()) ===
 ok('[编辑] 编辑簇在顶栏（与缩放条分离）', (await page.locator('#topbar #edit-widget #undo-btn').count()) === 1
   && (await page.locator('#zoom-widget #undo-btn').count()) === 0
   && (await page.locator('#zoom-widget #zoom-in').count()) === 1, 'undo 仍在 zoom 条则失败');
+// 撤销栈深驱动置灰：前面用例已经过 route 级增删（app-pick 等入栈）→ undo 应亮起
+ok('[编辑] 有操作后 undo 可用（未置灰）', await page.evaluate(() =>
+  document.getElementById('undo-btn')?.disabled === false));
 ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示）', (await page.locator('#profile-capsule .sync-dot').count()) === 1);
 {
   const widths = await page.$$eval('.flow-path', (els) => els.slice(0, 40).map((el) => {

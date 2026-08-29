@@ -32,6 +32,8 @@ const state = {
   selectedId: null,
   connected: false,
   bootFailed: false, // loadAll 失败 → 失败页驻留（连上后由 SSE hello 清除）
+  undoDepth: 0, // 撤销/重做栈深（服务端快照携带）—— 按钮置灰依据
+  redoDepth: 0,
   hardware: null,
   sysAudio: null,
   recordings: [],
@@ -280,6 +282,28 @@ async function loadAll() {
 function applySnapshot(snap) {
   state.profiles = snap?.profiles || [];
   state.activeId = snap?.meta?.activeProfileId ?? null;
+  // 撤销栈深（SSE profiles / GET profiles 附带）→ undo/redo 按钮置灰跟随
+  if (snap && Number.isInteger(snap.undoDepth)) {
+    state.undoDepth = snap.undoDepth;
+    state.redoDepth = snap.redoDepth ?? 0;
+    updateEditButtons();
+  }
+}
+
+/** undo/redo 按钮：栈空 = 无可撤销/重做 → 置灰（视觉可供性，键盘 ⌘Z 不受影响）。 */
+function updateEditButtons() {
+  const ub = $('#undo-btn'), rb = $('#redo-btn');
+  if (ub) ub.disabled = !(state.undoDepth > 0);
+  if (rb) rb.disabled = !(state.redoDepth > 0);
+}
+
+/** undo/redo 响应携带的最新栈深回填（SSE profiles 回证也会带，这里先行一步）。 */
+function applyUndoDepths(r) {
+  if (r && Number.isInteger(r.undoDepth)) {
+    state.undoDepth = r.undoDepth;
+    state.redoDepth = r.redoDepth ?? 0;
+    updateEditButtons();
+  }
 }
 
 function ensureSelection() {
@@ -3590,7 +3614,7 @@ document.addEventListener('keydown', (e) => {
     if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
     const redo = e.shiftKey || e.key === 'y' || e.key === 'Y';
     e.preventDefault();
-    doAction(async () => { await api('POST', redo ? '/api/redo' : '/api/undo'); });
+    doAction(async () => { applyUndoDepths(await api('POST', redo ? '/api/redo' : '/api/undo')); });
     return;
   }
   // 画布缩放：⌘+ / ⌘− 调整，⌘0 重置（输入框内不劫持）
@@ -4226,8 +4250,8 @@ async function boot() {
   // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
   setZoomRedraw(() => { drawFlows(); updateMinimap(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
-  $('#undo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/undo'); }));
-  $('#redo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/redo'); }));
+  $('#undo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }));
+  $('#redo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }));
   $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
   $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));

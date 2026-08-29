@@ -544,6 +544,7 @@ export class RoutingEngine extends EventEmitter {
   }
 
   undoDepth() { return this._undoStack.length; }
+  redoDepth() { return this._redoStack.length; }
 
   /** 变更抛错时回退栈（含恢复被清空的 redo）—— 失败的操作不应消耗撤销历史。 */
   discardUndoAbove(depth) {

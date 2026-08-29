@@ -128,12 +128,22 @@ test('REST：/api/undo /api/redo 全链路（withUndo 在路由层捕获）', as
   assert.equal(removed.removed, node.id);
   const undone = await api('POST', '/api/undo');
   assert.equal(undone.undone, true);
+  // 深度随响应携带（GUI 置灰 undo/redo 按钮的依据）
+  assert.equal(typeof undone.undoDepth, 'number');
+  assert.equal(typeof undone.redoDepth, 'number');
   const after = await api('GET', `/api/profiles/${prof.id}`);
   assert.equal(after.nodes.length, 1); // 撤销删除
   const redone = await api('POST', '/api/redo');
   assert.equal(redone.redone, true);
+  assert.ok(redone.undoDepth >= 1 && redone.redoDepth >= 0);
   const after2 = await api('GET', `/api/profiles/${prof.id}`);
   assert.equal(after2.nodes.length, 0); // 重做删除
   const empty = await api('POST', '/api/undo');
   assert.equal(empty.undone, true); // 之前的增删各算一步
+  // 连续撤销到栈空 → undoDepth 0 + redoDepth > 0（按钮置灰状态可推导）
+  await api('POST', '/api/undo');
+  const drained = await api('POST', '/api/undo');
+  assert.equal(drained.undone, false);
+  assert.equal(drained.undoDepth, 0);
+  assert.ok(drained.redoDepth >= 1);
 });

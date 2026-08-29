@@ -85,7 +85,7 @@ const ROUTES = [
     activeProfileId: c.engine.activeProfileId,
     hardware: !!c.hardware?.started,
   })],
-  ['GET', /^\/api\/profiles$/, (c) => ok(c.engine.snapshot())],
+  ['GET', /^\/api\/profiles$/, (c) => ok({ ...c.engine.snapshot(), undoDepth: c.engine.undoDepth(), redoDepth: c.engine.redoDepth() })],
   // 用户偏好（多端同步，随 config.json 持久化；SSE preferences 事件广播）
   ['GET', /^\/api\/preferences$/, (c) => ok(c.engine.getPreferences())],
   ['PUT', /^\/api\/preferences$/, (c) => ok(c.engine.updatePreferences(c.body || {}))],
@@ -115,9 +115,16 @@ const ROUTES = [
   }],
   ['POST', /^\/api\/profiles\/import$/, (c) => ok(c.engine.importProfile((c.body || {}).profile || c.body), 201)],
   // 画布撤销（⌘Z/⇧⌘Z）：最近一次用户图操作（节点/连线增删改/移动/参数）；
-  // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作
-  ['POST', /^\/api\/undo$/, (c) => ok(c.engine.undo())],
-  ['POST', /^\/api\/redo$/, (c) => ok(c.engine.redo())],
+  // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作。
+  // 响应附带双向栈深 —— GUI 据此置灰 undo/redo 按钮（栈空 = 无可撤销/重做）
+  ['POST', /^\/api\/undo$/, (c) => {
+    const r = c.engine.undo();
+    return ok({ ...r, undoDepth: c.engine.undoDepth(), redoDepth: c.engine.redoDepth() });
+  }],
+  ['POST', /^\/api\/redo$/, (c) => {
+    const r = c.engine.redo();
+    return ok({ ...r, undoDepth: c.engine.undoDepth(), redoDepth: c.engine.redoDepth() });
+  }],
   ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => withUndo(c, () => c.engine.addNode(c.params[0], c.body), 201)],
   ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => withUndo(c, () => c.engine.updateNode(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, async (c) => {
@@ -537,7 +544,8 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plu
   const sseClients = new Set();
   const pluginCatalog = plugins || new PluginCatalog();
 
-  engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
+  // profiles 快照附带撤销栈深（GUI 置灰 undo/redo 按钮）—— 快照本身不变，只加两个键
+  engine.on('profiles', (snapshot) => broadcast('profiles', { ...snapshot, undoDepth: engine.undoDepth(), redoDepth: engine.redoDepth() }));
   engine.on('levels', (levels) => broadcast('levels', levels));
   engine.on('preferences', (prefs) => broadcast('preferences', prefs));
   // 音频系统事件（应用播放/录音状态、设备/默认设备变化）→ GUI 即时刷新
