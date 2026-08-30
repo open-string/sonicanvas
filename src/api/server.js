@@ -521,7 +521,6 @@ async function ensureSysLoopback(hardware) {
   return hardware.findLoopbackDevice();
 }
 
-/** sysroute on：切默认输出到环回 + （可选 profileId）自动接线并激活该 Profile。 */
 /** 物理输出兜底设备：非环回形态的首个有输出通道的设备（名称启发式与 physical.js 同源）。
  *  用于 sysroute 的 previous 丢失场景 —— 上个会话异常退出把默认输出留在环回卡时，
  *  不把用户的系统声音困在环回里（静音）。 */
@@ -530,6 +529,7 @@ function physicalOutputFallback(hardware) {
     && !/blackhole|loopback|wavway|weave|aggregate|virtual/i.test(d.name || '')) || null;
 }
 
+/** sysroute on：切默认输出到环回 + （可选 profileId）自动接线并激活该 Profile。 */
 async function systemAudioOn(engine, hardware, body = {}) {
   const { profileId } = body;
   const loopback = await ensureSysLoopback(hardware);
