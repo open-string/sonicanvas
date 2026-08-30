@@ -1,7 +1,7 @@
 import { createServer as httpCreateServer } from 'node:http';
 import { readFile, mkdir, readdir, stat } from 'node:fs/promises';
 import { readFileSync, copyFileSync } from 'node:fs';
-import { join, extname, normalize, dirname, resolve, sep } from 'node:path';
+import { join, extname, normalize, dirname, resolve, sep, basename } from 'node:path';
 import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
@@ -79,6 +79,10 @@ async function seedProfileCanvas({ engine, hardware }, profile) {
 
 const APP_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
+// 最近事件读取钩子：routes 表在模块级定义，由 createApiServer 注入当前 server 的缓冲读取器
+let recentEventsHook = () => [];
+let pushEventHook = null; // 同上：routes 处产生事件（如插件扫描失败）→ 环形缓冲
+
 /** 用户图变更统一包裹：变更前捕获撤销快照，抛错则回退栈（失败的操作不消耗撤销历史、
  *  也不清空 redo）。600ms 内同 profile 的连续请求合并为一步（Delete 批删 = 一次 ⌘Z）。 */
 function withUndo(c, fn, status) {
@@ -99,10 +103,12 @@ const ROUTES = [
     activeProfileId: c.engine.activeProfileId,
     hardware: !!c.hardware?.started,
   })],
-  ['GET', /^\/api\/profiles$/, (c) => ok(c.engine.snapshot())],
+  ['GET', /^\/api\/profiles$/, (c) => ok({ ...c.engine.snapshot(), undoDepth: c.engine.undoDepth(), redoDepth: c.engine.redoDepth() })],
   // 用户偏好（多端同步，随 config.json 持久化；SSE preferences 事件广播）
   ['GET', /^\/api\/preferences$/, (c) => ok(c.engine.getPreferences())],
   ['PUT', /^\/api\/preferences$/, (c) => ok(c.engine.updatePreferences(c.body || {}))],
+  // 最近事件（核生命周期/自动节点/驱动安装…环形缓冲，最新在后；SSE event-log 实时追加）
+  ['GET', /^\/api\/events\/log$/, () => ok({ events: recentEventsHook() })],
   // GUI 轻量日志上报（doAction 捕获的错误 → daemon stdout/daemon.log，便于离线排查）
   ['POST', /^\/api\/log$/, (c) => {
     const { level = 'error', message = '', stack = '' } = c.body || {};
@@ -129,9 +135,16 @@ const ROUTES = [
   }],
   ['POST', /^\/api\/profiles\/import$/, (c) => ok(c.engine.importProfile((c.body || {}).profile || c.body), 201)],
   // 画布撤销（⌘Z/⇧⌘Z）：最近一次用户图操作（节点/连线增删改/移动/参数）；
-  // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作
-  ['POST', /^\/api\/undo$/, (c) => ok(c.engine.undo())],
-  ['POST', /^\/api\/redo$/, (c) => ok(c.engine.redo())],
+  // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作。
+  // 响应附带双向栈深 —— GUI 据此置灰 undo/redo 按钮（栈空 = 无可撤销/重做）
+  ['POST', /^\/api\/undo$/, (c) => {
+    const r = c.engine.undo();
+    return ok({ ...r, undoDepth: c.engine.undoDepth(), redoDepth: c.engine.redoDepth() });
+  }],
+  ['POST', /^\/api\/redo$/, (c) => {
+    const r = c.engine.redo();
+    return ok({ ...r, undoDepth: c.engine.undoDepth(), redoDepth: c.engine.redoDepth() });
+  }],
   ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => withUndo(c, () => {
     // kind=block + blockId：从 Block 库实例化（内嵌定义副本 —— 删库不坏图）
     if (c.body?.kind === 'block' && c.body.blockId && !c.body.block) {
@@ -243,6 +256,7 @@ const ROUTES = [
       });
       nodeId = node.id;
     } catch { /* 同名节点已存在：不再重复上画布 */ }
+    pushEventHook?.(`虚拟声卡已创建：${created.name}（${ch} 通道）`);
     return ok({ ...created, profileId: profile.id, nodeId }, 201);
   }],
   ['PATCH', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
@@ -269,6 +283,7 @@ const ROUTES = [
         try { c.engine.updateNode(profile.id, node.id, patch); } catch { /* 端口裁剪竞态：下一轮同步 */ }
       }
     }
+    pushEventHook?.(`虚拟声卡已更新：${updated?.name || uid}${channels !== undefined ? `（${channels} 通道）` : ''}`);
     return ok(updated);
   }],
   ['DELETE', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
@@ -278,6 +293,7 @@ const ROUTES = [
     const before = (await c.hardware.vaList?.().catch(() => []))?.find?.((d) => d.uid === uid);
     if (before?.id != null) await c.hardware.quiesceDevice?.(before.id);
     const removed = await c.hardware.vaRemove(uid);
+    if (before?.name) pushEventHook?.(`虚拟声卡已删除：${before.name}`);
     removeSoundcardNodesByUid(c.engine, uid);
     return ok(removed);
   }],
@@ -285,6 +301,11 @@ const ROUTES = [
   // 响应按偏好过滤：pluginClap/pluginAu/pluginLv2/pluginVst3（布尔，默认全开）
   ['GET', /^\/api\/plugins$/, async (c) => {
     const r = await c.plugins.list({ refresh: c.query.get('refresh') === '1' });
+    if (r?.error) {
+      // 扫描失败进事件缓冲（与上一条同文案去重 —— GUI 每次重载都会拉一次目录）
+      const last = recentEventsHook().at(-1);
+      if (last?.msg !== `插件扫描失败: ${r.error}`) pushEventHook?.(`插件扫描失败: ${r.error}`);
+    }
     const prefs = c.engine.getPreferences();
     const fmtPref = { clap: prefs.pluginClap, au: prefs.pluginAu, lv2: prefs.pluginLv2, vst3: prefs.pluginVst3 };
     const enabled = Object.entries(fmtPref).filter(([, on]) => on !== false).map(([f]) => f);
@@ -377,6 +398,8 @@ const ROUTES = [
     if (!nodeId) throw new Error('nodeId is required（录音机节点）');
     if (!c.hardware?.recordStart) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
     const r = await c.hardware.recordStart(nodeId);
+    const recNode = [...c.engine.profiles.values()].flatMap((p) => p.nodes).find((n) => n.id === nodeId);
+    pushEventHook?.(`录音开始：${recNode?.name || recNode?.params?.name || '录音机'}`);
     c.broadcast?.('recordings', c.hardware.recordingStatus ? c.hardware.recordingStatus() : []);
     return ok(r, 201);
   }],
@@ -396,6 +419,7 @@ const ROUTES = [
         copyFileSync(dest, named);
         r.wav.file = named;
       }
+      pushEventHook?.(`录音完成：${basename(r.wav.file)} · ${Math.max(1, Math.round((r.wav.ms || 0) / 1000))}s`);
     }
     c.broadcast?.('recordings', c.hardware.recordingStatus ? c.hardware.recordingStatus() : []);
     return ok(r);
@@ -549,6 +573,7 @@ async function systemAudioOn(engine, hardware, body = {}) {
     }
     wired = { profileId: profile.id, source: sysNode.id, output: outNode?.id || null };
   }
+  if (okSet) pushEventHook?.('系统声音采集已开启');
   return { active: okSet, loopback: { id: loopback.id, name: loopback.name }, previousOutput: engine.meta.systemAudioPrev, wired, loopbackVolumeNormalized };
 }
 
@@ -578,6 +603,7 @@ async function systemAudioOff(engine, hardware) {
     engine.deleteMeta('systemAudioLoopVol');
   }
   engine._changed();
+  pushEventHook?.('系统声音采集已关闭');
   return { active: false, restoredTo: restored ? prev : null };
 }
 
@@ -622,11 +648,15 @@ function fail(err, status) {
   return { status: code, body: JSON.stringify({ ok: false, error: err.message }) };
 }
 
-export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins }) {
+export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plugins, onEvent = null, recentEvents = () => [], pushEvent = null }) {
   const sseClients = new Set();
   const pluginCatalog = plugins || new PluginCatalog();
+  onEvent?.((entry) => broadcast('event-log', entry)); // startServer 的环形缓冲 → SSE 实时推送
+  recentEventsHook = recentEvents; // routes 表在模块级：经钩子读取当前 server 的缓冲
+  pushEventHook = pushEvent;
 
-  engine.on('profiles', (snapshot) => broadcast('profiles', snapshot));
+  // profiles 快照附带撤销栈深（GUI 置灰 undo/redo 按钮）—— 快照本身不变，只加两个键
+  engine.on('profiles', (snapshot) => broadcast('profiles', { ...snapshot, undoDepth: engine.undoDepth(), redoDepth: engine.redoDepth() }));
   engine.on('levels', (levels) => broadcast('levels', levels));
   engine.on('preferences', (prefs) => broadcast('preferences', prefs));
   // 音频系统事件（应用播放/录音状态、设备/默认设备变化）→ GUI 即时刷新
@@ -768,9 +798,20 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   const engine = new RoutingEngine({ home });
   const root = webRoot || new URL('../../web/', import.meta.url).pathname;
   const cmd = helperCmd || defaultHelperCmd(new URL('../..', import.meta.url).pathname);
+  // 最近事件环形缓冲（kimi UX#2：错误恢复引导）—— 核生命周期/自动节点/驱动安装等
+  // 值得用户知道的事件；经 SSE 'event-log' 实时推送，设置「关于」页可回看。
+  const eventLog = [];
+  let emitEvent = null; // createApiServer 就绪后接 SSE 广播
+  const pushEvent = (msg) => {
+    const entry = { at: Date.now(), msg: String(msg).slice(0, 300) };
+    eventLog.push(entry);
+    if (eventLog.length > 80) eventLog.shift();
+    try { emitEvent?.(entry); } catch { /* 广播失败不影响主流程 */ }
+    return entry;
+  };
   let hardware = null;
   if (useHardware && cmd) {
-    const core = new AudioCore(engine, { helperCmd: cmd, logger: (m) => console.log(`[audio-core] ${m}`) });
+    const core = new AudioCore(engine, { helperCmd: cmd, logger: (m) => { console.log(`[audio-core] ${m}`); pushEvent(m); } });
     try {
       const ok = await core.start();
       if (ok) hardware = core;
@@ -778,7 +819,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
       core.stop();
     }
   }
-  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins });
+  const server = createApiServer({ engine, webRoot: root, hardware, homeDir: home, perms: createPerms(cmd, () => hardware), plugins, onEvent: (fn) => { emitEvent = fn; }, recentEvents: () => [...eventLog], pushEvent });
   // 随包虚拟声卡驱动（仅打包 App）：启动即与系统 HAL 目录比对（同步，无随包驱动 = 开发模式 no-op）。
   const appRoot = new URL('../../', import.meta.url).pathname;
   const driverCheck = checkBundledDriver(appRoot);
@@ -796,8 +837,8 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   };
   if (firstRunSeed && hardware && engine.profiles.size === 0) {
     if (driverCheck === 'needs-install') {
-      installBundledDriver({ appRoot, logger: (m) => console.log(`[driver] ${m}`) })
-        .catch((err) => console.log(`[driver] ${String(err)}`))
+      installBundledDriver({ appRoot, logger: (m) => { console.log(`[driver] ${m}`); pushEvent(m); } })
+        .catch((err) => { console.log(`[driver] ${String(err)}`); pushEvent(`驱动安装失败: ${err.message}`); })
         .finally(() => {
           // coreaudiod 刚重启：常驻核的 HAL 连接需要短暂恢复期，缓一拍再建卡（失败仍会降级 seed）
           setTimeout(() => seedFirstRun().catch(() => {}), 2000).unref?.();
@@ -817,7 +858,7 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   // 自动节点生命周期：服务端裁决（需要音频核的实时应用/设备状态；测试可关闭/调宽限）
   if (hardware && autolife) {
     const life = new AutoLife(engine, hardware, {
-      logger: (m) => console.log(`[autolife] ${m}`),
+      logger: (m) => { console.log(`[autolife] ${m}`); pushEvent(m); },
       ...(typeof autolife === 'object' ? autolife : {}),
     });
     life.start();
