@@ -269,14 +269,12 @@ const zh = {
   'rec.reveal': '在 Finder 中显示',
   'rec.empty': '还没有录音',
 
-  'canvas.emptyTitle': '空画布',
   'canvas.zoomOut': '缩小画布（⌘−）',
   'canvas.zoomIn': '放大画布（⌘+）',
   'canvas.zoomReset': '重置缩放（⌘0）',
   'canvas.fit': '适配窗口（⌘1）',
   'canvas.arrange': '整理布局（按信号流向自动排列）',
   'toast.arranged': '已整理布局，可撤销：',
-  'canvas.emptyBody': '右下角「添加」可加入设备、应用或插件；把一个节点的输出端口拖到另一个节点的输入端口即完成连线。<br/>绿色 = 你创建的连线；琥珀色 = 系统默认播放。点击选中连线，双击静音，右键打开菜单。<br/>正在播放的应用和使用中的设备会自动出现在画布上。',
 
   'tpl.blank.name': '空白配置',
   'tpl.blank.desc': '从零开始，自由添加节点与连线。',
@@ -858,14 +856,12 @@ const en = {
   'rec.reveal': 'Reveal in Finder',
   'rec.empty': 'No recordings yet',
 
-  'canvas.emptyTitle': 'Empty canvas',
   'canvas.zoomOut': 'Zoom out (⌘−)',
   'canvas.zoomIn': 'Zoom in (⌘+)',
   'canvas.zoomReset': 'Reset zoom (⌘0)',
   'canvas.fit': 'Fit to view (\u23181)',
   'canvas.arrange': 'Tidy layout (auto-arrange along the signal flow)',
   'toast.arranged': 'Canvas arranged \u2014 undoable:',
-  'canvas.emptyBody': 'Use "Add" at the bottom-right to add devices, apps, or plugins; drag from a node\u2019s output port to another node\u2019s input port to connect.<br/>Green = your links; amber = system default playback. Click a wire to select it, double-click to mute, right-click for the menu.<br/>Apps that are playing and devices in use appear on the canvas automatically.',
 
   'tpl.blank.name': 'Blank profile',
   'tpl.blank.desc': 'Start from scratch with your own nodes and links.',

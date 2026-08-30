@@ -1165,6 +1165,7 @@ function renderMain() {
   } else {
     field.classList.toggle('profile-off', !isActive(p));
   }
+  field.classList.toggle('empty-hint', !nodes.length); // 空画布：网格居中承载启动页变体
   const fab = main.querySelector('.fab');
   if (fab) fab.innerHTML = `${ICON.plus} ${t('common.add')}`; // 语言切换时刷新（钮本体保留）
   const cardHtml = (n) => n.type === 'source' ? sourceCardHtml(n, p)
@@ -1178,10 +1179,10 @@ function renderMain() {
       nodeHtmlCache.delete(el.dataset.node);
     }
   }
-  // 2) 空场景提示按需增删
+  // 2) 空场景提示按需增删（唯一任务入口：任务启动页的画布变体）
   const emptyEl = field.querySelector('.canvas-empty');
   if (nodes.length && emptyEl) emptyEl.remove();
-  if (!nodes.length && !emptyEl) field.insertAdjacentHTML('beforeend', canvasEmptyHtml());
+  if (!nodes.length && !emptyEl) field.insertAdjacentHTML('beforeend', `<div class="canvas-empty">${emptyStateHtml({ canvas: true })}</div>`);
   // 3) 按序更新/插入（svg 恒在最前；DOM 顺序跟随 nodes，位置未变的元素零操作）
   const tpl = document.createElement('template');
   let cursor = field.querySelector('#flow-svg');
@@ -1200,24 +1201,6 @@ function renderMain() {
     cursor = fresh;
     nodeHtmlCache.set(n.id, html);
   }
-}
-
-function canvasEmptyHtml() {
-  const hasOut = (state.physical.outputs || []).some((x) => !x.virtual);
-  const task = (id, icon) => `<button class="ce-task" data-action="template" data-t="${id}">${icon}<span>${t(`tpl.${id}.name`)}</span></button>`;
-  return `
-  <div class="canvas-empty">
-    <b>${t('canvas.emptyTitle')}</b><br/>
-    ${t('canvas.emptyBody')}<br/>
-    <button class="btn sm primary" data-action="demo-listen">${ICON.wave} ${t('canvas.demoListen')}</button>
-    <div class="ce-tasks">
-      ${task('app', ICON.app)}
-      ${task('sys', ICON.cast)}
-      ${task('podcast', ICON.mic)}
-    </div>
-    <div class="ce-hint">${hasOut ? t('canvas.demoHint') : t('canvas.demoNoOut')}</div>
-    <div class="ce-legend"><span class="lg-line lg-user"></span>${t('legend.userShort')}<span class="lg-line lg-sys"></span>${t('legend.sysShort')}</div>
-  </div>`;
 }
 
 /* ---------- 端口 ---------- */
@@ -1706,9 +1689,10 @@ const isTransient = (n) => !n.params?.pinned
 
 /* ---------------- 空状态 / 模板 ---------------- */
 
-function emptyStateHtml() {
+function emptyStateHtml(opts = {}) {
   /* 任务启动页（Guided 层）：新手想到的是任务不是节点图；每张任务卡带步骤预览，
-   * 点击建图并由 HUD 接管引导；空白画布降级为次入口。 */
+   * 点击建图并由 HUD 接管引导。唯一的任务入口 —— 无配置态与空画布态共用本层，
+   * 画布变体只追加「一键试听」与迷你图例（空白入口仅无配置态需要，空画布本来就在）。 */
   const card = (id, icon, tint, nameKey, descKey, steps) => `
   <div class="template-card" data-action="template" data-t="${id}" role="button" tabindex="0">
     <span class="t-icon" style="color:${tint}">${icon}</span>
@@ -1716,16 +1700,31 @@ function emptyStateHtml() {
     <span class="t-desc">${t(descKey)}</span>
     <span class="t-steps">${steps.map((sk, i) => `<span class="t-step${i === 0 ? ' current-hint' : ''}"><i>${i + 1}</i>${t(sk)}</span>`).join('')}</span>
   </div>`;
+  const tasks = `
+    <div class="template-grid">
+      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
+      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', ['goal.obsCard.s1', 'goal.obsCard.s2'])}
+      ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
+    </div>`;
+  if (opts.canvas) {
+    const hasOut = (state.physical.outputs || []).some((x) => !x.virtual);
+    return `
+  <div class="empty">
+    <span class="hero-badge">${tiny(ICON.wave, 12)} ${t('empty.badge')}</span>
+    <div class="big">${t('empty.heroTitle')}</div>
+    <div class="sub">${t('empty.heroSub')}</div>
+    ${tasks}
+    <button class="btn sm primary" data-action="demo-listen">${ICON.wave} ${t('canvas.demoListen')}</button>
+    <div class="ce-hint">${hasOut ? t('canvas.demoHint') : t('canvas.demoNoOut')}</div>
+    <div class="ce-legend"><span class="lg-line lg-user"></span>${t('legend.userShort')}<span class="lg-line lg-sys"></span>${t('legend.sysShort')}</div>
+  </div>`;
+  }
   return `
   <div class="empty">
     <span class="hero-badge">${tiny(ICON.wave, 12)} ${t('empty.badge')}</span>
     <div class="big">${t('empty.heroTitle')}</div>
     <div class="sub">${t('empty.heroSub')}</div>
-    <div class="template-grid">
-      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
-      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', ['goal.obsCard.s1', 'goal.obsCard.s2'])}
-      ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
-    </div>
+    ${tasks}
     <div class="blank-entry">${t('empty.blankLead')}<button data-action="template" data-t="blank">${t('tpl.blank.name')} →</button></div>
   </div>`;
 }

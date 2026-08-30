@@ -56,7 +56,7 @@ await page.evaluate(async () => {
 await page.waitForTimeout(900);
 await shot('polish-hero-light.png');
 
-// ---- 2. 常见空态（canvas-empty：一键试听 + 三任务胶囊）----
+// ---- 2. 常见空态（canvas-empty：启动页变体 = 一键试听 + 三任务卡）----
 await page.evaluate(async () => {
   await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Profile 1', active: true }) });
 });
@@ -101,7 +101,7 @@ await page.click('#profile-select');
 await page.waitForTimeout(300);
 await page.locator('.pr-row', { hasText: '录音任务' }).click({ force: true });
 await page.waitForTimeout(700);
-const pill = page.locator('.canvas-empty .ce-task', { hasText: '录制应用' });
+const pill = page.locator('.canvas-empty .template-card', { hasText: '录制应用' });
 await pill.click({ timeout: 2500 }).catch(async () => {
   // 输了竞速（AutoLife 已往新 Profile 放节点 → 空态不在）：清空后抢在下一跳前再点
   await page.evaluate(async () => {
