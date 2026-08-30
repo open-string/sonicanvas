@@ -4851,8 +4851,10 @@ document.addEventListener('input', (e) => {
     return;
   }
   if (el.dataset.action === 'filter-freq' || el.dataset.action === 'tone-freq') {
-    // 频率滑杆为对数刻度：滑杆值（0..FREQ_STEPS）→ Hz；fill/拇指同源（tone 播放中变更经端点重启生效）
-    const hz = sliderToFreq(el.value);
+    // 频率滑杆为对数刻度：滑杆值（0..FREQ_STEPS）→ Hz；fill/拇指同源（tone 播放中变更经端点重启生效）。
+    // 数值精确输入（fr-val 编辑框）经 dataset.exactFreq 旁路 —— 刻度步进不再吃掉键入精度。
+    const hz = el.dataset.exactFreq !== undefined ? Number(el.dataset.exactFreq) : sliderToFreq(el.value);
+    delete el.dataset.exactFreq;
     el.style.setProperty('--fill', `${(Number(el.value) / FREQ_STEPS * 100).toFixed(1)}%`);
     el.setAttribute('aria-valuetext', `${freqText(hz)}Hz`);
     const fr = el.closest('.filter-row');
@@ -4887,7 +4889,9 @@ function sliderForVal(span) {
   const input = host?.querySelector('input[type="range"]');
   if (!input || input.disabled) return null;
   if (span.matches('.fr-val')) {
-    // 频率段：编辑框里是 Hz（支持 1.2k 简写），写回滑杆时换算成对数刻度值
+    // 频率段：编辑框里是 Hz（支持 1.2k 简写）。对数刻度整数步往返会吃掉精度
+    //（键入 1000 → 步 447 → 解回 998）—— 精确值走 dataset.exactFreq 旁路，
+    // 滑杆只取视觉最近步；tone-freq 处理器优先消费旁路值。
     return {
       input,
       initial: String(sliderToFreq(input.value)),
@@ -4896,7 +4900,9 @@ function sliderForVal(span) {
         const m = s.match(/^([\d.]+)\s*k?(hz)?$/);
         if (!m) return null;
         const hz = parseFloat(m[1]) * (s.includes('k') ? 1000 : 1);
-        return Number.isFinite(hz) ? String(freqToSlider(hz)) : null;
+        if (!Number.isFinite(hz) || hz < 20 || hz > 20000) return null;
+        input.dataset.exactFreq = String(Math.round(hz));
+        return String(freqToSlider(hz));
       },
     };
   }
@@ -4935,10 +4941,16 @@ function beginValEdit(span) {
     const next = commit ? desc.parse(ed.value) : null;
     ed.remove();
     span.style.display = '';
-    if (next !== null && next !== undefined && next !== String(desc.input.value)) {
-      desc.input.value = next;
+    // 频率旁路：键入的精确 Hz 与当前渲染值不同时，即使滑杆步进相同也要派发
+    //（否则键入 1000 而滑杆已在 447 步（998Hz）时输入事件被同值判定吞掉）
+    const exactDiffers = desc.input.dataset.exactFreq !== undefined
+      && desc.input.dataset.action === 'tone-freq'
+      && Number(desc.input.dataset.exactFreq) !== Math.round(sliderToFreq(desc.input.value));
+    if (next !== null && next !== undefined && (next !== String(desc.input.value) || exactDiffers)) {
+      if (next !== null && next !== undefined) desc.input.value = next;
       desc.input.dispatchEvent(new Event('input', { bubbles: true })); // 与拖动同一条更新/PATCH 路径
     }
+    delete desc.input.dataset.exactFreq; // 输入事件未触发（映射同一步进）时旁路残留会污染下次拖动
     if (pendingRender) render(); // 编辑期间积压的快照立即补投
   };
   ed.addEventListener('blur', () => finish(true));
