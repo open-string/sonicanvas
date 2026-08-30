@@ -426,8 +426,59 @@ await page.waitForTimeout(900);
   });
   ok('[tone] 播放开关 PATCH 落库（on=true，freq/amp 默认 440/0.85）',
     !!toneState && toneState.on === true && toneState.freq === 440 && toneState.amp === 0.85, JSON.stringify(toneState));
+  // 连线流动（computeLive 源节点分支）：tone 播放中其连线应实线（此前 player/seq 缺分支恒虚线）。
+  // tone 刚添加未接线 → 先接一个输出/声卡端点再断言。
+  {
+    const toneWired = await page.evaluate(async () => {
+      const snap = await (await fetch('/api/profiles')).json();
+      for (const p of snap.data.profiles) {
+        const tone = p.nodes.find((x) => x.kind === 'tone');
+        if (!tone) continue;
+        const sink = p.nodes.find((x) => x.type === 'output' || x.type === 'soundcard' || x.kind === 'recorder');
+        if (!sink) return 'no-sink';
+        const r = await fetch(`/api/profiles/${p.id}/edges`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: { node: tone.id, ch: 0 }, to: { node: sink.id, ch: 0 } }) });
+        return r.ok ? 'wired' : 'post-failed';
+      }
+      return 'no-tone';
+    });
+    await page.waitForTimeout(700);
+    const toneWire = await page.evaluate(() => {
+      const toneNode = document.querySelector('.card.kind-tone')?.dataset.node;
+      const g = [...document.querySelectorAll('#flow-svg > g')].find((x) => x.dataset.from === toneNode);
+      return g ? getComputedStyle(g.querySelector('.flow-path')).strokeDasharray : 'no-wire';
+    });
+    ok('[tone] 播放中连线实线（computeLive 源节点分支）', toneWired === 'wired' && toneWire === 'none', `${toneWired}/${toneWire}`);
+  }
+  // 数值精确输入：点 .fr-val 键入 1000 → 落库精确 1000（对数刻度步进不得吃掉精度）
+  {
+    await page.locator('.card.kind-tone .fr-val').click();
+    await page.waitForTimeout(300);
+    const ed = page.locator('.card.kind-tone input.val-input');
+    await ed.fill('1000');
+    await ed.press('Enter');
+    await page.waitForTimeout(800);
+    const freqState = await page.evaluate(async () => {
+      const snap = await (await fetch('/api/profiles')).json();
+      for (const p of snap.data.profiles) {
+        const n = p.nodes.find((x) => x.kind === 'tone');
+        if (n) return n.params.freq;
+      }
+      return null;
+    });
+    ok('[tone] 键入精确频率落库（1000 不被刻度量化成 998）', freqState === 1000, String(freqState));
+  }
   await page.screenshot({ path: join(SHOT_DIR, 'tone-node.png') });
   await toneCard.locator('[data-action="tone-play"]').click(); // 还原（off）
+  await page.waitForTimeout(600);
+  // 自清理：删除本块添加的 tone（节点随边删除）—— 残留会让后续「虚线仅限无数据配置」断言误报
+  await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    for (const p of snap.data.profiles) {
+      for (const n of p.nodes.filter((x) => x.kind === 'tone' && x.params?.origin === 'manual')) {
+        await fetch(`/api/profiles/${p.id}/nodes/${n.id}`, { method: 'DELETE' }).catch(() => {});
+      }
+    }
+  });
   await page.waitForTimeout(600);
 }
 
