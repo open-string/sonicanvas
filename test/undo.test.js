@@ -147,3 +147,27 @@ test('REST：/api/undo /api/redo 全链路（withUndo 在路由层捕获）', as
   assert.equal(drained.undoDepth, 0);
   assert.ok(drained.redoDepth >= 1);
 });
+
+test('undo: 栈深上限 UNDO_LIMIT=50 截断（假时钟拉开合并窗口）+ 600ms 内连续捕获合并为一步', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const eng = new RoutingEngine({});
+  const p = eng.addProfile({ name: 'UL' });
+  // 假时钟：每次捕获间隔 1s（> 600ms 合并窗）→ 60 个独立条目；恢复真实时钟后验证
+  const realNow = Date.now;
+  let fake = 1_000_000;
+  Date.now = () => fake;
+  try {
+    for (let i = 0; i < 60; i++) { eng.captureUndo(p.id); fake += 1000; }
+    assert.equal(eng.undoDepth(), 50, '超出的历史被 shift 截断（恰保留 50 条）');
+    let undone = 0;
+    while (eng.undo().undone) undone++;
+    assert.equal(undone, 50, '至多回退 50 步');
+    assert.equal(eng.undo().undone, false, '栈空后 undo 为 no-op');
+    // 合并：600ms 内同 profile 连续捕获 → 一步（窗口顺延）
+    fake = 5_000_000;
+    for (let i = 0; i < 10; i++) eng.captureUndo(p.id); // 同一假时刻：全部合并
+    assert.equal(eng.undoDepth(), 1);
+  } finally {
+    Date.now = realNow;
+  }
+});
