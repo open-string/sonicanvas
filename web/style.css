@@ -1349,6 +1349,10 @@ body.insp-open.mm-visible .fab { right: 480px; }
   background: var(--ok); color: #04310f; }
 .gh-done .gh-done-name { font-size: 12.5px; font-weight: 700; }
 .gh-done .gh-done-sub { font-size: 10.5px; color: var(--text-3); margin-top: 1px; }
+/* 插件加载失败（降级直通）徽标 */
+.bypass-badge { flex: none; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 5px;
+  color: var(--warn, #b45309); background: color-mix(in srgb, var(--warn, #f59e0b) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn, #f59e0b) 35%, transparent); cursor: help; }
 
 /* 顶栏编辑簇（undo/redo）：编辑命令归顶栏，视图命令（缩放/小地图）留画布角 ——
    语义分区，不再挤在同一个左下控件条里 */

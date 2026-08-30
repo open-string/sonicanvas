@@ -1027,7 +1027,26 @@ export class AudioCore {
         this.engine.emit('source-error', { nodeId: key, message: err.message, output: true });
       }
     }));
-    await this.call('mix.set', graph);
+    await this._mixSetWithWarnings(graph);
+  }
+
+  /** mix.set + 插件加载失败警告 → 逐节点结构化事件（GUI toast + 节点徽标）。
+   *  降级直通此前只进日志：用户加了效果器却听不出效果，无任何界面提示。 */
+  async _mixSetWithWarnings(graph) {
+    const res = await this.call('mix.set', graph);
+    const warned = new Set((res?.warnings || []).map((w) => String(w)));
+    const prev = this._pluginWarned || new Set();
+    for (const w of warned) if (!prev.has(w)) {
+      const idx = w.indexOf(': ');
+      const nodeId = idx > 0 ? w.slice(0, idx) : w;
+      this.engine.emit('plugin-status', { nodeId, ok: false, message: idx > 0 ? w.slice(idx + 2) : w });
+    }
+    for (const w of prev) if (!warned.has(w)) {
+      const idx = w.indexOf(': ');
+      this.engine.emit('plugin-status', { nodeId: idx > 0 ? w.slice(0, idx) : w, ok: true });
+    }
+    this._pluginWarned = warned;
+    return res;
   }
 
   /* ---------------- MIDI ---------------- */
@@ -1106,7 +1125,7 @@ export class AudioCore {
       for (let c = 0; c < Math.min(2, inCh); c++) graph.edges.push({ from: { node: key, ch: c }, to: { node: nodeId, ch: c } });
     }
     await this.call('tone.start', { key, freq, amp });
-    await this.call('mix.set', graph);
+    await this._mixSetWithWarnings(graph);
     setTimeout(() => {
       this.call('source.stop', { key }).catch(() => {});
       this.scheduleSync(); // restore the canonical graph
@@ -1279,6 +1298,12 @@ export class AudioCore {
       started: !!this.started,
       version: this.coreVersion,
       rate: 48000,
+      pluginWarnings: Object.fromEntries(this._pluginWarned?.size
+        ? [...this._pluginWarned].map((w) => {
+            const i = w.indexOf(': ');
+            return [i > 0 ? w.slice(0, i) : w, i > 0 ? w.slice(i + 2) : w];
+          })
+        : []),
       coreaudioDevices: this.devices.map((d) => ({ id: d.id, name: d.name, inputs: d.inputs, outputs: d.outputs })),
       captures: [...this.coreSources.entries()].map(([key, spec]) => ({
         key,

@@ -189,3 +189,21 @@ test('sysroute off: previous 在场 → 直接恢复 previous（不走兜底）'
   assert.deepEqual(calls, [51], '只恢复 previous 一次');
   assert.equal(res.restoredTo?.id, 51);
 });
+
+test('mix.set warnings → plugin-status 事件差分（失败发出、恢复清除）', async () => {
+  const { AudioCore } = await import('../src/core/audiocore.js');
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const eng = new RoutingEngine({});
+  const core = new AudioCore(eng, { helperCmd: null });
+  const events = [];
+  eng.on('plugin-status', (info) => events.push(info));
+  core.call = async () => ({ nodes: 1, warnings: ['nd_a: 加载失败: au:x:y:z'] });
+  await core._mixSetWithWarnings({ nodes: [], edges: [] });
+  await core._mixSetWithWarnings({ nodes: [], edges: [] }); // 重复 warning 不重发
+  core.call = async () => ({ nodes: 1 });
+  await core._mixSetWithWarnings({ nodes: [], edges: [] }); // 恢复 → ok:true
+  assert.deepEqual(events, [
+    { nodeId: 'nd_a', ok: false, message: '加载失败: au:x:y:z' },
+    { nodeId: 'nd_a', ok: true },
+  ]);
+});

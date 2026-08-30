@@ -455,18 +455,22 @@ final class PluginInstanceCache {
 
     /// 按格式构造实例（各格式宿主各自的构造路径；失败返回 nil）。
     private func makeInstance(format: String, path: String, pluginID: String, log: @escaping (String) -> Void) -> GraphPluginInstance? {
+        // 失败原因落日志（此前 try? 吞错 —— 「加载失败: <id>」无从诊断）
+        let logged: (String) -> GraphPluginInstance? = { err in log(err); return nil }
         switch format {
         case "au":
-            return try? AuInstance(auID: pluginID, log: log)
+            do { return try AuInstance(auID: pluginID, log: log) } catch { return logged("AU 实例化失败: \(error)") }
         case "lv2":
-            return try? Lv2Instance(bundlePath: path, uri: pluginID, log: log)
+            do { return try Lv2Instance(bundlePath: path, uri: pluginID, log: log) } catch { return logged("LV2 实例化失败: \(error)") }
         case "vst3":
-            return try? Vst3Instance(bundlePath: path, cidHexString: pluginID, log: log)
+            do { return try Vst3Instance(bundlePath: path, cidHexString: pluginID, log: log) } catch { return logged("VST3 实例化失败: \(error)") }
         default: // clap（含缺省）
             guard let lib = try? ClapLibrary.open(path: path),
                   let descs = try? lib.descriptors(),
-                  let desc = descs.first(where: { $0.pointee.id.map { String(cString: $0) } == pluginID }) else { return nil }
-            return try? ClapInstance(lib: lib, descriptor: desc, log: log)
+                  let desc = descs.first(where: { $0.pointee.id.map { String(cString: $0) } == pluginID }) else {
+                return logged("CLAP 插件打开失败或无匹配描述符: \(path)/\(pluginID)")
+            }
+            do { return try ClapInstance(lib: lib, descriptor: desc, log: log) } catch { return logged("CLAP 实例化失败: \(error)") }
         }
     }
 }

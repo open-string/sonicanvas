@@ -696,6 +696,8 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plu
   engine.on('ambient', (info) => broadcast('ambient', info));
   // 核侧源/输出端点启动失败 → GUI toast（无声故障不再静默）
   engine.on('source-error', (info) => broadcast('source-error', info));
+  // 插件加载失败（降级直通）→ GUI toast + 节点徽标
+  engine.on('plugin-status', (info) => broadcast('plugin-status', info));
   // TCC 权限变化（tccd 落库 → mtime 监视 → 重查）→ GUI 红点/chip 事件化更新，零轮询
   engine.on('perms', (pm) => broadcast('perms', pm));
   if (perms?.watch) {

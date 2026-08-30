@@ -25,6 +25,7 @@ import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_S
 import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } from './lib/place.js';
 
 const state = {
+  pluginErrors: {}, // nodeId -> 插件加载失败原因（降级直通徽标）
   profiles: [],
   activeId: null,
   pending: 0, // 已发出未回证的操作数（SSE profiles 到达清零）—— 胶囊同步点
@@ -1690,11 +1691,14 @@ function procNodeHtml(n) {
       </div>`;
   }
   const meterBars = n.kind === 'mixer' ? 1 : 2;
+  // 插件加载失败（降级直通）：标题旁警示徽标 —— 效果器实际不生效，用户必须知道
+  const bypass = state.pluginErrors?.[n.id];
+  const badge = bypass ? `<span class="bypass-badge" title="${esc(t('plugin.bypassTitle', { msg: bypass }))}">${t('plugin.bypass')}</span>` : '';
   return `
   <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
-    ${nodeHeadHtml(n, icon, nodeLabel(n))}
+    ${nodeHeadHtml(n, icon, nodeLabel(n), badge)}
     <div class="pnode-body">
       ${body}
       ${n.kind !== 'recorder' && n.kind !== 'mixer' && n.kind !== 'block' ? volRowHtml({
@@ -1893,6 +1897,7 @@ async function autoWire(profileId, node) {
 const SVGNS = 'http://www.w3.org/2000/svg';
 let flowEls = {}; // key -> { g, path, glow, dot, len, phase, fromNode }
 let sourceErrSeen = null; // nodeId|message -> 上次 toast 时刻（source-error 事件节流）
+let pluginErrSeen = null; // nodeId|message -> 上次 toast 时刻（plugin-status 事件节流）
 
 /** 节点是否真的有音频流（图真实反映：实线 = 流已建立，虚线 = 期望流）：
  *  流的存在只看端点与上游连通 —— 节点/连线静音 = 0 数据流（灰实线），不算断流。
@@ -5222,7 +5227,15 @@ function connectSSE() {
       state.playMode = null;
     }
     render();
-    api('GET', '/api/hardware').then((h) => { state.hardware = h; }).catch(() => {});
+    api('GET', '/api/hardware').then((h) => {
+      state.hardware = h;
+      // 启动晚于插件失败：补齐降级直通徽标（SSE 只推变更，历史失败从 status 取）
+      if (h?.pluginWarnings && Object.keys(h.pluginWarnings).length
+        && !Object.keys(state.pluginErrors).length) {
+        for (const [id, msg] of Object.entries(h.pluginWarnings)) state.pluginErrors[id] = msg;
+        render();
+      }
+    }).catch(() => {});
     api('GET', '/api/system-audio').then((s2) => { state.sysAudio = s2; }).catch(() => {});
     markPopoverAdded();
   });
@@ -5264,6 +5277,28 @@ function connectSSE() {
       }
     } catch { /* 瞬态：按普通环境事件处理 */ }
     onAmbientChange();
+  });
+  // 插件加载失败（降级直通）→ toast + 节点徽标（ok:true 恢复时清徽标）
+  es.addEventListener('plugin-status', (ev) => {
+    try {
+      const info = JSON.parse(ev.data);
+      const p = selectedProfile();
+      if (!p?.nodes.some((x) => x.id === info.nodeId)) return;
+      if (info.ok) {
+        delete state.pluginErrors[info.nodeId];
+      } else {
+        const key = info.nodeId + '|' + info.message;
+        const now = Date.now();
+        if (!pluginErrSeen) pluginErrSeen = new Map();
+        if (now - (pluginErrSeen.get(key) || 0) < 8000) return;
+        pluginErrSeen.set(key, now);
+        if (pluginErrSeen.size > 40) pluginErrSeen.clear();
+        state.pluginErrors[info.nodeId] = info.message;
+        const n = p.nodes.find((x) => x.id === info.nodeId);
+        toast(t('toast.pluginBypass', { node: n ? nodeLabel(n) : info.nodeId, msg: info.message }), { err: true });
+      }
+      render();
+    } catch { /* 瞬态 */ }
   });
   // 核侧源/输出端点启动失败 → toast（同一节点同一原因 5s 只提示一次，避免重建风暴刷屏）
   es.addEventListener('source-error', (ev) => {
