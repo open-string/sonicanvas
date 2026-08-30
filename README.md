@@ -31,6 +31,7 @@
 - **Profiles** — one routing graph per scenario, switchable in one click (one active globally); export as JSON to share, import to rebuild
 - **Undo everything** — ⌘Z / ⇧⌘Z across node/wire adds, deletes, moves, and parameter changes
 - **Fast editing** — marquee multi-select, ⌘D duplicate, ⌘F search-and-center, ⌘-scroll zoom, minimap navigation
+- **⌘K command palette & F focus mode** — every action searchable in one panel; F hides all chrome for a canvas-only view
 - **Live visualization** — meters with clip indication, wires animate with real audio flow, muted paths are instantly readable
 - **English / 中文 UI, light / dark / system theme**
 
