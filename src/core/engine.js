@@ -15,6 +15,11 @@ import {
 import { Store } from './store.js';
 import { id as makeId } from './util.js';
 
+/** 不改图拓扑、不需端点启停缓冲的「实时参数」——updateNode 的 patch 只含这些键时
+ *  标记 fastSync（audiocore 缩短同步去抖，滑杆拖动可听地跟手）。tone 的 freq/amp
+ *  虽走端点重启（tone.start 固化参数），但重启即时且正是拖动期望的效果。 */
+const FAST_SYNC_PARAMS = new Set(['volume', 'muted', 'freq', 'amp', 'filterType', 'inputGain', 'pluginParams', 'mono']);
+
 /**
  * 路由引擎 v4 —— 纯控制面。
  *
@@ -392,7 +397,12 @@ export class RoutingEngine extends EventEmitter {
     }
     if (patch.channels !== undefined || patch.inChannels !== undefined) pruneEdges(profile);
     profile.updatedAt = Date.now();
-    this._changed();
+    // 纯参数变更（滑杆拖动：音量/滤波频率/增益……）不改图拓扑、不启停端点 ——
+    // 标记 fastSync 让 audiocore 用短去抖同步（拖 LPF 从「松手后 ~350ms 生效」
+    // 降到跟手），拓扑变更仍走默认去抖合并突发
+    const keys = Object.keys(patch);
+    const fastSync = keys.length > 0 && keys.every((k) => FAST_SYNC_PARAMS.has(k));
+    this._changed(fastSync ? { fastSync } : undefined);
     return node;
   }
 
@@ -641,8 +651,8 @@ export class RoutingEngine extends EventEmitter {
     return { profile, node };
   }
 
-  _changed() {
-    this.emit('profiles', this.snapshot());
+  _changed(meta) {
+    this.emit('profiles', this.snapshot(), meta);
     this._scheduleSave();
   }
 

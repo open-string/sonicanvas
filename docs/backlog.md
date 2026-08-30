@@ -43,3 +43,19 @@
 - **实时卫生的剩余已知项（影响极小）**：`meterSums` 通道数在图变更后首个渲染周期内按需
   增长（meterLock 内一次小分配，仅拓扑变化时）；录音 writer 落盘不及时时 `pending` 超过
   预留容量会在音频线程增长一次（摊销）；`emitLock` 仍为 NSLock（只在控制/巡检线程使用）。
+- ~~拖参数滑杆不跟手（松手 ~350ms 后才生效）+ 换图释放旧图落在实时路径~~ **已修（第四轮）**：
+  ①前端 `debouncedPatch` 由纯尾沿去抖改节流+尾沿 —— 拖动全程每 ms 周期持续送中间值
+  （原实现拖动期间一个请求都不发）；②`engine.updateNode` 对纯参数 patch（volume/freq/
+  filterType/inputGain/pluginParams/…）标记 `fastSync`，audiocore 同步去抖 150ms→30ms
+  （拓扑变更仍 150ms 合并突发）；③核侧 `mix.set` 换图后旧图进两代退休表，第三次换图时在
+  控制线程锁外释放 —— 原实现旧图最后引用或在渲染锁临界区内析构（控制线程持锁做几十次
+  free），或落在渲染线程（driveMix 周期中间换图时整图在音频线程析构），拖滑杆 = 高频
+  mix.set 正是卡顿窗口。验证：真核冒烟 75ms 间隔 40 次全图扫频换图，meters 中位 105ms、
+  p95 与静置对照完全一致（211/208ms，watchLoop 固有节拍），mix.set RTT ≤2ms。
+- ~~tap 巡检误报 stalled 反复重建 —— muteOriginal 周期性失效（原声断续漏出）~~ **已修（第四轮）**：
+  watchLoop 的 `now` 是巡检开头一次性快照，逐源 HAL 查询期间采集回调仍在刷新
+  `lastDataHostTime`；时间戳比快照新时 `now &- last` 无符号回绕 ≈ 2^64 ticks ÷ 24MHz =
+  768,614,336,404s（与用户 daemon.log 的 idle 值分毫不差）→ 必大于 3s 阈值 → 每隔几秒
+  误报 `source.stalled` → tap 拆建循环：拆除空窗内 mute 不存在（应用原声漏出，听感
+  「断断续续地播放」），采集流同步断截（另一类偶发卡顿）。修为时钟差夹紧非负（回调比
+  快照新 = 健康，idle=0）。真实 stall（聚合 master 失效）路径语义不变。

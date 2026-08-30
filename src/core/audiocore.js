@@ -75,6 +75,7 @@ export class AudioCore {
     this.coreOutputs = new Map(); // key -> {hwId, channels}
     this.ready = false;
     this._syncTimer = null;
+    this._syncDue = 0; // 挂起同步的到期时刻（更早的 fastSync 请求会提前重挂定时器）
     this._reconcileTimer = null;
     this._meters = { sources: {}, devices: {} };
     this._nodeProfiles = new Map(); // nodeId -> profileId（meters 归属）
@@ -134,7 +135,8 @@ export class AudioCore {
     if (!this._wired) {
       // 图变更 → 重新编译（进程生命周期内只挂一次，重启监督不会重复注册）
       this._wired = true;
-      this.engine.on('profiles', () => this.scheduleSync());
+      // fastSync（纯参数变更，engine.updateNode 标记）走 30ms 短去抖 —— 拖滑杆跟手
+      this.engine.on('profiles', (_snap, meta) => this.scheduleSync(meta?.fastSync ? 30 : 150));
       this._reconcileTimer = setInterval(() => this._reconcileApps(), APP_RECONCILE_MS);
       this._reconcileTimer.unref?.();
     }
@@ -464,12 +466,19 @@ export class AudioCore {
     }
   }
 
-  scheduleSync() {
-    if (this._syncTimer) return;
+  /** 去抖同步：默认 150ms 合并突发（多步图操作只编译一次）。纯参数变更（滑杆拖动）
+   *  传短延迟 —— 已挂起的定时器若更晚则提前重挂，绝不推迟已挂起的触发。 */
+  scheduleSync(delayMs = 150) {
+    const due = Date.now() + delayMs;
+    if (this._syncTimer) {
+      if (due >= this._syncDue) return; // 已有同样早/更早的触发在路上
+      clearTimeout(this._syncTimer);
+    }
+    this._syncDue = due;
     this._syncTimer = setTimeout(() => {
       this._syncTimer = null;
       this.syncGraph().catch((err) => this.log(`sync error: ${err.message}`));
-    }, 150);
+    }, delayMs);
     this._syncTimer.unref?.();
   }
 

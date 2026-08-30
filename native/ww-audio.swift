@@ -893,6 +893,13 @@ final class CoreSession: @unchecked Sendable {
     var sources: [String: CoreSource] = [:]
     var outputs: [String: CoreOutput] = [:]
     var graph = MixGraph(order: [])
+    // 旧图退休表（仅控制线程触碰，stdin 命令循环单线程）：换图时旧图不能就地释放 ——
+    // 最后一个引用可能在 lock 临界区内（控制线程持渲染锁做几十次 free），也可能落在
+    // 渲染线程（driveMix 每周期取 graph 引用，mix.set 恰在周期中间时 driveMix 返回即
+    // 整图析构：节点 + 每节点数十 KB scratch 全在音频线程上 free）。拖参数滑杆 =
+    // 高频 mix.set，正是卡顿窗口。暂存两代，第三次换图时在控制线程锁外释放
+    // （两个 mix.set 间隔 ≥ 命令往返 >> 一个渲染周期，在飞引用必已归还）。
+    private var retiredGraphs: [MixGraph] = []
     var records: [String: RecordState] = [:]
     private var recordsByDevice: [String: [RecordState]] = [:] // 渲染路径按节点键取扇出（免每周期 filter/map 分配）
     // 图/源/输出表的锁：渲染回调每周期高频短持。NSLock 无优先级捐赠 —— 控制线程
@@ -1042,7 +1049,9 @@ final class CoreSession: @unchecked Sendable {
             respond(id, result: ["key": key])
         case "mix.set":
             let g = parseGraph(params)
-            lock.lock(); graph = g; lock.unlock()
+            lock.lock(); let old = graph; graph = g; lock.unlock()
+            retiredGraphs.append(old) // 释放时序见 retiredGraphs 声明注释
+            if retiredGraphs.count > 2 { retiredGraphs.removeFirst(retiredGraphs.count - 2) }
             let warnings = g.order.compactMap { node -> String? in
                 node.pluginError.map { "\(node.key): \($0)" }
             }
@@ -1978,14 +1987,19 @@ final class CoreSession: @unchecked Sendable {
                 // master 切换/消失（AirPods 断开最典型）后 IOProc 停摆 —— 应用继续出声、
                 // wavway 这一路永久无声。进程存活检查抓不到它；按「持续 3 秒零回调」上报，
                 // 控制面收到 source.stalled 重建 tap。
-                if !s.ended, s.lastDataHostTime > 0, !s.stallReported {
-                    let idleSec = Double(now &- s.lastDataHostTime) / ticksPerSec
+                // 时钟差必须夹紧到非负：now 是本轮巡检开头的一次性快照，逐源 HAL 查询
+                // 期间采集回调仍在刷新 lastDataHostTime —— 时间戳比快照新时 `&-` 回绕成
+                // ~2^64 ticks（÷24MHz ≈ 7686 亿秒），必大于 3s 阈值 → 每隔几秒误报 stalled
+                // → tap 反复重建：拆除空窗内 mute 失效（原声漏出、听感断续播放）、采集流
+                // 也随之断一截。回调比快照新 = 刚有数据 = 健康，idle 记 0。
+                let last = s.lastDataHostTime
+                let idleSec = now > last ? Double(now - last) / ticksPerSec : 0
+                if !s.ended, last > 0, !s.stallReported {
                     if idleSec > 3.0 {
                         s.stallReported = true
                         emit(["event": "source.stalled", "data": ["key": s.key, "pid": s.pid, "idleSec": Int(idleSec)]])
                     }
-                } else if s.stallReported, s.lastDataHostTime > 0,
-                          Double(now &- s.lastDataHostTime) / ticksPerSec < 1.0 {
+                } else if s.stallReported, last > 0, idleSec < 1.0 {
                     s.stallReported = false // 自愈（master 恢复）：允许下次再报
                 }
             }

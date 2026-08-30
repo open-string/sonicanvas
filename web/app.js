@@ -3910,18 +3910,23 @@ async function toggleOriginal(node) {
 
 /* sliders：即时标签 + 去抖 PATCH */
 
-/** 滑杆去抖 PATCH：label/--fill 即时更新留在各分支，此处统一 clearTimeout → setTimeout → doAction(api)。
+/** 滑杆节流 PATCH：label/--fill 即时更新留在各分支，此处统一定时 → doAction(api)。
+ *  节流语义（非纯尾沿去抖）：距上次发送 ≥ms 立即发，否则挂到 ms 边界发 —— 拖动全程
+ *  每 ms 持续送出中间值（滤波频率/音量可听地跟手），停手后最后一次挂起即尾沿，最终值必达。
+ *  旧实现每个 input 都重置 ms 定时器，拖动期间一个请求都不发，松手 ms 后才第一次生效。
  *  build(pid) 返回 { method?, url, body }；返回空则跳过本次写入（等价原来的 if (!p) return）。
- *  修复：pid 在输入时捕获（原先在定时器内 selectedProfile()）——卡片随渲染重建，旧定时器触发时
- *  用户可能已切换 profile，PATCH 会打到错误配置；现在闭包锁定编辑时的 profile。 */
+ *  pid 在输入时捕获（原先在定时器内 selectedProfile()）——卡片随渲染重建，旧定时器触发时
+ *  用户可能已切换 profile，PATCH 会打到错误配置；闭包锁定编辑时的 profile。 */
 function debouncedPatch(el, ms, build, { rollback } = {}) {
   const pid = selectedProfile()?.id; // 输入时锁定 profile（见上方修复说明）
   clearTimeout(el._t);
+  const wait = Math.max(0, (el._patchAt || 0) + ms - Date.now());
   el._t = setTimeout(async () => {
+    el._patchAt = Date.now();
     const req = build(pid);
     if (!req) return;
     await doAction(() => api(req.method || 'PATCH', req.url, req.body), { rollback });
-  }, ms);
+  }, wait);
 }
 
 /** 设备音量/静音乐观更新的失败回滚：以系统真实状态重建（拉一次 physical 快照）。 */
@@ -3999,7 +4004,7 @@ document.addEventListener('input', (e) => {
     const fr = el.closest('.filter-row');
     const val = fr && fr.querySelector('.fr-val');
     if (val) val.textContent = freqText(hz);
-    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: hz } });
+    debouncedPatch(el, 120, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: hz } });
   }
   if (el.dataset.action === 'tone-amp') {
     // 信号发生器幅度（0..100% → 0..1）
