@@ -40,6 +40,24 @@ test('model: 端口数量 = 声道数（源只有出，输出只有入，处理�
   assert.equal(inPortCount(rec), 2);
 });
 
+test('model: 插件节点从整体 ref 创建（⌘D 复制路径）→ pluginId 归一为裸身份', () => {
+  // duplicateSelection 整体传 spec.ref = 既有节点 ref：ref.id 带格式前缀，
+  // 裸身份在 ref.pluginId —— 不归一会双重前缀（au:au:…）→ 核加载失败直通
+  const dup = createNode({
+    kind: 'plugin',
+    ref: { id: 'au:aufx:mrev:appl', format: 'au', name: 'AUMatrixReverb', path: '', pluginId: 'aufx:mrev:appl', vendor: 'Apple' },
+  });
+  assert.equal(dup.ref.pluginId, 'aufx:mrev:appl', 'AU pluginId 无格式前缀');
+  assert.equal(dup.ref.id, 'au:aufx:mrev:appl', 'ref.id 恰好一个前缀');
+
+  const clap = createNode({
+    kind: 'plugin',
+    ref: { id: 'clap:/plugins/Gain.clap#com.fake.gain', format: 'clap', name: 'Gain', path: '/plugins/Gain.clap', pluginId: 'com.fake.gain' },
+  });
+  assert.equal(clap.ref.pluginId, 'com.fake.gain', 'CLAP pluginId 为裸描述符 id');
+  assert.equal(clap.ref.path, '/plugins/Gain.clap');
+});
+
 test('model: mixer 恒 1 个输出端口（全部输入混到单输出），每输入端口一条音量', () => {
   const mixer = createNode({ kind: 'mixer', inChannels: 4 });
   assert.equal(mixer.channels, 1, 'channels 恒为 1（唯一输出端口，传 2 会被拒绝）');
