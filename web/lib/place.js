@@ -8,7 +8,7 @@ export const NODE_GAP = 14; // 节点间呼吸间距
 export const estW = (n) => (n?.kind === 'seq' ? 258 : 230);
 export const estH = (n) => n.kind === 'application' ? 230 : n.kind === 'mixer' ? 150 + (n.inChannels || 2) * 26
   : n.kind === 'recorder' ? 140 : n.kind === 'filter' ? 170
-  : n.kind === 'seq' ? 240 : 160;
+  : n.kind === 'seq' ? 330 : 160;
 
 export const rectsOverlapGap = (a, b) =>
   a.x < b.x + b.w + NODE_GAP && b.x < a.x + a.w + NODE_GAP && a.y < b.y + b.h + NODE_GAP && b.y < a.y + a.h + NODE_GAP;

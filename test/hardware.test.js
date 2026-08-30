@@ -499,7 +499,7 @@ test('SEQ：音序器节点（参数/单步 PATCH/MIDI 线/编译负载/目标�
   await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { step: { i: 0, on: true, note: 64 } });
   await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { step: { i: 3, on: true } });
   await assert.rejects(() => api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { step: { i: 16, on: true } }), /out of range/);
-  await assert.rejects(() => api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { division: 3 }), /division/);
+  await assert.rejects(() => api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { division: 5 }), /division/); // 3/6 已随三连音分度合法化，5 仍非法
   await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { playing: true, gate: 0.5, division: 2 });
   const snap = (await api('GET', `/api/profiles/${p.id}`)).nodes.find((n) => n.id === seq.id);
   assert.equal(snap.params.steps[0].note, 64);
@@ -513,7 +513,8 @@ test('SEQ：音序器节点（参数/单步 PATCH/MIDI 线/编译负载/目标�
   assert.equal(sq.seq.playing, true);
   assert.equal(sq.seq.bpm, 140);
   assert.equal(sq.seq.division, 2);
-  assert.deepEqual(sq.seq.steps[0], [1, 64]);
+  assert.deepEqual(sq.seq.steps[0], [1, 64, 100, 1, 100, 0]); // [on, note, vel, ratchet, prob%, tie]
+  assert.deepEqual([sq.seq.length, sq.seq.swing, sq.seq.direction, sq.seq.octave], [16, 0, 0, 0]); // 型态默认
   assert.deepEqual(sq.seqTargets, [synth.id]);
   assert.deepEqual(sq.seqOuts, ['virtual']);
 

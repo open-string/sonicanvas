@@ -50,7 +50,32 @@ export const KIND_LABEL = {
 
 export const FILTER_TYPES = ['gain', 'lowpass', 'highpass'];
 export const SEQ_STEPS = 16;
-export const SEQ_DIVISIONS = [1, 2, 4]; // 每拍步数：1=1/4 音符、2=1/8、4=1/16
+export const SEQ_DIVISIONS = [1, 2, 3, 4, 6, 8]; // 每拍步数：1=1/4、2=1/8、3=1/8T、4=1/16、6=1/16T、8=1/32
+export const SEQ_DIRECTIONS = ['fwd', 'rev', 'pingpong', 'random']; // 走向：正 / 反 / 往返 / 随机
+/** 音阶锁定表（相对根音的音级集合；chromatic = 不锁定）。驱动端向下吸附到最近音级。 */
+export const SEQ_SCALES = {
+  chromatic: null,
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  mixolydian: [0, 2, 4, 5, 7, 9, 10],
+  pentaMajor: [0, 2, 4, 7, 9],
+  pentaMinor: [0, 3, 5, 7, 10],
+  blues: [0, 3, 5, 6, 7, 10],
+};
+/** 单步字段清洗（创建与 PATCH 共用）：{on, note, vel, ratchet, prob, tie}。 */
+export function normSeqStep(raw) {
+  const clampI = (v, lo, hi, def) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
+  const probN = Number(raw?.prob);
+  return {
+    on: raw?.on === true,
+    note: clampI(raw?.note, 0, 127, 60),
+    vel: clampI(raw?.vel, 1, 127, 100),
+    ratchet: clampI(raw?.ratchet, 1, 4, 1), // 连打：步内等分重触发次数
+    prob: Number.isFinite(probN) ? Math.min(1, Math.max(0, probN)) : 1, // 触发概率
+    tie: raw?.tie === true, // 连音：延续到下一发声步（同音高不重触发 = 长音）
+  };
+}
 
 /** Block 内部允许的节点种类（设备/应用/系统源/MIDI 设备/录音机是全局资源或语义含糊；
  *  Block 嵌套 v1 不开）。 */
@@ -230,16 +255,19 @@ export function createNode(spec = {}) {
     params.on = spec.on === true && !!params.file;
   }
   if (kind === 'seq') {
-    // 16 步 × {on, note}；音频时钟驱动（driveMix 采样计数），事件落块边界
+    // 16 步 × {on, note, vel, ratchet, prob, tie}；音频时钟驱动（driveMix 采样计数），事件落块边界
     const raw = Array.isArray(spec.steps) ? spec.steps : [];
-    params.steps = Array.from({ length: SEQ_STEPS }, (_, i) => ({
-      on: raw[i]?.on === true,
-      note: clamp(Math.round(Number(raw[i]?.note ?? 60)) || 60, 0, 127),
-    }));
+    params.steps = Array.from({ length: SEQ_STEPS }, (_, i) => normSeqStep(raw[i]));
     params.bpm = clamp(Math.round(Number(spec.bpm ?? 120)) || 120, 30, 300);
     params.division = SEQ_DIVISIONS.includes(Number(spec.division)) ? Number(spec.division) : 4; // 每拍步数（4 = 1/16）
     params.gate = clamp(spec.gate ?? 0.6, 0.05, 1); // 门长（步长比例）
     params.playing = spec.playing === true;
+    params.length = clamp(Math.round(Number(spec.length ?? SEQ_STEPS)) || SEQ_STEPS, 1, SEQ_STEPS); // 走带步数（1..16）
+    params.swing = clamp(Number(spec.swing ?? 0) || 0, 0, 0.6); // 摇摆：反拍步延后（步长比例）
+    params.direction = SEQ_DIRECTIONS.includes(spec.direction) ? spec.direction : 'fwd';
+    params.octave = clamp(Math.round(Number(spec.octave ?? 0)) || 0, -3, 3); // 全局八度移调
+    params.scale = Object.hasOwn(SEQ_SCALES, spec.scale) ? spec.scale : 'chromatic'; // 音阶锁定
+    params.root = clamp(Math.round(Number(spec.root ?? 0)) || 0, 0, 11); // 根音（0=C）
   }
   if (kind === 'mixer' || kind === 'filter' || kind === 'recorder' || kind === 'plugin' || kind === 'block') {
     params.name = String(spec.name || (kind === 'plugin' ? ref.name : kind === 'block' ? (blockDef.name || KIND_LABEL.block) : KIND_LABEL[kind])).trim();

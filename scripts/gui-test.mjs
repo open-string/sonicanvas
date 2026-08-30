@@ -1530,6 +1530,35 @@ await openWith({ lang: 'zh', theme: 'dark' });
     return p.nodes.find((x) => x.kind === 'seq').params.playing;
   });
   ok('[SEQ] 播放开关落库', playing === true);
+  /* ---- 专业档控件：走向/摇摆/步数/八度/音阶/根音 + 每步力度条 ---- */
+  ok('[SEQ] 专业控件齐备（走向/摇摆/步数/八度/音阶/根音/力度条）',
+    (await page.locator('.card.kind-seq [data-action="seq-direction"]').count()) === 1
+    && (await page.locator('.card.kind-seq [data-action="seq-swing"]').count()) === 1
+    && (await page.locator('.card.kind-seq [data-action="seq-length"]').count()) === 1
+    && (await page.locator('.card.kind-seq [data-action="seq-octave"]').count()) === 1
+    && (await page.locator('.card.kind-seq [data-action="seq-scale"]').count()) === 1
+    && (await page.locator('.card.kind-seq [data-action="seq-root"]').count()) === 1
+    && (await page.locator('.card.kind-seq .seq-step .sq-vel').count()) === 16);
+  // 步右键菜单：连打 ×3 → PATCH ratchet 落库 + 连打记号上卡
+  await page.click('.card.kind-seq .seq-step[data-i="2"]', { button: 'right' });
+  await page.waitForTimeout(300);
+  const seqMenu = (await page.locator('.ctx-menu .cm-item').allTextContents()).join(',');
+  ok('[SEQ] 步右键菜单（连音/连打/概率）', /连音|Tie/.test(seqMenu) && /连打|Ratchet/.test(seqMenu) && /概率|Probability/.test(seqMenu), seqMenu.slice(0, 80));
+  await page.click('.ctx-menu .cm-item:has-text("×3")');
+  await page.waitForTimeout(700);
+  const seqPro = await page.evaluate(async () => {
+    const r = await fetch('/api/profiles').then((x) => x.json());
+    const pf = r.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'seq'));
+    const st = pf.nodes.find((x) => x.kind === 'seq').params.steps[2];
+    return { ratchet: st.ratchet, on: st.on };
+  });
+  ok('[SEQ] 步菜单连打 ×3 落库', seqPro.ratchet === 3 && seqPro.on === true, JSON.stringify(seqPro));
+  ok('[SEQ] 连打记号上卡', (await page.locator('.card.kind-seq .seq-step[data-i="2"] .sq-rat').count()) === 1);
+  // 走带步数 8 → 后 8 步压暗（range-off）
+  await page.fill('.card.kind-seq [data-action="seq-length"]', '8');
+  await page.locator('.card.kind-seq [data-action="seq-length"]').press('Enter');
+  await page.waitForTimeout(700);
+  ok('[SEQ] 走带步数 8 → 圈外步压暗', (await page.locator('.card.kind-seq .seq-step.range-off').count()) === 8);
   await page.screenshot({ path: join(SHOT_DIR, 'seq-card.png') });
 }
 

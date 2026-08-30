@@ -509,6 +509,33 @@ test('model: tone 信号发生器节点（双出端口 / freq·amp·on 参数与
   assert.equal(wild.params.amp, 1, 'amp 钳到 1');
 });
 
+test('engine: seq 专业参数 —— 步字段默认/清洗、单步合并只改给到的字段、型态参数校验', () => {
+  const e = new RoutingEngine({});
+  const p = e.addProfile({ name: 'Seq T' });
+  const sq = e.addNode(p.id, { kind: 'seq' });
+  const step0 = () => e.getProfile(p.id).nodes.find((x) => x.id === sq.id).params.steps[0];
+  const params = () => e.getProfile(p.id).nodes.find((x) => x.id === sq.id).params;
+  // 创建默认：专业字段齐备
+  assert.deepEqual(step0(), { on: false, note: 60, vel: 100, ratchet: 1, prob: 1, tie: false });
+  assert.deepEqual(
+    [params().length, params().swing, params().direction, params().octave, params().scale, params().root],
+    [16, 0, 'fwd', 0, 'chromatic', 0]);
+  // 单步合并：只改给到的字段（vel/ratchet/prob/tie 越界清洗）
+  e.updateNode(p.id, sq.id, { step: { i: 0, on: true, note: 64 } });
+  e.updateNode(p.id, sq.id, { step: { i: 0, vel: 300, ratchet: 9, prob: 2, tie: true } });
+  assert.deepEqual(step0(), { on: true, note: 64, vel: 127, ratchet: 4, prob: 1, tie: true });
+  // 型态参数：夹紧与枚举校验
+  e.updateNode(p.id, sq.id, { length: 99, swing: 0.9, direction: 'pingpong', octave: -9, scale: 'minor', root: 7 });
+  assert.deepEqual(
+    [params().length, params().swing, params().direction, params().octave, params().scale, params().root],
+    [16, 0.6, 'pingpong', -3, 'minor', 7]);
+  assert.throws(() => e.updateNode(p.id, sq.id, { direction: 'zigzag' }), /direction/);
+  assert.throws(() => e.updateNode(p.id, sq.id, { scale: 'klingon' }), /scale/);
+  // 整表替换：旧 2 字段步补齐专业默认
+  e.updateNode(p.id, sq.id, { steps: [{ on: true, note: 48 }] });
+  assert.deepEqual(step0(), { on: true, note: 48, vel: 100, ratchet: 1, prob: 1, tie: false });
+});
+
 test('engine: tone 参数更新（freq/amp/on）+ 不参与 AutoLife 活动回收', () => {
   const e = new RoutingEngine({});
   const p = e.addProfile({ name: 'Tone T' });

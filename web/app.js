@@ -1414,13 +1414,24 @@ function sourceCardHtml(n, p) {
   </div>`;
   }
 
-  // 步进音序器：16 步网格（单击开关步 / 按住上下拖改音高）+ 走带控制 + MIDI 出端口
+  // 步进音序器（专业档）：16 步网格（单击开关 / 拖改音高 / ⌥拖力度 / 右键步菜单：连打·概率·连音）
+  // + 走带（BPM/分度/走向）+ 型态（步数/摇摆/门长）+ 音高（八度/音阶锁定/根音）+ MIDI 出端口
   if (n.kind === 'seq') {
     const s = n.params;
+    const len = s.length ?? 16;
     const stepBtn = (st, i) => `
-      <button class="seq-step ${st.on ? 'on' : ''}" data-seqstep="${n.id}:${i}" data-i="${i}" data-note="${st.note}"
+      <button class="seq-step ${st.on ? 'on' : ''} ${i >= len ? 'range-off' : ''} ${st.on && st.tie ? 'tied' : ''}"
+        data-seqstep="${n.id}:${i}" data-i="${i}" data-note="${st.note}" data-vel="${st.vel ?? 100}"
         title="${t('seq.stepTitle', { n: i + 1, note: noteName(st.note) })}"
-        aria-label="${esc(t('seq.stepAria', { n: i + 1 }))}" aria-pressed="${st.on ? 'true' : 'false'}">${st.on ? noteName(st.note) : ''}</button>`;
+        aria-label="${esc(t('seq.stepAria', { n: i + 1 }))}" aria-pressed="${st.on ? 'true' : 'false'}">
+        <i class="sq-vel" style="height:${st.on ? Math.max(8, Math.round((st.vel ?? 100) / 127 * 100)) : 0}%"></i>
+        <span class="sq-note">${st.on ? noteName(st.note) : ''}</span>
+        ${st.on && (st.ratchet ?? 1) > 1 ? `<span class="sq-rat">${'·'.repeat(st.ratchet)}</span>` : ''}
+        ${st.on && (st.prob ?? 1) < 1 ? `<span class="sq-prob">${Math.round(st.prob * 100)}</span>` : ''}
+      </button>`;
+    const dirs = [['fwd', t('seq.dirFwd')], ['rev', t('seq.dirRev')], ['pingpong', t('seq.dirPingpong')], ['random', t('seq.dirRandom')]];
+    const scales = ['chromatic', 'major', 'minor', 'dorian', 'mixolydian', 'pentaMajor', 'pentaMinor', 'blues'];
+    const roots = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
     return `
   <div class="card kind-seq ${muted ? 'muted' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     <div class="ports pr-out">
@@ -1435,19 +1446,43 @@ function sourceCardHtml(n, p) {
         title="${s.playing ? t('seq.stopTitle') : t('seq.playTitle')}">${s.playing ? ICON.stop : ICON.play} ${s.playing ? t('seq.stop') : t('seq.play')}</button>
       <input type="text" class="seq-bpm" inputmode="numeric" value="${s.bpm}" data-action="seq-bpm" data-node="${n.id}"
         title="BPM（30–300）" aria-label="${t('seq.bpm')}" />
-      <select data-action="seq-division" data-node="${n.id}" aria-label="${t('seq.division')}">
-        ${[[1, '1/4'], [2, '1/8'], [4, '1/16']].map(([v, label]) => `<option value="${v}" ${v === s.division ? 'selected' : ''}>${label}</option>`).join('')}
+      <select data-action="seq-division" data-node="${n.id}" aria-label="${t('seq.division')}" title="${t('seq.division')}">
+        ${[[1, '1/4'], [2, '1/8'], [3, '1/8T'], [4, '1/16'], [6, '1/16T'], [8, '1/32']].map(([v, label]) => `<option value="${v}" ${v === s.division ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
+      <select data-action="seq-direction" data-node="${n.id}" aria-label="${t('seq.direction')}" title="${t('seq.direction')}">
+        ${dirs.map(([v, label]) => `<option value="${v}" ${v === (s.direction || 'fwd') ? 'selected' : ''}>${label}</option>`).join('')}
       </select>
     </div>
     <div class="seq-grid" data-seqgrid="${n.id}">
       ${s.steps.map(stepBtn).join('')}
     </div>
     <div class="seq-ctl">
-      <span class="seq-gate">
+      <span class="seq-slider seq-gate" title="${t('seq.gate')}">
+        <span class="sq-lbl">${t('seq.gateShort')}</span>
         <input type="range" min="5" max="100" value="${Math.round(s.gate * 100)}" data-action="seq-gate" data-node="${n.id}"
           data-default="60" style="--fill:${Math.round(s.gate * 100)}%" aria-label="${t('seq.gate')}" />
         <span class="sg-val">${Math.round(s.gate * 100)}%</span>
       </span>
+      <span class="seq-slider seq-swing" title="${t('seq.swing')}">
+        <span class="sq-lbl">${t('seq.swingShort')}</span>
+        <input type="range" min="0" max="60" value="${Math.round((s.swing ?? 0) * 100)}" data-action="seq-swing" data-node="${n.id}"
+          data-default="0" style="--fill:${Math.round((s.swing ?? 0) * 100 / 0.6)}%" aria-label="${t('seq.swing')}" />
+        <span class="sw-val">${Math.round((s.swing ?? 0) * 100)}%</span>
+      </span>
+    </div>
+    <div class="seq-ctl">
+      <label class="seq-len" title="${t('seq.length')}">${t('seq.lengthShort')}
+        <input type="text" inputmode="numeric" value="${len}" data-action="seq-length" data-node="${n.id}" aria-label="${t('seq.length')}" />
+      </label>
+      <select data-action="seq-octave" data-node="${n.id}" aria-label="${t('seq.octave')}" title="${t('seq.octave')}">
+        ${[3, 2, 1, 0, -1, -2, -3].map((v) => `<option value="${v}" ${v === (s.octave ?? 0) ? 'selected' : ''}>${v > 0 ? `+${v}` : v} 8va</option>`).join('')}
+      </select>
+      <select data-action="seq-scale" data-node="${n.id}" aria-label="${t('seq.scale')}" title="${t('seq.scale')}">
+        ${scales.map((v) => `<option value="${v}" ${v === (s.scale || 'chromatic') ? 'selected' : ''}>${t(`scale.${v}`)}</option>`).join('')}
+      </select>
+      <select data-action="seq-root" data-node="${n.id}" aria-label="${t('seq.root')}" title="${t('seq.root')}" ${(s.scale || 'chromatic') === 'chromatic' ? 'disabled' : ''}>
+        ${roots.map((label, v) => `<option value="${v}" ${v === (s.root ?? 0) ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
     </div>
   </div>`;
   }
@@ -2377,13 +2412,19 @@ document.addEventListener('pointerup', (e) => {
 
 /* ---------------- SEQ 步进交互：单击开关步 / 按住上下拖改音高（Elektron 手感） ---------------- */
 
-let seqDrag = null; // { el, nodeId, i, startY, note0, note, moved }
+let seqDrag = null; // { el, nodeId, i, startY, note0, note, vel0, vel, velMode, moved }
 
 document.addEventListener('pointerdown', (e) => {
   const step = e.target.closest?.('.seq-step');
   if (!step || e.button !== 0) return;
   const [nodeId, i] = String(step.dataset.seqstep).split(':');
-  seqDrag = { el: step, nodeId, i: Number(i), startY: e.clientY, note0: Number(step.dataset.note) || 60, note: Number(step.dataset.note) || 60, moved: false };
+  seqDrag = {
+    el: step, nodeId, i: Number(i), startY: e.clientY,
+    note0: Number(step.dataset.note) || 60, note: Number(step.dataset.note) || 60,
+    vel0: Number(step.dataset.vel) || 100, vel: Number(step.dataset.vel) || 100,
+    velMode: e.altKey, // ⌥拖 = 力度（按下时定模式，拖动中不切换）
+    moved: false,
+  };
   e.preventDefault();
   e.stopPropagation(); // 不进入节点拖拽/框选
 }, true);
@@ -2394,14 +2435,26 @@ document.addEventListener('pointermove', (e) => {
   if (!seqDrag.moved && Math.abs(dy) < 5) return;
   seqDrag.moved = true;
   seqDrag.el.classList.add('dragging');
-  // 每 6px 一个半音（⌥ 微调：每 12px）
-  const perSemi = e.altKey ? 12 : 6;
+  seqDrag.el.classList.add('on'); // 拖动的步视觉即时置为开启（提交时落库）
+  if (seqDrag.velMode) {
+    // ⌥拖 = 力度（1px = 1；条高即时反馈）
+    const vel = Math.max(1, Math.min(127, seqDrag.vel0 + Math.round(dy)));
+    if (vel !== seqDrag.vel) {
+      seqDrag.vel = vel;
+      seqDrag.el.dataset.vel = String(vel);
+      const bar = seqDrag.el.querySelector('.sq-vel');
+      if (bar) bar.style.height = `${Math.max(8, Math.round(vel / 127 * 100))}%`;
+    }
+    return;
+  }
+  // 拖 = 音高：每 6px 一个半音（⇧ 微调：每 12px）
+  const perSemi = e.shiftKey ? 12 : 6;
   const note = Math.max(0, Math.min(127, seqDrag.note0 + Math.round(dy / perSemi)));
   if (note !== seqDrag.note) {
     seqDrag.note = note;
-    seqDrag.el.textContent = noteName(note);
     seqDrag.el.dataset.note = String(note);
-    seqDrag.el.classList.add('on'); // 拖音高的步视觉即时置为开启（提交时落库）
+    const lbl = seqDrag.el.querySelector('.sq-note');
+    if (lbl) lbl.textContent = noteName(note);
   }
 });
 
@@ -2414,7 +2467,11 @@ document.addEventListener('pointerup', () => {
   const node = p?.nodes.find((n) => n.id === drag.nodeId);
   if (!p || !node) return;
   const st = node.params.steps?.[drag.i];
-  if (drag.moved) {
+  if (drag.moved && drag.velMode) {
+    // ⌥拖改力度：置开 + 新力度
+    if (st) { st.on = true; st.vel = drag.vel; }
+    doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${drag.nodeId}`, { step: { i: drag.i, on: true, vel: drag.vel } }));
+  } else if (drag.moved) {
     // 拖改音高：置开 + 新音高（本地乐观更新已在 move 中完成）
     if (st) { st.on = true; st.note = drag.note; }
     doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${drag.nodeId}`, { step: { i: drag.i, on: true, note: drag.note } }));
@@ -2423,10 +2480,32 @@ document.addEventListener('pointerup', () => {
     const on = !(st?.on);
     if (st) st.on = on;
     drag.el.classList.toggle('on', on);
-    drag.el.textContent = on ? noteName(st?.note ?? 60) : '';
+    const lbl = drag.el.querySelector('.sq-note');
+    if (lbl) lbl.textContent = on ? noteName(st?.note ?? 60) : '';
+    const bar = drag.el.querySelector('.sq-vel');
+    if (bar) bar.style.height = on ? `${Math.max(8, Math.round((st?.vel ?? 100) / 127 * 100))}%` : '0%';
     doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${drag.nodeId}`, { step: { i: drag.i, on } }));
   }
 });
+
+/** 步右键菜单：连打（×1..×4）/ 触发概率（100..25%）/ 连音（tie）—— Elektron 式逐步性格。 */
+function openSeqStepMenu(e, stepEl) {
+  const [nodeId, iStr] = String(stepEl.dataset.seqstep).split(':');
+  const i = Number(iStr);
+  const p = selectedProfile();
+  const node = p?.nodes.find((x) => x.id === nodeId);
+  const st = node?.params.steps?.[i];
+  if (!p || !node || !st) return;
+  const patch = (body) => doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { step: { i, on: true, ...body } }));
+  const mark = (cond) => (cond ? '✓ ' : '\u2007 ');
+  openContextMenu(e.clientX, e.clientY, [
+    { icon: tiny(ICON.wave, 13), label: mark(st.tie) + t('seq.ctxTie'), action: () => patch({ tie: !st.tie }) },
+    'sep',
+    ...[1, 2, 3, 4].map((r) => ({ label: mark((st.ratchet ?? 1) === r) + t('seq.ctxRatchet', { n: r }), action: () => patch({ ratchet: r }) })),
+    'sep',
+    ...[100, 75, 50, 25].map((pc) => ({ label: mark(Math.round((st.prob ?? 1) * 100) === pc) + t('seq.ctxProb', { p: pc }), action: () => patch({ prob: pc / 100 }) })),
+  ], t('seq.stepAria', { n: i + 1 }));
+}
 
 /** 音序器播放位置高亮（meters 事件 __seq：~100ms 粒度）。 */
 function applySeqPositions(seqPos) {
@@ -2964,12 +3043,14 @@ document.addEventListener('contextmenu', (e) => {
   // 文本输入保留系统菜单；节点 / 连线 / 画布空白接管为快捷菜单
   if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
   const hit = e.target.closest?.('.flow-hit');
+  const seqStep = e.target.closest?.('.seq-step');
   const card = e.target.closest?.('.card, .pnode');
   const inCanvas = e.target.closest?.('#canvas-scroll');
   if (!hit && !card && !inCanvas) return; // 顶栏/弹层等区域不接管
   e.preventDefault();
   if (!selectedProfile()) return;
   if (hit) openFlowMenu(e, hit);
+  else if (seqStep) openSeqStepMenu(e, seqStep); // 音序器步菜单（连打/概率/连音）
   else if (card) openNodeMenu(e, card);
   else openCanvasMenu(e);
 });
@@ -4747,6 +4828,14 @@ document.addEventListener('input', (e) => {
     debouncedPatch(el, 140, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { gate: v / 100 } });
     return;
   }
+  if (el.dataset.action === 'seq-swing') {
+    const v = Number(el.value); // 0..60（%）
+    el.style.setProperty('--fill', `${Math.round(v / 0.6)}%`);
+    const val = el.closest('.seq-swing')?.querySelector('.sw-val');
+    if (val) val.textContent = `${v}%`;
+    debouncedPatch(el, 140, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { swing: v / 100 } });
+    return;
+  }
 });
 
 /* ---- 数值精确输入：点击滑杆旁的数值 → 原位输入框（Enter/失焦提交，Esc 取消） ---- */
@@ -4877,6 +4966,28 @@ document.addEventListener('change', async (e) => {
   }
   if (action === 'seq-division') {
     await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { division: Number(el.value) }));
+    return;
+  }
+  if (action === 'seq-direction') {
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { direction: el.value }));
+    return;
+  }
+  if (action === 'seq-octave') {
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { octave: Number(el.value) }));
+    return;
+  }
+  if (action === 'seq-scale') {
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { scale: el.value }));
+    return;
+  }
+  if (action === 'seq-root') {
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { root: Number(el.value) }));
+    return;
+  }
+  if (action === 'seq-length') {
+    const v = Math.round(Number(String(el.value).trim()));
+    if (!Number.isFinite(v)) { render(); return; } // 非法输入：回滚显示
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { length: Math.min(16, Math.max(1, v)) }));
     return;
   }
   if (action === 'seq-bpm') {

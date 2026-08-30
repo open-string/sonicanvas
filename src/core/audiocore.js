@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { inPortCount, outPortCount } from './model.js';
+import { inPortCount, outPortCount, SEQ_SCALES } from './model.js';
 
 /** 定位 Swift 助手二进制（项目 bin/ 或 WAVWAY_AUDIO_HELPER 覆盖）。 */
 export function defaultHelperCmd(root) {
@@ -846,15 +846,27 @@ export class AudioCore {
         continue;
       }
       if (node.kind === 'seq') {
-        // 步进音序器：进音频节点表（driveMix 音频时钟驱动步进），路由目标随节点负载下发
+        // 步进音序器：进音频节点表（driveMix 音频时钟驱动步进），路由目标随节点负载下发。
+        // 步载荷 [on, note, vel, ratchet, prob%, tie]（旧 2 元组核侧兼容补默认）；
+        // 音阶锁定在此展开为 12 位绝对音级表（根音旋转后），核内只做向下吸附查表。
         const { targets, outs } = midiRoutes(node);
+        const sp = node.params;
+        const intervals = SEQ_SCALES[sp.scale] || null;
+        const scaleTable = intervals
+          ? Array.from({ length: 12 }, (_, pc) => (intervals.includes((pc - (sp.root || 0) + 12) % 12) ? 1 : 0))
+          : null;
         graph.nodes.push({
           key: node.id, kind: 'seq', channels: 1, inChannels: 0,
-          gain: 1, muted: !!node.params.muted,
+          gain: 1, muted: !!sp.muted,
           seq: {
-            bpm: node.params.bpm, division: node.params.division, gate: node.params.gate,
-            playing: !!node.params.playing && !node.params.muted,
-            steps: (node.params.steps || []).map((s) => [s.on ? 1 : 0, s.note]),
+            bpm: sp.bpm, division: sp.division, gate: sp.gate,
+            playing: !!sp.playing && !sp.muted,
+            steps: (sp.steps || []).map((s) => [s.on ? 1 : 0, s.note, s.vel ?? 100, s.ratchet ?? 1, Math.round((s.prob ?? 1) * 100), s.tie ? 1 : 0]),
+            length: sp.length ?? 16,
+            swing: sp.swing ?? 0,
+            direction: Math.max(0, ['fwd', 'rev', 'pingpong', 'random'].indexOf(sp.direction || 'fwd')),
+            octave: sp.octave ?? 0,
+            ...(scaleTable ? { scaleTable } : {}),
           },
           seqTargets: targets, seqOuts: outs,
         });

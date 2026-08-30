@@ -14,6 +14,9 @@ import {
   FILTER_TYPES,
   SEQ_STEPS,
   SEQ_DIVISIONS,
+  SEQ_DIRECTIONS,
+  SEQ_SCALES,
+  normSeqStep,
   BLOCK_INNER_KINDS,
   deriveBlockPorts,
   defaultInputGains,
@@ -26,7 +29,8 @@ import { id as makeId } from './util.js';
  *  虽走端点重启（tone.start 固化参数），但重启即时且正是拖动期望的效果。
  *  音序器参数全在 mix.set 节点负载里、核内按键采纳走带状态 —— 同为纯参数。 */
 const FAST_SYNC_PARAMS = new Set(['volume', 'muted', 'freq', 'amp', 'filterType', 'inputGain', 'pluginParams', 'mono',
-  'steps', 'step', 'bpm', 'division', 'gate', 'playing']);
+  'steps', 'step', 'bpm', 'division', 'gate', 'playing',
+  'length', 'swing', 'direction', 'octave', 'scale', 'root']);
 
 /**
  * 路由引擎 v4 —— 纯控制面。
@@ -249,6 +253,12 @@ export class RoutingEngine extends EventEmitter {
           division: n.params?.division,
           gate: n.params?.gate,
           playing: n.params?.playing,
+          length: n.params?.length, // seq 走带步数
+          swing: n.params?.swing,
+          direction: n.params?.direction,
+          octave: n.params?.octave,
+          scale: n.params?.scale,
+          root: n.params?.root,
           block: n.kind === 'block' ? n.block : undefined,
           x: n.x,
           y: n.y,
@@ -385,19 +395,18 @@ export class RoutingEngine extends EventEmitter {
     }
     if (node.kind === 'seq') {
       if (patch.step !== undefined) {
-        // 单步更新（GUI 点格子/拖音高）：{i, on?, note?}
+        // 单步更新（GUI 点格子/拖音高/步菜单）：{i, on?, note?, vel?, ratchet?, prob?, tie?} —— 只改给到的字段
         const i = Math.round(Number(patch.step.i));
         if (!Number.isInteger(i) || i < 0 || i >= SEQ_STEPS) throw new Error(`step.i out of range: ${patch.step.i}`);
         const s = p.steps[i];
-        if (patch.step.on !== undefined) s.on = !!patch.step.on;
-        if (patch.step.note !== undefined) s.note = Math.min(127, Math.max(0, Math.round(Number(patch.step.note)) || 0));
+        const merged = normSeqStep({ ...s, ...patch.step });
+        for (const k of ['on', 'note', 'vel', 'ratchet', 'prob', 'tie']) {
+          if (patch.step[k] !== undefined) s[k] = merged[k];
+        }
       }
       if (patch.steps !== undefined) {
-        if (!Array.isArray(patch.steps)) throw new Error('steps must be an array of {on, note}');
-        p.steps = Array.from({ length: SEQ_STEPS }, (_, i) => ({
-          on: patch.steps[i]?.on === true,
-          note: Math.min(127, Math.max(0, Math.round(Number(patch.steps[i]?.note ?? 60)) || 0)),
-        }));
+        if (!Array.isArray(patch.steps)) throw new Error('steps must be an array of {on, note, vel?, ratchet?, prob?, tie?}');
+        p.steps = Array.from({ length: SEQ_STEPS }, (_, i) => normSeqStep(patch.steps[i]));
       }
       if (patch.bpm !== undefined) p.bpm = Math.min(300, Math.max(30, Math.round(Number(patch.bpm)) || 30));
       if (patch.division !== undefined) {
@@ -406,6 +415,18 @@ export class RoutingEngine extends EventEmitter {
       }
       if (patch.gate !== undefined) p.gate = Math.min(1, Math.max(0.05, Number(patch.gate) || 0.05));
       if (patch.playing !== undefined) p.playing = !!patch.playing;
+      if (patch.length !== undefined) p.length = Math.min(SEQ_STEPS, Math.max(1, Math.round(Number(patch.length)) || 1));
+      if (patch.swing !== undefined) p.swing = Math.min(0.6, Math.max(0, Number(patch.swing) || 0));
+      if (patch.direction !== undefined) {
+        if (!SEQ_DIRECTIONS.includes(patch.direction)) throw new Error(`direction must be one of ${SEQ_DIRECTIONS.join(', ')}`);
+        p.direction = patch.direction;
+      }
+      if (patch.octave !== undefined) p.octave = Math.min(3, Math.max(-3, Math.round(Number(patch.octave)) || 0));
+      if (patch.scale !== undefined) {
+        if (!Object.hasOwn(SEQ_SCALES, patch.scale)) throw new Error(`scale must be one of ${Object.keys(SEQ_SCALES).join(', ')}`);
+        p.scale = patch.scale;
+      }
+      if (patch.root !== undefined) p.root = Math.min(11, Math.max(0, Math.round(Number(patch.root)) || 0));
     }
     if (patch.on !== undefined && (node.kind === 'tone' || node.kind === 'player')) {
       p.on = !!patch.on && (node.kind !== 'player' || !!p.file); // 播放开关 → 端点启停；播放器无文件不可开

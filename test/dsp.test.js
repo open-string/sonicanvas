@@ -214,6 +214,35 @@ test('DSP: SEQ 音频时钟驱动 — 步进喂 Apple DLS 合成器出声；停�
   assert.ok(dev(off, 'o', 'output') < 0.002, `停走静音（rms=${dev(off, 'o', 'output').toFixed(4)}）`);
 });
 
+test('DSP: SEQ 专业步字段 — 概率 0 全静音；length 圈外步不发声（真核驱动语义）', { skip: !HAS_BIN }, (t) => {
+  // 步载荷 [on, note, vel, ratchet, prob%, tie]：全步开启但 prob=0 → 一个音都不该触发；
+  // length=4 且只有第 5 步开启 → 走带永远到不了 → 同样静音。对照组（prob 缺省=100）出声。
+  const mk = (steps, extra = {}) => ({
+    nodes: [
+      { key: 'sq', kind: 'seq', channels: 1, inChannels: 0,
+        seq: { bpm: 240, division: 4, gate: 0.9, playing: true, steps, ...extra },
+        seqTargets: ['synth'], seqOuts: [] },
+      { key: 'synth', kind: 'plugin', channels: 2, inChannels: 0, gain: 1,
+        plugin: { format: 'au', path: '', id: 'aumu:dls :appl' } },
+      sink('o'),
+    ],
+    edges: [wire('synth', 0, 'o', 0), wire('synth', 1, 'o', 1)],
+    ticks: 300,
+  });
+  const ctrl = runGraph(mk(Array.from({ length: 16 }, () => [1, 64])));
+  if (ctrl.pluginInstancesCreated === 0 || !ctrl.devices?.synth) {
+    t.skip('DLSMusicDevice 不可实例化（系统缺 aumu:dls）');
+    return;
+  }
+  assert.ok(dev(ctrl, 'o', 'output') > 0.005, `对照组出声（rms=${dev(ctrl, 'o', 'output').toFixed(4)}）`);
+  const p0 = runGraph(mk(Array.from({ length: 16 }, () => [1, 64, 100, 1, 0, 0])));
+  assert.ok(dev(p0, 'o', 'output') < 0.002, `概率 0 全静音（rms=${dev(p0, 'o', 'output').toFixed(4)}）`);
+  const outRange = runGraph(mk(
+    Array.from({ length: 16 }, (_, i) => [i === 4 ? 1 : 0, 64]),
+    { length: 4 }));
+  assert.ok(dev(outRange, 'o', 'output') < 0.002, `length=4 圈外第 5 步不发声（rms=${dev(outRange, 'o', 'output').toFixed(4)}）`);
+});
+
 test('DSP: 延迟补偿（PDC）— 并行路径过报告延迟的节点后在汇合点对齐', { skip: !HAS_BIN }, () => {
   // 100Hz @48k，慢路径 testLatency=240 采样 = 半周期（π 相位）。
   // 无补偿：直连边与延迟边在 mixer 汇合反相对消（rms≈0）；

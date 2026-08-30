@@ -779,9 +779,14 @@ final class MixNode {
     // 与 BiquadState 同款：音频线程独占写，控制线程只传引用，不拷贝可变数组）
     var seqPlaying = false
     var seqBpm: Double = 120
-    var seqStepsPerBeat: Double = 4 // division：1=1/4、2=1/8、4=1/16
+    var seqStepsPerBeat: Double = 4 // division：1=1/4、2=1/8、3=1/8T、4=1/16、6=1/16T、8=1/32
     var seqGate: Double = 0.6
-    var seqSteps: [(on: Bool, note: UInt8)] = [] // 16 步
+    var seqSteps: [(on: Bool, note: UInt8, vel: UInt8, ratchet: Int, prob: Double, tie: Bool)] = [] // 16 步
+    var seqLength = 16 // 走带步数（1..16）
+    var seqSwing: Double = 0 // 摇摆：反拍步延后（步长比例 0..0.6）
+    var seqDirection = 0 // 走向：0 正 / 1 反 / 2 往返 / 3 随机
+    var seqOctave = 0 // 全局八度移调（-3..3）
+    var seqScaleTable: [Bool]? // 12 音级允许表（音阶锁定；nil = 不锁）
     var seqTargets: [GraphPluginInstance] = [] // 乐器实例（parseGraph 解析；驱动零查表）
     var seqOuts: [MidiOutTarget] = [] // MIDI 输出目的地（virtual / destination）
     var seqState: SeqState? // 仅 seq 节点持有
@@ -824,11 +829,20 @@ final class MixNode {
 /// 音序器走带状态：音频线程独占读写；跨 mix.set 按节点键采纳引用（拖参数不重置播放）。
 final class SeqState {
     var clock: Double = 0 // 已推进的采样数
-    var nextStepAt: Double = 0 // 下一步边界（采样时刻）
+    var nextStepAt: Double = 0 // 下一网格边界（未加摇摆；摇摆作为事件偏移展开）
     var step = 0 // 当前步（meters 上报 → GUI 高亮；撕裂读容忍）
+    var pulse = 0 // 网格推进计数（摇摆奇偶按绝对时序，与走向无关）
+    var dirSign = 1 // 往返（pingpong）当前方向
     var wasPlaying = false // false→true 沿检测（从头起步）
+    var heldNote: Int32 = -1 // tie 延音中的音符（下一发声步同音高不重触发 = 长音）
+    var rng: UInt64 = 0x9E37_79B9_7F4A_7C15 // xorshift64*：音频线程零分配伪随机（概率/随机走向）
+    var ons: [(note: UInt8, vel: UInt8, at: Double)] = [] // 待发 note-on（摇摆延后/连打子击，稳态零分配）
     var offs: [(note: UInt8, at: Double)] = [] // 悬留 note-off（预留容量，稳态零分配）
-    init() { offs.reserveCapacity(33) }
+    init() { ons.reserveCapacity(65); offs.reserveCapacity(65) }
+    func rand() -> Double {
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27
+        return Double((rng &* 2_685_821_657_736_338_717) >> 11) / Double(UInt64(1) << 53)
+    }
 }
 
 /// 节点图（已解析连线 + 拓扑序）。mix.set 原子替换。
@@ -1352,14 +1366,29 @@ final class CoreSession: @unchecked Sendable {
                 node.seqStepsPerBeat = max(1, (sq["division"] as? NSNumber)?.doubleValue ?? 4)
                 node.seqGate = min(1, max(0.05, (sq["gate"] as? NSNumber)?.doubleValue ?? 0.6))
                 node.seqPlaying = (sq["playing"] as? Bool ?? false) && !node.muted
-                var steps: [(on: Bool, note: UInt8)] = []
+                node.seqLength = min(16, max(1, (sq["length"] as? NSNumber)?.intValue ?? 16))
+                node.seqSwing = min(0.6, max(0, (sq["swing"] as? NSNumber)?.doubleValue ?? 0))
+                node.seqDirection = min(3, max(0, (sq["direction"] as? NSNumber)?.intValue ?? 0))
+                node.seqOctave = min(3, max(-3, (sq["octave"] as? NSNumber)?.intValue ?? 0))
+                if let tbl = sq["scaleTable"] as? [Any], tbl.count == 12 {
+                    node.seqScaleTable = tbl.map { (($0 as? NSNumber)?.intValue ?? 1) != 0 }
+                } else {
+                    node.seqScaleTable = nil
+                }
+                // 步载荷 [on, note, vel, ratchet, prob%, tie]；旧 2 元组兼容（补专业字段默认）
+                var steps: [(on: Bool, note: UInt8, vel: UInt8, ratchet: Int, prob: Double, tie: Bool)] = []
                 steps.reserveCapacity(16)
                 for s in (sq["steps"] as? [[Any]] ?? []) {
-                    let on = ((s.first as? NSNumber)?.intValue ?? 0) != 0
-                    let note = UInt8(min(127, max(0, (s.count > 1 ? (s[1] as? NSNumber)?.intValue : 60) ?? 60)))
-                    steps.append((on, note))
+                    let num = { (i: Int, def: Int) -> Int in (s.count > i ? (s[i] as? NSNumber)?.intValue : def) ?? def }
+                    let on = num(0, 0) != 0
+                    let note = UInt8(min(127, max(0, num(1, 60))))
+                    let vel = UInt8(min(127, max(1, num(2, 100))))
+                    let ratchet = min(4, max(1, num(3, 1)))
+                    let prob = Double(min(100, max(0, num(4, 100)))) / 100.0
+                    let tie = num(5, 0) != 0
+                    steps.append((on, note, vel, ratchet, prob, tie))
                 }
-                while steps.count < 16 { steps.append((false, 60)) }
+                while steps.count < 16 { steps.append((false, 60, 100, 1, 1, false)) }
                 node.seqSteps = steps
                 node.seqState = SeqState() // 同键旧状态在下方采纳段按引用交接
                 // seqTargets/seqOuts 在全部节点解析完后回填（乐器实例可能声明在后面的节点里）
@@ -1566,11 +1595,29 @@ final class CoreSession: @unchecked Sendable {
     /// 音序器块驱动：步边界落在本块内 → note-on + 按门长排 note-off；到期的 off 递送。
     /// 事件递送经乐器实例队列（下一块生效）/ CoreMIDI 直发 —— 每步一次的小数组字面量
     /// 是本路径唯一的分配（音符级频率，非每回调；与录音落盘同级的摊销成本）。
+    /// 走带推进：正 / 反 / 往返（端点折返不重复）/ 随机。
+    private func seqAdvance(_ st: SeqState, len: Int, direction: Int) {
+        guard len > 1 else { st.step = 0; return }
+        switch direction {
+        case 1: st.step = (st.step - 1 + len) % len
+        case 2:
+            var next = st.step + st.dirSign
+            if next >= len { st.dirSign = -1; next = len - 2 }
+            else if next < 0 { st.dirSign = 1; next = 1 }
+            st.step = next
+        case 3: st.step = min(len - 1, Int(st.rand() * Double(len)))
+        default: st.step = (st.step + 1) % len
+        }
+    }
+
+    /// 步进音序器驱动（音频时钟）：每步 力度/连打/概率/连音 + 摇摆/走向/音阶锁定/八度。
+    /// 事件模型：网格边界只「排程」（ons/offs 带采样时刻），到期统一发出 ——
+    /// 摇摆延后与连打子击天然落在网格之间；发出仍落块边界（≤ 一个块的抖动，v1 语义）。
     private func driveSeq(_ node: MixNode, frames: Int) {
         guard let st = node.seqState else { return }
-        let sendOn = { (note: UInt8) in
-            for t in node.seqTargets { t.queueNotes([(0x90, note, 100)]) }
-            MidiManager.shared.sendDirect(node.seqOuts, status: 0x90, data1: note, data2: 100)
+        let sendOn = { (note: UInt8, vel: UInt8) in
+            for t in node.seqTargets { t.queueNotes([(0x90, note, vel)]) }
+            MidiManager.shared.sendDirect(node.seqOuts, status: 0x90, data1: note, data2: vel)
         }
         let sendOff = { (note: UInt8) in
             for t in node.seqTargets { t.queueNotes([(0x80, note, 0)]) }
@@ -1582,29 +1629,74 @@ final class CoreSession: @unchecked Sendable {
                 for off in st.offs { sendOff(off.note) }
                 st.offs.removeAll(keepingCapacity: true)
             }
+            st.ons.removeAll(keepingCapacity: true)
+            if st.heldNote >= 0 { sendOff(UInt8(st.heldNote)); st.heldNote = -1 }
             st.wasPlaying = false
-            st.step = 0
+            st.step = 0; st.pulse = 0; st.dirSign = 1
             return
         }
         if !st.wasPlaying { // 起播沿：从头起步
             st.wasPlaying = true
             st.clock = 0
             st.nextStepAt = 0
-            st.step = 0
+            st.step = 0; st.pulse = 0; st.dirSign = 1
         }
+        let len = max(1, min(16, node.seqLength))
         let stepSamples = 48000.0 * 60.0 / node.seqBpm / node.seqStepsPerBeat
         let blockEnd = st.clock + Double(frames)
         while st.nextStepAt < blockEnd {
-            let idx = st.step % 16
-            if idx < node.seqSteps.count, node.seqSteps[idx].on {
-                let note = node.seqSteps[idx].note
-                sendOn(note)
-                if st.offs.count < 32 { st.offs.append((note, st.nextStepAt + stepSamples * node.seqGate)) }
+            let idx = min(st.step, len - 1) // 播放中缩短 length：越界步夹到末步
+            // 摇摆：反拍（绝对推进计数为奇）延后 swing×步长；门长/连打基于延后时刻展开
+            let fireAt = st.nextStepAt + (st.pulse % 2 == 1 ? node.seqSwing * stepSamples : 0)
+            var fired = false
+            if idx < node.seqSteps.count {
+                let sp = node.seqSteps[idx]
+                if sp.on, sp.prob >= 1 || st.rand() < sp.prob {
+                    var n = Int(sp.note) + node.seqOctave * 12
+                    if let tbl = node.seqScaleTable { // 音阶锁定：向下吸附到最近允许音级
+                        var probe = min(127, max(0, n))
+                        while probe >= 0, !tbl[probe % 12] { probe -= 1 }
+                        if probe >= 0 { n = probe }
+                    }
+                    n = min(127, max(0, n))
+                    let note = UInt8(n)
+                    fired = true
+                    if st.heldNote >= 0, Int32(n) == st.heldNote, sp.ratchet <= 1 {
+                        // 延音遇同音高：不重触发（长音延续）。本步仍 tie → 继续延；
+                        // 非 tie → 本步门长后收音
+                        if !sp.tie {
+                            if st.offs.count < 64 { st.offs.append((note, fireAt + stepSamples * node.seqGate)) }
+                            st.heldNote = -1
+                        }
+                    } else {
+                        if st.heldNote >= 0 { // 延音遇异音高：legato 换音（新音起后放旧音）
+                            if st.offs.count < 64 { st.offs.append((UInt8(st.heldNote), fireAt + 1)) }
+                            st.heldNote = -1
+                        }
+                        let hits = max(1, min(4, sp.ratchet))
+                        let sub = stepSamples / Double(hits)
+                        for k in 0..<hits {
+                            let at = fireAt + sub * Double(k)
+                            if st.ons.count < 64 { st.ons.append((note, sp.vel, at)) }
+                            if sp.tie, k == hits - 1 {
+                                st.heldNote = Int32(n) // 尾击延音：note-off 交给下一发声步
+                            } else if st.offs.count < 64 {
+                                st.offs.append((note, at + sub * node.seqGate))
+                            }
+                        }
+                    }
+                }
             }
-            st.step = (st.step + 1) % 16
+            if !fired, st.heldNote >= 0 {
+                // 延音遇静步/概率跳过：延满到本步时刻收音
+                if st.offs.count < 64 { st.offs.append((UInt8(st.heldNote), fireAt)) }
+                st.heldNote = -1
+            }
+            st.pulse += 1
+            seqAdvance(st, len: len, direction: node.seqDirection)
             st.nextStepAt += stepSamples
         }
-        // 到期 note-off（v1 事件落块边界，≤ 一个块的抖动）
+        // 到期事件（先 off 后 on：同音重触发次序安全；v1 语义 —— 落块边界）
         if !st.offs.isEmpty {
             var w = 0
             for i in 0..<st.offs.count {
@@ -1616,6 +1708,18 @@ final class CoreSession: @unchecked Sendable {
                 }
             }
             st.offs.removeLast(st.offs.count - w)
+        }
+        if !st.ons.isEmpty {
+            var w = 0
+            for i in 0..<st.ons.count {
+                if st.ons[i].at < blockEnd {
+                    sendOn(st.ons[i].note, st.ons[i].vel)
+                } else {
+                    st.ons[w] = st.ons[i]
+                    w += 1
+                }
+            }
+            st.ons.removeLast(st.ons.count - w)
         }
         st.clock = blockEnd
     }
