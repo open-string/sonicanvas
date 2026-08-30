@@ -3071,8 +3071,8 @@ function commandList() {
   for (const th of ['light', 'dark', 'auto']) {
     cmds.push({ label: `${t('settings.theme')}: ${t('settings.' + th)}`, icon: ICON.win, action: () => { settings.theme = th; saveSettings(); applyTheme(); renderTopbar(); } });
   }
-  cmds.push({ label: `${t('settings.lang')}：中文`, icon: ICON.win, action: () => { settings.lang = 'zh'; saveSettings(); setLang('zh'); applyLang(); render(); } });
-  cmds.push({ label: `${t('settings.lang')}: English`, icon: ICON.win, action: () => { settings.lang = 'en'; saveSettings(); setLang('en'); applyLang(); render(); } });
+  cmds.push({ label: `${t('settings.language')}：中文`, icon: ICON.win, action: () => { settings.lang = 'zh'; saveSettings(); setLang('zh'); applyLang(); render(); } });
+  cmds.push({ label: `${t('settings.language')}: English`, icon: ICON.win, action: () => { settings.lang = 'en'; saveSettings(); setLang('en'); applyLang(); render(); } });
   for (const key of ['meters', 'flowAnim']) {
     cmds.push({ label: `${t('settings.' + key)}: ${settings[key] ? 'OFF' : 'ON'}`, icon: ICON.knobs, action: () => { settings[key] = !settings[key]; saveSettings(); render(); } });
   }

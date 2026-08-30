@@ -34,7 +34,8 @@ test('i18n: zh/en 词典键集合相等（对称性守住 —— 缺翻即在界
 
 test('i18n: app.js 用到的每个键在两语言都可解析（t 不回退到 key 本身）', async () => {
   const app = readFileSync(join(HERE, '..', 'web', 'app.js'), 'utf8');
-  const used = [...app.matchAll(/\bt\('([a-zA-Z][\w.]*)'/g)].map((m) => m[1]);
+  // 动态拼接（t('settings.' + th)）静态提取只能拿到前缀 —— 忽略以 '.' 结尾的片段
+  const used = [...app.matchAll(/\bt\('([a-zA-Z][\w.]*)'/g)].map((m) => m[1]).filter((k) => !k.endsWith('.'));
   const missing = [];
   for (const lang of ['zh', 'en']) {
     setLang(lang);
