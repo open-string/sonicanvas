@@ -140,3 +140,52 @@ test('sysroute 收敛：无环回卡但自研驱动在场 → on 自动创建专
   assert.equal(res2.loopback.name, 'Wavway System Audio');
   assert.equal(created.length, 1, '复用既有卡，不重复创建');
 });
+
+test('sysroute off: previous 丢失且默认滞留环回 → 兜底恢复物理输出（不选 BlackHole 等环回形态）', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const serverMod2 = await import('../src/api/server.js');
+  const hardware = {
+    available: true,
+    devices: [
+      { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 },
+      { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2 },
+      { id: 53, name: 'WavwayVA Fake Card', inputs: 2, outputs: 2, uid: 'WavwayVA_X' },
+    ],
+    findLoopbackDevice() {
+      return this.devices.find((d) => typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) || null;
+    },
+    async getSystemDefaultOutput() { return { id: 53, name: 'WavwayVA Fake Card' }; },
+    async setSystemDefaultOutput(id) { this.defaultSet = id; return true; },
+    async setDeviceControl() {},
+  };
+  const engine = new RoutingEngine({});
+  const res = await serverMod2.__systemAudioOff(engine, hardware);
+  assert.equal(hardware.defaultSet, 51, '默认输出恢复到物理输出（跳过 BlackHole/环回形态）');
+  assert.equal(res.restoredTo?.name, 'Fake Speakers', 'restoredTo 指向兜底恢复到的设备');
+  assert.equal(engine.meta.systemAudioActive, false);
+});
+
+test('sysroute off: previous 在场 → 直接恢复 previous（不走兜底）', async () => {
+  const { RoutingEngine } = await import('../src/core/engine.js');
+  const serverMod2 = await import('../src/api/server.js');
+  const calls = [];
+  const hardware = {
+    available: true,
+    devices: [
+      { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 },
+      { id: 53, name: 'WavwayVA Fake Card', inputs: 2, outputs: 2, uid: 'WavwayVA_X' },
+    ],
+    findLoopbackDevice() {
+      return this.devices.find((d) => typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) || null;
+    },
+    async getSystemDefaultOutput() { return { id: 51, name: 'Fake Speakers' }; },
+    async setSystemDefaultOutput(id) { calls.push(id); return true; },
+    async setDeviceControl() {},
+  };
+  const engine = new RoutingEngine({});
+  engine.setMeta('systemAudioActive', true);
+  engine.setMeta('systemAudioPrev', { id: 51, name: 'Fake Speakers' });
+  const res = await serverMod2.__systemAudioOff(engine, hardware);
+  assert.deepEqual(calls, [51], '只恢复 previous 一次');
+  assert.equal(res.restoredTo?.id, 51);
+});

@@ -457,6 +457,10 @@ export async function __systemAudioStatus(engine, hardware) {
   return systemAudioStatus(engine, hardware);
 }
 
+export async function __systemAudioOff(engine, hardware) {
+  return systemAudioOff(engine, hardware);
+}
+
 export async function __systemAudioOn(engine, hardware, body) {
   return systemAudioOn(engine, hardware, body);
 }
@@ -518,6 +522,14 @@ async function ensureSysLoopback(hardware) {
 }
 
 /** sysroute on：切默认输出到环回 + （可选 profileId）自动接线并激活该 Profile。 */
+/** 物理输出兜底设备：非环回形态的首个有输出通道的设备（名称启发式与 physical.js 同源）。
+ *  用于 sysroute 的 previous 丢失场景 —— 上个会话异常退出把默认输出留在环回卡时，
+ *  不把用户的系统声音困在环回里（静音）。 */
+function physicalOutputFallback(hardware) {
+  return (hardware.devices || []).find((d) => (d.outputs || 0) > 0
+    && !/blackhole|loopback|wavway|weave|aggregate|virtual/i.test(d.name || '')) || null;
+}
+
 async function systemAudioOn(engine, hardware, body = {}) {
   const { profileId } = body;
   const loopback = await ensureSysLoopback(hardware);
@@ -525,6 +537,10 @@ async function systemAudioOn(engine, hardware, body = {}) {
   const prev = await hardware.getSystemDefaultOutput();
   if (!engine.meta.systemAudioPrev && prev && prev.id !== loopback.id) {
     engine.setMeta('systemAudioPrev', prev);
+  } else if (!engine.meta.systemAudioPrev && (!prev || prev.id === loopback.id)) {
+    // 默认输出已在环回上（上个会话异常退出/被杀残留）→ 记物理兜底，off 时有得恢复
+    const fb = physicalOutputFallback(hardware);
+    if (fb) engine.setMeta('systemAudioPrev', { id: fb.id, name: fb.name });
   }
   const okSet = await hardware.setSystemDefaultOutput(loopback.id);
   engine.setMeta('systemAudioActive', true);
@@ -581,7 +597,23 @@ async function systemAudioOn(engine, hardware, body = {}) {
 async function systemAudioOff(engine, hardware) {
   const prev = engine.meta.systemAudioPrev;
   let restored = null;
-  if (prev) restored = await hardware.setSystemDefaultOutput(prev.id);
+  let restoredTo = null; // 实际恢复到的设备（prev 缺失走兜底时 ≠ prev）
+  if (prev) {
+    restored = await hardware.setSystemDefaultOutput(prev.id);
+    restoredTo = restored ? prev : null;
+  }
+  // 兜底：previous 缺失/恢复失败且当前默认仍指向环回卡 → 恢复物理输出
+  //（否则用户系统声音被困在环回里 = 全系统静音，观感即「wavway 弄哑了我的电脑」）
+  const loop = hardware.findLoopbackDevice?.();
+  const current = restored ? null : await hardware.getSystemDefaultOutput().catch(() => null);
+  if (!restored && loop && current && current.id === loop.id) {
+    const fb = physicalOutputFallback(hardware);
+    if (fb && fb.id !== loop.id) {
+      restored = await hardware.setSystemDefaultOutput(fb.id);
+      restoredTo = fb;
+      pushEventHook?.(`默认输出滞留环回卡，已恢复到 ${fb.name}`);
+    }
+  }
   engine.setMeta('systemAudioActive', false);
   // 恢复 sysroute 前生效的 Profile（仅当当前仍是 sysroute 激活的那个 ——
   // 用户在 sysroute 期间手动切换过则尊重当前选择）
@@ -604,7 +636,7 @@ async function systemAudioOff(engine, hardware) {
   }
   engine._changed();
   pushEventHook?.('系统声音采集已关闭');
-  return { active: false, restoredTo: restored ? prev : null };
+  return { active: false, restoredTo };
 }
 
 async function systemAudioStatus(engine, hardware) {
