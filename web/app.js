@@ -735,7 +735,8 @@ async function duplicateSelection() {
         spec.channels = n.channels;
       }
       if (n.kind === 'block') spec.block = n.block; // 内嵌定义随副本走（自包含）
-      const base = n.kind === 'plugin' ? n.ref?.name : n.params?.name;
+      // 副本名跟随用户看到的显示名（改过名跟改名，默认名跟本地化标签 —— 而非插件身份名）
+      const base = nodeLabel(n);
       if (base) spec.name = `${base}${t('common.copySuffix')}`;
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       created.push(node.id);
@@ -3525,13 +3526,14 @@ function openPluginParamsPopover(node, anchor) {
         const max = pp.max ?? 1;
         const cur = vals?.[String(pp.id)] ?? pp.default ?? min;
         const pctv = max > min ? ((cur - min) / (max - min) * 100).toFixed(1) : 0;
-        const label = stepped ? String(Math.round(cur)) : fmtParamVal(cur);
+        const label = stepped ? String(Math.round(cur)) : fmtParamVal(cur, pp);
         return `
         <div class="pp-row">
           <span class="pp-name" title="${esc(pp.module ? pp.module + '/' + pp.name : pp.name)}">${esc(pp.name)}</span>
           <input type="range" min="${min}" max="${max}" step="${stepped ? 1 : (max - min) / 200}" value="${cur}"
             data-action="plug-param" data-node="${node.id}" data-param="${pp.id}" data-default="${pp.default ?? min}"
-            style="--fill:${pctv}%" aria-label="${esc(pp.name)}" />
+            data-pp="${esc(JSON.stringify({ unit: pp.unit, unitName: pp.unitName || unitNameFromName(pp.name), name: pp.name }))}"
+            style="--fill:${pctv}%" aria-label="${esc(pp.name)}" aria-valuetext="${esc(label)}" />
           <span class="pp-val">${esc(label)}</span>
         </div>`;
       };
@@ -3553,13 +3555,62 @@ function openPluginParamsPopover(node, anchor) {
 }
 
 /** 插件参数值展示（位数自适应：整数不带小数）。 */
-function fmtParamVal(v) {
+function fmtParamVal(v, pp = null) {
   if (!Number.isFinite(v)) return '?';
+  // AU 单位（AudioUnitParameterUnit，au_host 扫描落 unit/unitName）→ 真实单位显示；
+  // 其余格式无单位元数据时按参数名启发式（"…(ms)" / "Hz" 后缀等）。
+  const unit = pp ? pp.unit : undefined;
+  const unitName = pp?.unitName || unitNameFromName(pp?.name || '');
+  const n1 = (x) => String(Math.round(x * 10) / 10);
+  const n2 = (x) => String(Math.round(x * 100) / 100);
+  if (unit !== undefined && unit !== 0) {
+    switch (unit) {
+      case 3: return `${n2(v)}%`; // percent
+      case 16: return `${n2(v)}%`; // equalPowerCrossfade（Apple 系 dry/wet 即此单位，0..100）
+      case 4: return Math.abs(v) < 1 ? `${Math.round(v * 1000)} ms` : `${n2(v)} s`; // seconds
+      case 5: return `${Math.round(v)} smpl`; // sampleFrames
+      case 6: return `${n1(v)}°`; // phase (0..360)
+      case 7: return `${n2(v)}×`; // rate
+      case 8: return `${n1(v)} Hz`; // hertz
+      case 9: return `${n1(v)} cents`; // cents
+      case 10: return `${v > 0 ? '+' : ''}${n2(v)} st`; // relativeSemiTones
+      case 11: return `${Math.round(v)} note`; // midiNoteNumber
+      case 12: return `CC ${Math.round(v)}`; // midiController
+      case 13: return `${v > 0 ? '+' : ''}${n2(v)} dB`; // decibels
+      case 14: return `${n2(v)}×`; // linearGain
+      case 15: return `${n1(v)}°`; // degrees
+      case 19: return n2(v); // pan (-1..1)
+      case 21: return `${n2(v)} oct`; // octaves
+      case 22: return `${n1(v)} BPM`; // BPM
+      case 23: return `${n1(v)} beats`; // beats
+      case 25: return `${Math.round(v)} ms`; // milliseconds
+      case 26: return `${n2(v)}:1`; // ratio
+      case 65535: return unitName ? `${fmtNum(v)} ${unitName}` : fmtNum(v); // custom unit
+    }
+  } else if (unitName) {
+    if (unitName === '%') return `${n2(v)}%`;
+    return `${fmtNum(v)} ${unitName}`;
+  }
+  return fmtNum(v);
+}
+/** 位数自适应（整数不带小数）。 */
+function fmtNum(v) {
   const a = Math.abs(v);
   if (a >= 1000) return String(Math.round(v));
   if (a >= 100) return String(Math.round(v * 10) / 10);
   if (a >= 1) return String(Math.round(v * 100) / 100);
   return String(Math.round(v * 1000) / 1000);
+}
+/** 滑杆上的参数元数据（data-pp 由渲染时写入；拖动实时标签用）。 */
+function ppMetaOf(el) {
+  try { return JSON.parse(el.dataset.pp || 'null'); } catch { return null; }
+}
+/** 参数名启发式单位（CLAP/LV2/VST3 扫描不带单位元数据时的兜底）："(ms)" / "(Hz)" 等后缀。 */
+function unitNameFromName(name) {
+  const m = /\(([^)]{1,6})\)\s*$/.exec(name || '');
+  if (!m) return '';
+  const u = m[1];
+  return /^(ms|s|Hz|kHz|dB|%|st|semitones?|cents?|BPM|oct)$/i.test(u) ? u : '';
 }
 
 function closePopover() {
@@ -4765,7 +4816,7 @@ document.addEventListener('input', (e) => {
     const val = row && row.querySelector('.pp-val');
     const raw = Number(el.value);
     const stepped = Number(el.step) >= 1;
-    if (val) val.textContent = stepped ? String(Math.round(raw)) : fmtParamVal(raw);
+    if (val) val.textContent = stepped ? String(Math.round(raw)) : fmtParamVal(raw, ppMetaOf(el));
     const min = Number(el.min) || 0;
     const max = Number(el.max) || 1;
     el.style.setProperty('--fill', (max > min ? ((raw - min) / (max - min) * 100).toFixed(1) : 0) + '%');

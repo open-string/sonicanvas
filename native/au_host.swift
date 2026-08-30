@@ -25,6 +25,7 @@ let kAuMaxChannels = 8
 let kAuParamFlagHasCFName: UInt32 = 1 << 27
 let kAuParamUnitIndexed: UInt32 = 1
 let kAuParamUnitBoolean: UInt32 = 2
+let kAuParamUnitCustom: UInt32 = 65535
 
 
 // MARK: - AU 实例
@@ -367,6 +368,8 @@ enum AuProbe {
         var meta: (min: Double, max: Double)
         var current: Double
         var stepped: Bool
+        var unit: UInt32 = 0
+        var unitName: String = ""
     }
 
     /// 单组件探测：描述/通道/参数/延迟（JSON 形状与 CLAP 探测输出对齐 + format:"au"）。
@@ -391,7 +394,7 @@ enum AuProbe {
         if withParams, let unit = inst.unit {
             let params = readParams(unit: unit)
             entry["params"] = params.sorted(by: { $0.key < $1.key }).map { (id, m) -> [String: Any] in
-                [
+                var p: [String: Any] = [
                     "id": UInt64(id),
                     "name": m.name,
                     "module": "",
@@ -400,6 +403,9 @@ enum AuProbe {
                     "default": m.current,
                     "flags": m.stepped ? 1 : 0, // 对齐 CLAP IS_STEPPED 位（GUI 步进滑杆）
                 ]
+                if m.unit != 0 { p["unit"] = Int(m.unit) } // AudioUnitParameterUnit（GUI 值格式化；0=generic 省略）
+                if !m.unitName.isEmpty { p["unitName"] = m.unitName }
+                return p
             }
         }
         return [entry]
@@ -427,11 +433,20 @@ enum AuProbe {
             }
             var value: AudioUnitParameterValue = 0
             _ = AudioUnitGetParameter(unit, id, kAudioUnitScope_Global, 0, &value)
+            // 自定义单位名（kAudioUnitParameterUnit_Custom 时多数插件给 unitName CFString）
+            var unitName = ""
+            if info.unit.rawValue == kAuParamUnitCustom,
+               info.flags.rawValue & kAuParamFlagHasCFName != 0,
+               let cf = info.unitName?.takeUnretainedValue() as String? {
+                unitName = cf
+            }
             out[id] = ParamMeta(
                 name: name,
                 meta: (Double(info.minValue), Double(info.maxValue)),
                 current: Double(value),
-                stepped: info.unit.rawValue == kAuParamUnitIndexed || info.unit.rawValue == kAuParamUnitBoolean)
+                stepped: info.unit.rawValue == kAuParamUnitIndexed || info.unit.rawValue == kAuParamUnitBoolean,
+                unit: info.unit.rawValue,
+                unitName: unitName)
         }
         return out
     }
