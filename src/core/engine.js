@@ -174,6 +174,9 @@ export class RoutingEngine extends EventEmitter {
 
   addProfile(spec = {}) {
     const profile = createProfile(spec);
+    // AutoLife 补建标记（删光 Profile 后承载动态节点的无主画布）：随快照持久化，
+    // 自动生命周期的「唯一未激活图」逃生门据此与用户新建的空白图区分（后者保持干净启动页）。
+    if (spec.autolife) profile.autolife = true;
     this.profiles.set(profile.id, profile);
     if (spec.active) this.meta.activeProfileId = profile.id;
     this._changed();

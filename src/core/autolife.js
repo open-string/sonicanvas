@@ -209,16 +209,19 @@ export class AutoLife {
     // 激活即改变系统路由，违背「删除 = 全部还原」的预期；画布仍动态响应系统活动）。
     // 静默系统不补建 —— 空画布由 GUI 引导新建。
     if (this.engine.profiles.size === 0 && this._desired(null).size > 0) {
-      const created = this.engine.addProfile({ name: 'Profile 1' });
+      const created = this.engine.addProfile({ name: 'Profile 1', autolife: true });
       this.log(`autolife: + profile ${created.name}（无 Profile 时承载动态节点，未激活）`);
     }
     for (const profile of this.engine.profiles.values()) {
       const isActive = profile.id === activeId;
       // 系统活动（desired）与 Profile 无关：自动节点的存在 ⇔ 活动存在。
-      // 添加发生在生效 Profile；无生效 Profile 且仅剩唯一一个（autolife 补建、或用户
-      // 手动停用唯一配置）时也在其上呈现 —— 画布始终反映系统实时活动；不激活 = 不路由。
+      // 添加发生在生效 Profile；无生效 Profile 且仅剩唯一一个时，autolife 补建的图
+      // 或有内容的图（用户建好后手动停用）继续呈现动态节点 —— 画布始终反映系统实时
+      // 活动；不激活 = 不路由。全新空白图例外：用户新建未生效的配置保持干净启动页
+      //（GUI 在首次落节点/连线时自动激活），不往里铺系统节点。
       // 回收（活动停止）对所有 Profile 一致 —— 停用配置上正在使用的节点因仍在 desired 中而保留。
-      const canAdd = isActive || (activeId == null && this.engine.profiles.size === 1);
+      const canAdd = isActive
+        || (activeId == null && this.engine.profiles.size === 1 && (profile.autolife || profile.nodes.length > 0));
       const desired = this._desired(profile);
       const existing = new Map(profile.nodes.map((n) => [nodeKey(n), n]));
 

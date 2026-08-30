@@ -793,7 +793,7 @@ ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone))
   await page.keyboard.press('Escape');
 }
 
-// 新建配置（模板 blank）：创建即切换为生效 + 画布/胶囊跟随（曾只选中画布、不激活）
+// 新建配置（模板 blank）：创建不激活（干净启动页）+ 画布/胶囊跟随；首次建图动作才生效
 {
   const prev = await page.evaluate(async () => {
     const d = (await (await fetch('/api/profiles')).json()).data;
@@ -804,7 +804,7 @@ ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone))
   await page.click('[data-action="prf-new"]');
   await page.waitForTimeout(300);
   await page.click('.popover [data-action="template"][data-t="blank"]');
-  await page.waitForTimeout(900); // POST(active:true) + SSE 广播 + 重渲染
+  await page.waitForTimeout(900); // POST + SSE 广播 + 重渲染
   const r = await page.evaluate(async (ids) => {
     const d = (await (await fetch('/api/profiles')).json()).data;
     const created = d.profiles.find((p) => !ids.includes(p.id));
@@ -813,10 +813,21 @@ ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone))
       active: d.meta.activeProfileId,
       capsuleName: document.querySelector('#profile-select .pc-name')?.innerText || '',
       dotOn: !!document.querySelector('#profile-select .pp-dot.on'),
+      emptyHint: !!document.querySelector('.canvas-empty .template-card'),
     };
   }, prev.ids);
-  ok('[新建] 创建即切换为生效', !!r.id && r.active === r.id, JSON.stringify({ active: r.active, id: r.id }));
-  ok('[新建] 胶囊跟随新配置（名称 + 生效绿点）', !!r.id && r.capsuleName === r.name && r.dotOn, `capsule=${r.capsuleName} name=${r.name} dot=${r.dotOn}`);
+  ok('[新建] 创建不自动激活（干净启动页，AutoLife 不铺节点）',
+    !!r.id && r.active !== r.id && r.emptyHint, JSON.stringify({ active: r.active, id: r.id, emptyHint: r.emptyHint }));
+  ok('[新建] 胶囊跟随新配置（名称跟随；未生效无绿点）', !!r.id && r.capsuleName === r.name && !r.dotOn, `capsule=${r.capsuleName} name=${r.name} dot=${r.dotOn}`);
+  // 首次建图动作（一键试听）→ 自动生效
+  await page.click('[data-action="demo-listen"]');
+  await page.waitForTimeout(900);
+  const live = await page.evaluate(async (id) => {
+    const d = (await (await fetch('/api/profiles')).json()).data;
+    return { active: d.meta.activeProfileId, nodes: d.profiles.find((p) => p.id === id)?.nodes.length ?? 0 };
+  }, r.id);
+  ok('[新建] 首次建图动作自动生效（试听后 active + 节点落库）',
+    live.active === r.id && live.nodes >= 2, JSON.stringify(live));
   await page.evaluate(async ([pid, back]) => {
     await fetch(`/api/profiles/${pid}`, { method: 'DELETE' });
     if (back && back !== pid) await fetch(`/api/profiles/${back}/activate`, { method: 'POST' });

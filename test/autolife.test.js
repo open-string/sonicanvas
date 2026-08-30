@@ -385,7 +385,15 @@ test('删光 Profile 后画布仍动态响应：活动在 → 自动补建未激
   assert.equal(cur.nodes.filter((n) => n.type !== 'processor').length, 0, '活动停止节点回收');
   assert.equal(engine.profiles.size, 1, 'Profile 保留');
 
+  // 活动恢复 → 空载的补建图继续承载（autolife 标记持久化，跨回合不依赖「本轮刚补建」）
+  core.appList = [
+    { name: 'Safari', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+  ];
+  await life.reconcile();
+  assert.ok(engine.getProfile(p.id).nodes.some((n) => n.kind === 'application' && n.ref.name === 'Safari'), '活动恢复重新上画布');
+
   // 静默系统不补建：删光且无活动 → 不自动建空 Profile（空画布由 GUI 引导新建）
+  core.appList = [];
   engine.removeProfile(p.id);
   await life.reconcile();
   assert.equal(engine.profiles.size, 0, '无活动不补建');
@@ -393,12 +401,11 @@ test('删光 Profile 后画布仍动态响应：活动在 → 自动补建未激
   rmSync(home2, { recursive: true, force: true });
 });
 
-test('唯一 Profile 未激活时也承载动态节点（生效开关只管路由，不管监测显示）', async () => {
+test('唯一 Profile 未激活：全新空图保持干净（等用户首次动作），有内容的图仍承载动态节点', async () => {
   const { RoutingEngine } = await import('../src/core/engine.js');
   const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
   const home2 = mkdtempSync(join(tmpdir(), 'wavway-sole-inactive-'));
   const engine = new RoutingEngine({ home: home2 });
-  const p = engine.addProfile({ name: 'Solo' }); // 未激活
   const core = {
     ready: true,
     devices: [{ id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 }],
@@ -408,10 +415,22 @@ test('唯一 Profile 未激活时也承载动态节点（生效开关只管路�
     ],
   };
   const life = new AutoLifeCls(engine, core);
+
+  // 全新空白图（GUI 新建不激活）：保持干净启动页，AutoLife 不铺节点 ——
+  // 用户首次落节点/连线时 GUI 才激活，铺节点从激活时刻开始
+  const fresh = engine.addProfile({ name: 'Fresh' }); // 未激活、零节点
   await life.reconcile();
-  const cur = engine.getProfile(p.id);
+  assert.equal(engine.profiles.size, 1, '仍是唯一 Profile');
   assert.equal(engine.activeProfileId, null, '保持未激活');
-  assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'Music'), '唯一未生效 Profile 上动态节点照常呈现');
+  assert.equal(engine.getProfile(fresh.id).nodes.length, 0, '全新空图不被自动铺节点');
+
+  // 有内容的图（用户搭好后手动停用）：生效开关只管路由，不管监测显示 ——
+  // 画布仍反映系统实时活动
+  engine.addNode(fresh.id, { kind: 'mixer', name: 'Main Mix', pinned: true });
+  await life.reconcile();
+  const cur = engine.getProfile(fresh.id);
+  assert.equal(engine.activeProfileId, null, '仍保持未激活（不路由）');
+  assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'Music'), '唯一未生效且有内容的 Profile 上动态节点照常呈现');
   engine.stop();
   rmSync(home2, { recursive: true, force: true });
 });

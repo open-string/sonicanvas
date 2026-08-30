@@ -703,6 +703,7 @@ async function duplicateSelection() {
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       created.push(node.id);
     }
+    await ensureActive(p, { silent: true }); // 复制是建图动作（自有 toast，静默激活）
     setSelection({ nodes: new Set(created), edges: new Set() });
     toast(t('toast.duplicated', { n: created.length }));
     await refreshProfiles();
@@ -732,7 +733,7 @@ async function handleShellCommand(cmd) {
     case 'perms': openPermsDialog(false); break;
     case 'new-profile':
       await doAction(async () => {
-        const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }), active: true }); // 新建即切换为生效配置
+        const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) }); // 创建不激活：首次落节点/连线时 ensureActive 生效
         state.selectedId = p.id;
         toast(t('toast.blankCreated'));
       });
@@ -1729,11 +1730,24 @@ function emptyStateHtml(opts = {}) {
   </div>`;
 }
 
+/** 未生效配置上的首次建图动作 = 生效时刻：全新 Profile 不再创建即激活（创建即激活
+ *  会在启动页还没看清时就被 AutoLife 铺满播放中的应用/设备，还会立刻掐断原配置的
+ *  声音）。用户真正开始搭图（落节点/连线/试听）才激活 —— AutoLife 从此接管自动放置。
+ *  幂等：已生效直接返回；本地即时回写 activeId，不等 SSE（同动作内后续步骤可见）。 */
+async function ensureActive(p, { silent = false } = {}) {
+  if (!p || isActive(p)) return;
+  await api('PATCH', `/api/profiles/${p.id}`, { active: true });
+  state.activeId = p.id;
+  if (!silent) toast(t('toast.autoActivated'));
+}
+
 async function applyTemplate(id) {
   await doAction(async () => {
     if (id === 'blank') {
-      // 空白 = 真正从零开始（不再 seed 演示节点/另建虚拟声卡）；空画布自带「一键试听」引导
-      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }), active: true }); // 新建即切换为生效配置
+      // 空白 = 真正从零开始（不再 seed 演示节点/另建虚拟声卡）；空画布自带启动页引导。
+      // 创建不激活：保持干净启动页（AutoLife 不铺节点、不打断原配置声音），
+      // 用户落第一个节点/连线时 ensureActive 自动生效。
+      const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) });
       state.selectedId = p.id;
       toast(t('toast.blankCreated'));
       render(); // 不等 SSE 广播，画布/胶囊立即切到新配置
@@ -1764,10 +1778,12 @@ async function applyTemplate(id) {
       return;
     }
     if (id === 'app') {
-      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name'), active: true }); // 新建即切换为生效配置
+      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') }); // 任务卡即用户动作：建完录音机即激活
       state.selectedId = p.id;
       const rs = findFreeSpot(390, 36, [], { w: 230, h: 150 });
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
+      await api('PATCH', `/api/profiles/${p.id}`, { active: true });
+      state.activeId = p.id;
       state.addTab = 'app';
       setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
@@ -2325,6 +2341,7 @@ async function tryConnect(aEl, bEl) {
   const to = { node: toEl.dataset.node, ch: Number(toEl.dataset.ch) };
   await doAction(async () => {
     await api('POST', `/api/profiles/${p.id}/edges`, midi ? { from, to, midi: true } : { from, to });
+    await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听，toast 说明）
     const fn = p.nodes.find((n) => n.id === from.node);
     const tn = p.nodes.find((n) => n.id === to.node);
     toast(midi
@@ -4060,6 +4077,7 @@ const ACTIONS = {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
       const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
+      await ensureActive(p);
       toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -4083,6 +4101,7 @@ const ACTIONS = {
       const device = { id: el.dataset.refId, name: el.dataset.refName };
       if (el.dataset.uid) device.uid = el.dataset.uid;
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device, pinned: true, x: spot.x, y: spot.y });
+      await ensureActive(p);
       toast(t('toast.addCard', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       markPopoverAdded();
@@ -4133,11 +4152,13 @@ const ACTIONS = {
       if (cap === 'in') {
         const spot = placeVisible(p, LANE_X.source, laneY(LANE_X.source));
         await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
+        await ensureActive(p);
         toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       } else {
         // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
         const spot = placeVisible(p, LANE_X.out, laneY(LANE_X.out));
         const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
+        await ensureActive(p);
         toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
         await refreshProfiles();
         await autoWire(p.id, node);
@@ -4173,6 +4194,7 @@ const ACTIONS = {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
       const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
+      await ensureActive(p);
       toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -4187,6 +4209,7 @@ const ACTIONS = {
       const spec = { kind: el.dataset.kind, pinned: true, x: spot.x, y: spot.y };
       if (spec.kind === 'filter') spec.filterType = 'lowpass';
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
+      await ensureActive(p);
       toast(t('toast.addPlugin', { name: kindLabel(spec.kind) }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -4199,6 +4222,7 @@ const ACTIONS = {
       const idx = p.nodes.filter((n) => n.type === 'processor').length;
       const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'block', blockId: el.dataset.id, pinned: true, x: spot.x, y: spot.y });
+      await ensureActive(p);
       toast(t('block.added', { name: `<code>${esc(node.params?.name || '')}</code>` }));
       await refreshProfiles();
     });
@@ -4267,6 +4291,7 @@ const ACTIONS = {
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, {
         kind: 'plugin', plugin: meta, pinned: true, x: spot.x, y: spot.y,
       });
+      await ensureActive(p);
       toast(t('toast.addPlugin', { name: esc(meta.name) }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -4299,6 +4324,7 @@ const ACTIONS = {
         ? { kind: 'midi', virtual: true, x: spot.x, y: spot.y }
         : { kind: 'midi', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
+      await ensureActive(p);
       toast(t('toast.addMidi', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midi.keyboardName') : el.dataset.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
@@ -4436,6 +4462,7 @@ const ACTIONS = {
       const spot2 = placeVisible(p, 420, 60);
       const outNode = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: out.id, name: out.name }, pinned: true, x: spot2.x, y: spot2.y });
       await connectAll(p.id, tone, outNode);
+      await ensureActive(p, { silent: true }); // 试听本就为了出声：激活但不叠 toast（下方 toast 说明链路）
       toast(t('toast.demoListen'));
       await refreshProfiles();
     });
