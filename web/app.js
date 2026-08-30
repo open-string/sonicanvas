@@ -5633,7 +5633,8 @@ function permRowsHtml() {
     const side = granted ? permBadgeHtml(s) : `
       ${permBadgeHtml(s)}
       ${busy
-        ? `<button class="btn sm" disabled>${t('perm.waiting')}</button>`
+        ? `<button class="btn sm" disabled>${t('perm.waiting')}</button>
+           <button class="btn sm ghost" data-action="ob-settings" data-kind="${P.kind}">${ICON.gear} ${t('perm.openSettings')}</button>`
         : `${denied ? '' : `<button class="btn sm primary" data-action="ob-req" data-kind="${P.kind}">${t('perm.grant')}</button>`}
            <button class="btn sm ${denied ? '' : 'ghost'}" data-action="ob-settings" data-kind="${P.kind}">${ICON.gear} ${t('perm.openSettings')}</button>`}`;
     return `
