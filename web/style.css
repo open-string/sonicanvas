@@ -1349,6 +1349,16 @@ body.insp-open.mm-visible .fab { right: 480px; }
   background: var(--ok); color: #04310f; }
 .gh-done .gh-done-name { font-size: 12.5px; font-weight: 700; }
 .gh-done .gh-done-sub { font-size: 10.5px; color: var(--text-3); margin-top: 1px; }
+/* F 专注模式：画布独占（隐藏界面 chrome；提示胶囊常驻右下） */
+body.focus-mode #topbar,
+body.focus-mode #status-bar,
+body.focus-mode .fab,
+body.focus-mode #zoom-widget,
+body.focus-mode #minimap,
+body.focus-mode #goal-hud,
+body.focus-mode #inspector { display: none !important; }
+#focus-hint { position: fixed; right: 16px; bottom: 14px; z-index: 60; pointer-events: auto; }
+
 /* ⌘K 命令面板 */
 .cmdk { width: min(560px, 92vw); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .cmdk-input { width: 100%; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line-strong);

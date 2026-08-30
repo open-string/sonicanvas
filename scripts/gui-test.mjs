@@ -626,6 +626,21 @@ const idleMuted = await page.locator(`.flow-g[data-from="${seedIdleAppId}"]`).ev
 const idleOp2 = await idlePath.evaluate((el) => getComputedStyle(el).opacity);
 ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idleOp2) < 0.7, `${idleMuted} ${idleOp2}`);
 
+/* ---- F 专注模式：chrome 隐藏/恢复 + 提示胶囊 ---- */
+{
+  await openWith({ lang: 'zh', theme: 'dark' });
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true })));
+  await page.waitForTimeout(400);
+  ok('[focus] F 进入专注模式（chrome 隐藏 + 提示胶囊）', (await page.evaluate(() => document.body.classList.contains('focus-mode')))
+    && (await page.evaluate(() => getComputedStyle(document.getElementById('topbar')).display)) === 'none'
+    && (await page.locator('#focus-hint').count()) === 1);
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true })));
+  await page.waitForTimeout(400);
+  ok('[focus] 再按 F 恢复（chrome 回归、胶囊移除）', (await page.evaluate(() => !document.body.classList.contains('focus-mode')))
+    && (await page.evaluate(() => getComputedStyle(document.getElementById('topbar')).display)) !== 'none'
+    && (await page.locator('#focus-hint').count()) === 0);
+}
+
 /* ---- ⌘K 命令面板：打开 → 过滤 → Enter 执行（主题切换闭环） ---- */
 {
   await openWith({ lang: 'en', theme: 'light' });

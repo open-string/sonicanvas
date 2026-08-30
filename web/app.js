@@ -3042,6 +3042,27 @@ document.addEventListener('contextmenu', (e) => {
 
 /* ---------------- 键盘快捷键速查（? / ⌘/ / 设置·关于 / 画布右键） ---------------- */
 
+/** F 专注模式：画布独占视图。再按 F（或点提示胶囊）退出；Esc 一并退出。
+ *  只动显示层（body.focus-mode 类）—— 不改任何状态，SSE 重渲染照常。 */
+function toggleFocusMode(force) {
+  const on = force !== undefined ? force : !document.body.classList.contains('focus-mode');
+  document.body.classList.toggle('focus-mode', on);
+  let chip = document.getElementById('focus-hint');
+  if (on && !chip) {
+    chip = document.createElement('button');
+    chip.id = 'focus-hint';
+    chip.className = 'btn sm ghost';
+    chip.setAttribute('aria-label', t('focus.exit'));
+    chip.textContent = t('focus.exit');
+    chip.addEventListener('click', () => toggleFocusMode(false));
+    document.body.appendChild(chip);
+  } else if (!on && chip) {
+    chip.remove();
+  }
+  drawFlows();
+  updateMinimap();
+}
+
 /** ⌘K 命令面板（uiux-polish C 层规划落地）：全命令模糊过滤 + 键盘导航。
  *  命令 = 既有动作的扁平注册表（Profile 切换/新建模板/视图/偏好/弹层入口），
  *  标签走既有 i18n 键 —— 语言切换后面板自动跟随。 */
@@ -3068,6 +3089,7 @@ function commandList() {
   }
   cmds.push({ label: t('canvas.fit'), icon: ICON.fit, action: () => zoomToFit() });
   cmds.push({ label: t('canvas.zoomReset'), icon: ICON.win, action: () => setZoom(1) });
+  cmds.push({ label: t('focus.enter'), icon: ICON.win, action: () => toggleFocusMode(true) });
   for (const th of ['light', 'dark', 'auto']) {
     cmds.push({ label: `${t('settings.theme')}: ${t('settings.' + th)}`, icon: ICON.win, action: () => { settings.theme = th; saveSettings(); applyTheme(); renderTopbar(); } });
   }
@@ -3156,6 +3178,7 @@ function openShortcutsDialog() {
         ])}
         ${group('sk.gCanvas', [
           row(t('cmd.title'), ['⌘ K']),
+          row(t('focus.enter'), ['F']),
           row(t('sk.zoom'), ['⌘ +', '⌘ −', '⌘ 0']),
           row(t('sk.fit'), ['⌘ 1']),
           row(t('sk.wheelZoom'), [t('sk.kWheel')]),
@@ -5140,6 +5163,7 @@ document.addEventListener('keydown', (e) => {
     if (ob && ob.getAttribute('aria-hidden') === 'false') { closeSettings(); return; }
     const layer = $('#modal-layer');
     if (layer.getAttribute('aria-hidden') === 'false') layer.click();
+    if (document.body.classList.contains('focus-mode')) toggleFocusMode(false);
     setSelection(null);
   }
   // 撤销/重做（⌘Z / ⇧⌘Z / ⌘Y）：服务端命令栈 —— 画布操作可逆（节点/连线增删改、
@@ -5189,6 +5213,15 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // M 静音/恢复所选（节点 + 连线批量）
+  // F 专注模式：隐藏界面 chrome（顶栏/状态栏/FAB/缩放件/小地图/HUD），画布独占
+  if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    if (popover || ctxMenu) return;
+    e.preventDefault();
+    toggleFocusMode();
+    return;
+  }
   if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey && hasSelection()) {
     const t0 = e.target;
     if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
