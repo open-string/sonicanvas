@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkBundledDriver, installBundledDriver, driverDigest, bundledDriverPath, DRIVER_NAME } from '../src/core/driver.js';
+import { setupBundledDriver } from '../src/api/server.js';
 
 /** 造一个假驱动 bundle（主二进制内容决定版本指纹）。 */
 function mkDriver(root, bin) {
@@ -101,4 +102,78 @@ test('installBundledDriver：needs-install → osascript 管理员安装（insta
     assert.equal(r3.status, 'failed');
     assert.match(r3.error, /Permission denied/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/* ---- setupBundledDriver：启动编排（每次启动比对；首启种子只在零 Profile 执行） ---- */
+
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const mkOpts = (over = {}) => ({
+  appRoot: '/fake/app', hardware: {}, firstRunSeed: true,
+  seedFirstRun: async () => {}, pushEvent: () => {},
+  check: () => 'needs-install',
+  install: async () => ({ status: 'installed' }),
+  seedDelayMs: 5,
+  ...over,
+});
+
+test('setupBundledDriver：老用户（已有 Profile）驱动缺失/版本更新 → 启动即安装，不播种', async () => {
+  let installed = 0, seeded = 0;
+  const r = await setupBundledDriver(mkOpts({
+    engine: { profiles: { size: 9 } },
+    seedFirstRun: async () => { seeded++; },
+    install: async () => { installed++; return { status: 'installed' }; },
+  }));
+  assert.equal(r.status, 'install-started', '安装异步跑，不阻断 listen');
+  await delay(30);
+  assert.equal(installed, 1, '老用户启动即安装（曾锁死首启门：有 Profile 永远不装/不更新）');
+  assert.equal(seeded, 0, '已有画布不动');
+});
+
+test('setupBundledDriver：全新安装（零 Profile）需装 → 装完缓一拍再播种', async () => {
+  let installed = 0, seeded = 0;
+  const r = await setupBundledDriver(mkOpts({
+    engine: { profiles: { size: 0 } },
+    seedFirstRun: async () => { seeded++; },
+    install: async () => { installed++; return { status: 'installed' }; },
+    seedDelayMs: 10,
+  }));
+  assert.equal(r.status, 'install-started');
+  assert.equal(seeded, 0, '驱动未落定不播种（coreaudiod 恢复期）');
+  await delay(50);
+  assert.equal(installed, 1);
+  assert.equal(seeded, 1, '装完缓一拍播种');
+});
+
+test('setupBundledDriver：current 不安装，零 Profile 直接播种；absent 同路径', async () => {
+  let installed = 0, seeded = 0;
+  const r = await setupBundledDriver(mkOpts({
+    engine: { profiles: { size: 0 } },
+    seedFirstRun: async () => { seeded++; },
+    check: () => 'current',
+    install: async () => { installed++; return { status: 'current' }; },
+  }));
+  assert.equal(r.status, 'current');
+  assert.equal(installed, 0);
+  assert.equal(seeded, 1, '已是最新 → 直接播种');
+});
+
+test('setupBundledDriver：安装失败不冒泡（事件日志兜底）；无硬件核整个跳过', async () => {
+  let seeded = 0;
+  const events = [];
+  const r1 = await setupBundledDriver(mkOpts({
+    engine: { profiles: { size: 3 } },
+    seedFirstRun: async () => { seeded++; },
+    pushEvent: (m) => events.push(m),
+    install: async () => { throw new Error('boom'); },
+  }));
+  assert.equal(r1.status, 'install-started');
+  await delay(30);
+  assert.ok(events.some((m) => /驱动安装失败/.test(m)), '失败进事件日志');
+  const r2 = await setupBundledDriver(mkOpts({
+    hardware: null, engine: { profiles: { size: 0 } },
+    seedFirstRun: async () => { seeded++; },
+    check: () => 'needs-install',
+  }));
+  assert.equal(r2.status, 'skipped', '无音频核（测试/配置模式）不装驱动不播种');
+  assert.equal(seeded, 0);
 });
