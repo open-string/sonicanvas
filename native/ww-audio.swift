@@ -2898,6 +2898,12 @@ func runCore() {
     // 后台线程（控制面仍单线程），主线程跑 NSApp（.accessory = 无 Dock 图标，窗口
     // 照常可见可交互）。无图形会话（SSH/CI/LaunchDaemon）保持旧行为 —— 主线程直接
     // 跑命令循环，plugin.gui.open 明确报错。
+    // 插件实例日志此前无人接收（setLogSink 无调用方）—— 实例化失败原因等全部丢失。
+    // 桥到 stderr（daemon 侧 [audio-core] 前缀）+ 事件流（GUI 最近事件可见）。
+    PluginInstanceCache.shared.setLogSink { msg in
+        FileHandle.standardError.write("[plugin] \(msg)\n".data(using: .utf8)!)
+        coreSessionRef?.emit(["event": "log", "data": ["msg": msg]])
+    }
     session.wireMidiEvents() // MIDI 热插拔通知（有无图形会话都工作）
     if CGSessionCopyCurrentDictionary() != nil {
         pluginGuiAvailable = true

@@ -92,8 +92,13 @@ export function createNode(spec = {}) {
   const kind = spec.kind;
   if (!NODE_KINDS.includes(kind)) throw new Error(`node kind must be one of ${NODE_KINDS.join(', ')}`);
   const type = KIND_TYPE[kind];
-  const pluginSpec = kind === 'plugin' ? (spec.plugin || spec.ref) : null;
+  let pluginSpec = kind === 'plugin' ? (spec.plugin || spec.ref) : null;
   const pluginFormat = kind === 'plugin' ? pluginSpec?.format : null;
+  if (kind === 'plugin' && pluginSpec && pluginSpec.pluginId && pluginSpec.pluginId !== pluginSpec.id) {
+    // 复制路径（duplicateSelection 整体传 spec.ref = 既有节点 ref）：ref.id 带格式前缀
+    //（au:aufx:mrev:appl），裸身份在 ref.pluginId —— 不归一化会双重前缀（加载失败直通）
+    pluginSpec = { ...pluginSpec, id: pluginSpec.pluginId };
+  }
   if (kind === 'plugin') {
     // v4：format 必填（不再回退 clap —— 兼容缺省已随 v4 清除）
     if (!PLUGIN_FORMATS.includes(pluginFormat)) {

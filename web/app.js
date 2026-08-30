@@ -351,6 +351,10 @@ async function loadAll() {
   state.physical = physical;
   state.apps = apps;
   state.hardware = hardware;
+  // 启动晚于插件失败：历史降级直通补齐（SSE 只推变更 —— 加载时的存量失败在这里取）
+  if (hardware?.pluginWarnings && Object.keys(hardware.pluginWarnings).length) {
+    for (const [id, msg] of Object.entries(hardware.pluginWarnings)) state.pluginErrors[id] = msg;
+  }
   state.sysAudio = sysAudio;
   state.recordings = recs || [];
   state.perms = perms;
@@ -435,6 +439,7 @@ const SERVER_DEFAULT_NAMES = {
 const nodeLabel = (n) => {
   const raw = n.type === 'processor' ? n.params?.name : n.ref?.name;
   if (!raw) return kindLabel(n.kind);
+  if (raw === '键盘 MIDI') return t('midi.keyboardName'); // 虚拟键盘默认名（model.js 中文落库）
   const k = SERVER_DEFAULT_NAMES[raw];
   return k ? kindLabel(k) : raw; // 默认名 → 本地化；用户名 → 原样
 };
