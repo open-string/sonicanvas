@@ -67,6 +67,9 @@
   --flow-dim: rgba(139, 149, 165, 0.55);
   --flow-nostream: rgba(139, 149, 165, 0.3);
   --flow-dot: #fff;
+  /* 系统默认流 = 琥珀（macOS「麦克风使用中」同色系）。此前用红色 —— 音频工具里红=削波/错误，
+     正常工作的系统流满屏「报警」，且红绿是色弱最难区分的一对；红色自此只留给录音与削波。 */
+  --flow-sys: #f0a13e;
   --auto-border: rgba(139, 149, 165, 0.5);
 
   /* scrims & shadows */
@@ -146,6 +149,7 @@ html[data-theme="light"] {
   --flow-dim: rgba(71, 84, 105, 0.6);
   --flow-nostream: rgba(71, 84, 105, 0.35);
   --flow-dot: #475469;
+  --flow-sys: #d97706;
   --auto-border: rgba(71, 84, 105, 0.55);
 
   --scrim: rgba(15, 23, 42, 0.38);
@@ -396,16 +400,26 @@ html[data-theme="light"] .flow-tip { background: var(--text); color: var(--bg); 
 }
 html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba(254, 202, 202, 0.5); }
 .flow-tip .tip-del:hover { background: rgba(240, 78, 94, 0.18); }
+/* 浮层「静音/恢复」按钮（三类连线通用；断开按钮维持危险色，静音为中性） */
+.flow-tip .tip-act {
+  flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
+  background: none; border: 1px solid var(--line-strong); color: inherit; cursor: pointer; padding: 0;
+}
+html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 0.35); }
+.flow-tip .tip-act:hover { background: rgba(127, 127, 127, 0.22); }
+/* 电平悬停读数（复用 flow-tip 视觉；纯文本无操作） */
+.meter-tip { pointer-events: none; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
-/* ===== 连线统一显示规则（v4：三维语义 + 宽度优先级表 + 色弱冗余编码） =====
- * 颜色 = 类型（绿 = 用户连线 / 红 = 系统默认流），与状态无关；
+/* ===== 连线统一显示规则（v5：三维语义 + 宽度优先级表 + 色弱冗余编码） =====
+ * 颜色 = 类型（绿 = 用户连线 / 琥珀 = 系统默认流），与状态无关；红色只留给录音/削波；
  * 虚实 = 有无音频数据（实线 = 有流；虚线 = 仅连接配置，待命无动画圆点）；
  * 深浅 = mute（同色变浅：透明度降低，仍保持颜色与虚实）。
  * 冗余编码：系统流恒比用户流粗 1px 且圆头 —— 不依赖颜色也可区分（色弱可及）。
  * 宽度优先级表（唯一裁决，低 → 高）：基础 < flowing < hover/键盘聚焦 < selected；
- * 选中规则见下方 .selected 块（!important 恒最强 —— 类叠加次序不再影响结果）。 */
+ * 选中规则见下方 .selected 块（!important 恒最强 —— 类叠加次序不再影响结果）。
+ * 聚焦模式：悬停/聚焦某条连线时其余整组压暗（.flow-focus）—— 交叉密集时看清这一条。 */
 .flow-path { fill: none; stroke: var(--ok); stroke-width: 2; }
-.flow-path:is(.flow-vsys, .flow-live) { stroke: var(--rec); stroke-width: 3; stroke-linecap: round; }
+.flow-path:is(.flow-vsys, .flow-live) { stroke: var(--flow-sys); stroke-width: 3; stroke-linecap: round; }
 .flow-g.flowing .flow-path { stroke-width: 2.5; }
 .flow-g.flowing .flow-path:is(.flow-vsys, .flow-live) { stroke-width: 3.5; }
 .flow-g:is(.hovered, :focus-within) .flow-path { stroke-width: 3; }
@@ -413,7 +427,9 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .flow-g.no-stream .flow-path { stroke-dasharray: 4 5; }
 .flow-g.line-muted .flow-path { opacity: 0.42; }
 .flow-glow.flow-user { stroke: var(--ok); }
-.flow-glow:is(.flow-vsys, .flow-live) { stroke: var(--rec); }
+.flow-glow:is(.flow-vsys, .flow-live) { stroke: var(--flow-sys); }
+.flow-g { transition: opacity 140ms ease; }
+#flow-svg.flow-focus .flow-g:not(.hovered):not(.selected):not(:focus-within) { opacity: 0.22; }
 
 /* 流动圆点：淡入淡出平滑（停止时原地隐去，不回跳）；静音时透明度由 JS 压低 */
 .flow-dot { transition: opacity 0.35s ease; }
@@ -584,14 +600,14 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 .card.kind-application .app-taps-layer .ports.pr-out { right: -28px; }
 .card.kind-application .app-taps-layer .ports.pr-in { left: -30px; }
 .card.kind-application .app-taps-layer .ports { top: 42%; }
-/* 默认输出端口：系统默认流（红色系），仅作红连线锚点，不可连线 */
+/* 默认输出端口：系统默认流（琥珀系），仅作系统流锚点，不可连线 */
 .port.orig { cursor: default; }
-.port.orig .pd { border-color: rgba(240, 78, 94, 0.8); }
+.port.orig .pd { border-color: color-mix(in srgb, var(--flow-sys) 85%, transparent); }
 .port.orig:hover .pd { transform: none; background: var(--surface); }
 /* 默认输出 OFF 但仍在播放：端口灰显（0 数据流的锚点） */
 .port.orig.off .pd { border-color: var(--flow-dim); }
-/* 录音应用的输入端口（系统录音链路红线的锚点，同 orig 不可手动连线） */
-.port.rec .pd { border-color: rgba(240, 78, 94, 0.8); }
+/* 录音应用的输入端口（系统录音链路琥珀线的锚点，同 orig 不可手动连线） */
+.port.rec .pd { border-color: color-mix(in srgb, var(--flow-sys) 85%, transparent); }
 .port.rec:hover .pd { transform: none; background: var(--surface); }
 
 .pnode-body { padding: 4px 11px 11px; display: flex; flex-direction: column; gap: 7px; }
@@ -692,7 +708,7 @@ html[data-theme="light"] .flow-tip .tip-del { color: #fecaca; border-color: rgba
 #zoom-widget:has(#zoom-level:hover) #zoom-level { color: var(--accent); }
 
 
-/* ---------- 连线基础样式（绿=用户 / 红=系统，见上） ---------- */
+/* ---------- 连线基础样式（绿=用户 / 琥珀=系统，见上） ---------- */
 .flow-glow { fill: none; stroke-width: 7; opacity: 0; filter: blur(4px); transition: opacity 160ms linear; }
 .flow-dot { fill: var(--flow-dot); opacity: 0; }
 .flow-g.flowing .flow-dot { opacity: 0.95; }
@@ -1064,3 +1080,85 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 #minimap .kind-plugin { --kind: var(--kind-plugin); }
 #minimap .kind-device { --kind: var(--kind-output); }
 #minimap .kind-soundcard { --kind: var(--kind-virtual); }
+
+/* ================= 右键菜单（节点 / 连线 / 画布） ================= */
+
+.ctx-menu {
+  position: fixed; z-index: 96; min-width: 200px; max-width: 300px;
+  background: var(--overlay); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: var(--shadow-2); padding: 4px; outline: none;
+  animation: pop-in 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+.cm-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  background: none; border: none; border-radius: 7px; padding: 6px 9px;
+  color: var(--text); font: 12.5px var(--font); cursor: pointer; text-align: left;
+}
+.cm-item:hover:not(:disabled), .cm-item:focus-visible { background: var(--elevated); outline: none; }
+.cm-item:disabled { opacity: 0.4; cursor: default; }
+.cm-item.danger { color: var(--danger); }
+.cm-item.danger:hover:not(:disabled) { background: rgba(240, 78, 94, 0.12); }
+.cm-item .cm-ico { flex: none; width: 15px; display: grid; place-items: center; color: var(--text-2); }
+.cm-item.danger .cm-ico { color: var(--danger); }
+.cm-item .cm-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-item kbd {
+  flex: none; font: 10.5px var(--mono); color: var(--text-3);
+  background: var(--tile-bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px;
+}
+.cm-sep { height: 1px; margin: 4px 8px; background: var(--line); }
+
+/* ================= 快捷键速查（? / ⌘/） ================= */
+
+.modal.shortcuts { width: 640px; max-width: calc(100vw - 40px); max-height: calc(100vh - 60px); overflow-y: auto; }
+.modal.shortcuts h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.modal.shortcuts h3 svg { color: var(--text-3); }
+.modal.shortcuts .sk-close { margin-left: auto; }
+.sk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 26px; }
+@media (max-width: 640px) { .sk-grid { grid-template-columns: 1fr; } }
+.sk-group h4 {
+  margin: 10px 0 6px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--text-3);
+}
+.sk-group:first-child h4 { margin-top: 0; }
+.sk-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 4px 2px; font-size: 12px; color: var(--text-2);
+}
+.sk-row .sk-keys { display: inline-flex; gap: 4px; flex: none; }
+.sk-row kbd {
+  font: 10.5px var(--mono); color: var(--text-2); white-space: nowrap;
+  background: var(--tile-bg); border: 1px solid var(--line-strong); border-radius: 4px; padding: 1px 5px;
+}
+
+/* ================= 数值精确输入（点击滑杆旁数值 → 原位输入框） ================= */
+
+.vol-val, .mg-v, .fr-val, .pp-val { cursor: text; border-radius: 4px; }
+:is(.vol-val, .mg-v, .fr-val, .pp-val):hover { color: var(--text); text-decoration: underline dotted var(--text-3); text-underline-offset: 2px; }
+.val-input {
+  width: 46px; flex: none; padding: 1px 4px; text-align: right;
+  font: 10.5px var(--mono); font-variant-numeric: tabular-nums;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--accent); border-radius: 4px; outline: none;
+}
+.pp-row .val-input { width: 44px; }
+
+/* ================= 语义缩放（概览倍率下卡片收起控件，保留标题/端口/电平） ================= */
+
+#field.zoom-compact :is(.vol-row, .card-controls, .mix-gains, .filter-row, .layer-divider, .card-ports-note) { display: none; }
+/* 应用节点上层保留（承载系统流端口锚点），但收起文字与按钮压缩高度 */
+#field.zoom-compact .app-orig-row { min-height: 14px; margin: 2px 0 4px; }
+#field.zoom-compact .app-orig-row :is(.ao-label, .mute-btn) { display: none; }
+#field.zoom-compact :is(.card, .pnode) .card-meter { margin-top: 6px; }
+
+/* ================= 应用真实图标（daemon 提取自 .app bundle） ================= */
+
+/* 加载成功（.app-icon-loaded）后盖住通用图形芯片；失败 img 自移除回退通用图形。
+   macOS 图标自带 ~10% 透明边距，contain 直铺即与芯片视觉对齐。 */
+.card-icon, .pi-icon { position: relative; overflow: hidden; }
+.card-icon .app-icon, .pi-icon .app-icon {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; display: none; pointer-events: none;
+}
+:is(.card-icon, .pi-icon).app-icon-loaded .app-icon { display: block; }
+:is(.card-icon, .pi-icon).app-icon-loaded { background: transparent; border-color: transparent; }
+:is(.card-icon, .pi-icon).app-icon-loaded svg { visibility: hidden; }

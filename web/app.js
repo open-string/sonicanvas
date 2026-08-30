@@ -5,8 +5,9 @@
  *   全局同一时刻只有一个配置启用（绿点 / 「启用」开关）。
  *   节点按声道展开端口；连线 = 输出端口 → 输入端口；多线进同一输入端口即混音。
  *   连线两类（颜色即语义）：
- *     绿线 = 用户创建的音频流 —— 可删除（悬停出「断开」按钮），点击 = 静音/恢复
- *     红线 = 系统默认音频流（应用默认输出 / 录音应用←声卡）—— 不可删除，点击 = 静音/恢复
+ *     绿线 = 用户创建的音频流 —— 可删除；琥珀线 = 系统默认音频流（应用默认输出 /
+ *     录音应用←声卡）—— 不可删除。交互统一：点击 = 选中，双击 = 静音/恢复，
+ *     悬停浮层与右键菜单提供 静音/断开；红色只保留给录音与削波指示。
  *   混音器：唯一输出端口；每个输入端口一条音量；只有输出侧有能量条。
  *   电平条只出现在有数据来源的节点（麦克风等纯源不显示）。
  *   DSP 全部在 Swift 音频核内执行；JS 只负责图编辑与实时展示；
@@ -20,7 +21,7 @@ import { t, setLang } from './i18n.js';
 import { $, $$, esc } from './lib/dom.js';
 import { api } from './lib/net.js';
 import { ICON, kindIcon, tiny } from './lib/icons.js';
-import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_STEP } from './lib/zoom.js';
+import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_STEP, ZOOM_MIN } from './lib/zoom.js';
 import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } from './lib/place.js';
 
 const state = {
@@ -40,6 +41,7 @@ const state = {
   vdevices: { driver: false, devices: [] },
   plugins: null, // /api/plugins 扫描结果：{plugins: [...], error} | null=未加载
   perms: null, // /api/permissions：{available, mic, audioCapture}
+  addAt: null, // 右键「在这里添加节点」的期望落点（field 坐标；placeVisible 一次性消费）
 };
 
 /* ---------------- 客户端设置（localStorage 持久化） ---------------- */
@@ -116,6 +118,9 @@ function applyLang() {
   $('#zoom-in')?.setAttribute('aria-label', t('canvas.zoomIn'));
   $('#zoom-in')?.setAttribute('title', t('canvas.zoomIn'));
   $('#zoom-level')?.setAttribute('title', t('canvas.zoomReset'));
+  const fitBtn = $('#zoom-fit'), arrBtn = $('#arrange-btn');
+  if (fitBtn) { fitBtn.innerHTML = tiny(ICON.fit, 13); fitBtn.title = t('canvas.fit'); fitBtn.setAttribute('aria-label', t('canvas.fit')); }
+  if (arrBtn) { arrBtn.innerHTML = tiny(ICON.layout, 13); arrBtn.title = t('canvas.arrange'); arrBtn.setAttribute('aria-label', t('canvas.arrange')); }
 }
 
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
@@ -157,6 +162,31 @@ const METER_BUS = {
   plugin: 'out',
   device: 'in',
 };
+
+/* ---------------- 应用真实图标（/api/apps/icon，daemon 从 .app bundle 提取） ---------------- */
+
+/** 已确认取不到图标的应用名（404 一次即记住）：卡片重建不再反复请求。 */
+const appIconFailed = new Set();
+
+/** 应用图标 <img>：叠在通用类型图形上，加载成功才显示（.app-icon-loaded），
+ *  失败自移除并记名回退通用图形 —— 密闭测试环境（假应用）天然走回退路径。
+ *  不用 loading="lazy"：图标在加载成功前 display:none（无布局盒），懒加载永不触发。 */
+const appIconImg = (name) =>
+  name && !appIconFailed.has(name)
+    ? `<img class="app-icon" src="/api/apps/icon?name=${encodeURIComponent(name)}" alt="" data-name="${esc(name)}" />`
+    : '';
+
+// load/error 不冒泡 —— 捕获阶段委托（卡片经 NodePool 增删，逐元素绑定会漏）
+document.addEventListener('load', (e) => {
+  if (e.target.matches?.('img.app-icon')) e.target.closest('.card-icon, .pi-icon')?.classList.add('app-icon-loaded');
+}, true);
+document.addEventListener('error', (e) => {
+  if (e.target.matches?.('img.app-icon')) {
+    appIconFailed.add(e.target.dataset.name || '');
+    e.target.closest('.card-icon, .pi-icon')?.classList.remove('app-icon-loaded');
+    e.target.remove();
+  }
+}, true);
 
 /* ---------------- api / toast / modal ---------------- */
 
@@ -359,8 +389,13 @@ function placeFree(p, x, y, selfId = null) {
 }
 
 /** 优先落在画布当前可视区内（列按距视口中心由近及远扫描，新节点落在用户视野中央而非边缘）；
- *  可视区放不下回退泳道规则。 */
+ *  可视区放不下回退泳道规则。右键「在这里添加节点」时优先落在右键点附近（state.addAt）。 */
 function placeVisible(p, laneX, laneY, selfId = null) {
+  if (state.addAt) {
+    const at = state.addAt;
+    state.addAt = null; // 一次性消费：只有紧随右键的这一次添加落在右键点
+    return findFreeSpot(at.x, at.y, nodeRects(p, selfId ? [selfId] : []), { w: 230, h: 200 });
+  }
   const sc = $('#canvas-scroll');
   const field = $('#field');
   const size = { w: 230, h: 200 };
@@ -471,7 +506,7 @@ function afterRender() {
 
 /* ---------------- 选中（多选：点击 / Shift 加选 / 空白框选）+ Delete 批删 ---------------- */
 
-let selection = { nodes: new Set(), edges: new Set() }; // 用户节点与用户连线（红线系统流不可选删）
+let selection = { nodes: new Set(), edges: new Set() }; // 用户节点与用户连线（琥珀系统流不可选删）
 let marqueeConsumedClick = false; // 框选收尾产生的 click 不再触发“点空白清空选中”
 
 function setSelection(sel) {
@@ -605,6 +640,9 @@ async function handleShellCommand(cmd) {
     case 'zoom-in': setZoom(canvasZoom + ZOOM_STEP); break;
     case 'zoom-out': setZoom(canvasZoom - ZOOM_STEP); break;
     case 'zoom-reset': setZoom(1); break;
+    case 'zoom-fit': zoomToFit(); break;
+    case 'arrange': autoArrange(); break;
+    case 'shortcuts': openShortcutsDialog(); break;
   }
 }
 
@@ -808,6 +846,132 @@ function minimapNavigate(e) {
 
 /* 画布缩放 → web/lib/zoom.js（live binding：canvasZoom/setZoom/applyZoomDom/bindZoomWheel） */
 
+/** 适配窗口（⌘1 / 控件按钮）：缩放并滚动到「全部节点收入视口」（上限 100%，下限 ZOOM_MIN）。 */
+function zoomToFit() {
+  const p = selectedProfile();
+  const sc = $('#canvas-scroll');
+  if (!p || !sc) return;
+  const nodes = visibleNodes(p);
+  if (!nodes.length) { setZoom(1); return; }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of nodes) {
+    const pos = nodePos(p, n);
+    const s = nodeSize(n);
+    x0 = Math.min(x0, pos.x); y0 = Math.min(y0, pos.y);
+    x1 = Math.max(x1, pos.x + s.w); y1 = Math.max(y1, pos.y + s.h);
+  }
+  const PAD = 48;
+  const z = Math.max(ZOOM_MIN, Math.min(1,
+    sc.clientWidth / (x1 - x0 + PAD * 2),
+    sc.clientHeight / (y1 - y0 + PAD * 2)));
+  setZoom(z);
+  sc.scrollLeft = Math.max(0, ((x0 + x1) / 2) * canvasZoom - sc.clientWidth / 2);
+  sc.scrollTop = Math.max(0, ((y0 + y1) / 2) * canvasZoom - sc.clientHeight / 2);
+  drawFlows();
+  updateMinimap();
+}
+
+/* ---------------- 一键整理：按信号流向分层排列（拓扑最长路径 + 重心排序减少交叉） ---------------- */
+
+async function autoArrange() {
+  const p = selectedProfile();
+  if (!p) return;
+  const nodes = visibleNodes(p);
+  if (nodes.length < 2) return;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const preds = new Map(nodes.map((n) => [n.id, new Set()]));
+  const succs = new Map(nodes.map((n) => [n.id, new Set()]));
+  for (const e of p.edges) {
+    if (byId.has(e.from.node) && byId.has(e.to.node) && e.from.node !== e.to.node) {
+      succs.get(e.from.node).add(e.to.node);
+      preds.get(e.to.node).add(e.from.node);
+    }
+  }
+  // 分层 = 最长上游路径（引擎拒绝回路，图必为 DAG；seen 仅防御性护栏）
+  const layer = new Map();
+  const depth = (id, seen) => {
+    if (layer.has(id)) return layer.get(id);
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    let d = 0;
+    for (const q of preds.get(id)) d = Math.max(d, depth(q, seen) + 1);
+    layer.set(id, d);
+    return d;
+  };
+  for (const n of nodes) depth(n.id, new Set());
+  let maxL = 0;
+  for (const v of layer.values()) maxL = Math.max(maxL, v);
+  // 无连线的孤立节点按类型归位：源靠左、处理居中、输出靠右（与泳道初始布局一致）
+  for (const n of nodes) {
+    if (preds.get(n.id).size || succs.get(n.id).size) continue;
+    layer.set(n.id, n.type === 'source' ? 0
+      : (n.type === 'output' || n.type === 'soundcard') ? Math.max(maxL, 2)
+      : Math.max(1, Math.round(maxL / 2)));
+  }
+  maxL = 0;
+  for (const v of layer.values()) maxL = Math.max(maxL, v);
+  const cols = Array.from({ length: maxL + 1 }, () => []);
+  for (const n of nodes) cols[layer.get(n.id)].push(n);
+  // 列内排序：从当前 y 序出发（稳定），两轮重心（barycenter）往复减少连线交叉
+  const order = new Map();
+  cols.forEach((col) => col.sort((a, b) => (a.y ?? 0) - (b.y ?? 0)).forEach((n, i) => order.set(n.id, i)));
+  const bary = (n, rel) => {
+    const arr = [...rel.get(n.id)].map((id) => order.get(id)).filter((v) => v !== undefined);
+    return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : order.get(n.id);
+  };
+  const barySort = (col, rel) => {
+    col.sort((a, b) => bary(a, rel) - bary(b, rel) || (a.y ?? 0) - (b.y ?? 0));
+    col.forEach((n, i) => order.set(n.id, i));
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (let c = 1; c < cols.length; c++) barySort(cols[c], preds);
+    for (let c = cols.length - 2; c >= 0; c--) barySort(cols[c], succs);
+  }
+  // 坐标：列宽 = 列内最宽节点 + 走线间距；列内纵向堆叠、整列垂直居中
+  const GAP_X = 120, GAP_Y = 28, X0 = 36, Y0 = 36;
+  const sizes = new Map(nodes.map((n) => [n.id, nodeSize(n)]));
+  const colH = cols.map((col) => col.reduce((a, n) => a + sizes.get(n.id).h, 0) + GAP_Y * Math.max(0, col.length - 1));
+  const maxH = Math.max(...colH);
+  const moves = [];
+  let x = X0;
+  cols.forEach((col, ci) => {
+    if (!col.length) return;
+    const w = Math.max(...col.map((n) => sizes.get(n.id).w));
+    let y = Y0 + Math.max(0, (maxH - colH[ci]) / 2);
+    for (const n of col) {
+      moves.push({ id: n.id, x: Math.round(x), y: Math.round(y) });
+      y += sizes.get(n.id).h + GAP_Y;
+    }
+    x += w + GAP_X;
+  });
+  const changed = moves.filter((m) => { const n = byId.get(m.id); return n.x !== m.x || n.y !== m.y; });
+  if (!changed.length) { zoomToFit(); return; }
+  // 本地即落位（.nudge 过渡动画），连线随过渡逐帧跟绘；动画期间抑制重渲染，
+  // 随后批量持久化（服务端 600ms 内的移动合并为一步撤销 —— ⌘Z 一次全部还原）
+  interactingUntil = Date.now() + 420;
+  for (const m of changed) {
+    const n = byId.get(m.id);
+    n.x = m.x; n.y = m.y;
+    const el = $(`.card[data-node="${m.id}"], .pnode[data-node="${m.id}"]`);
+    if (el) {
+      el.classList.add('nudge');
+      el.style.left = `${m.x}px`;
+      el.style.top = `${m.y}px`;
+      setTimeout(() => el.classList.remove('nudge'), 280);
+    }
+  }
+  const t0 = performance.now();
+  const tick = () => {
+    drawFlows();
+    if (performance.now() - t0 < 320) requestAnimationFrame(tick);
+    else { updateMinimap(); zoomToFit(); }
+  };
+  requestAnimationFrame(tick);
+  toast(t('toast.arranged') + ' <kbd>⌘Z</kbd>');
+  await Promise.all(changed.map((m) =>
+    api('PATCH', `/api/profiles/${p.id}/nodes/${m.id}`, { x: m.x, y: m.y }).catch(() => {})));
+}
+
 function renderTopbar() {
   renderProfileActions();
   renderProfileCapsule();
@@ -981,9 +1145,11 @@ function nodeHeadHtml(node, icon, title, badge = '') {
     <button class="btn icon danger ghost nh-close" data-action="rm-node" data-node="${node.id}"
       aria-label="${t('node.remove')}" title="${t('node.remove')}">${tiny(ICON.x, 12)}</button>`;
   }
+  // 应用节点：通用图形上叠真实应用图标（加载成功才显示，失败回退 —— 见 appIconImg）
+  const iconInner = node.kind === 'application' ? icon + appIconImg(node.ref?.name) : icon;
   return `
   <div class="node-head" data-drag title="${t('node.dragHint')}">
-    <span class="card-icon">${icon}</span>
+    <span class="card-icon">${iconInner}</span>
     <span class="node-title" title="${esc(title)}">${esc(title)}</span>
     ${badge}
     ${action}
@@ -996,11 +1162,12 @@ function meterHtml(node, bars = 2, title) {
   const bus = METER_BUS[node.kind];
   if (!bus) return '';
   const tip = title || t('node.level');
+  // aria-label 而非 title：悬停读数由 #meter-tip 提供实时 dBFS，原生 tooltip 会与其打架
   if (bars === 1) {
-    return `<div class="card-meter single" title="${tip}"><i data-meter="nd-${node.id}"></i><span class="peak" data-peak="nd-${node.id}"></span></div>`;
+    return `<div class="card-meter single" aria-label="${tip}"><i data-meter="nd-${node.id}"></i><span class="peak" data-peak="nd-${node.id}"></span></div>`;
   }
   return `
-    <div class="card-meter dual" title="${tip}">
+    <div class="card-meter dual" aria-label="${tip}">
       <span class="dm"><i data-meter="nd-${node.id}-L"></i><span class="peak" data-peak="nd-${node.id}-L"></span></span>
       <span class="dm"><i data-meter="nd-${node.id}-R"></i><span class="peak" data-peak="nd-${node.id}-R"></span></span>
     </div>`;
@@ -1012,7 +1179,7 @@ function volRowHtml({ vol, muted, ariaName, muteTitle, volAttrs, muteAttrs }) {
   return `
   <div class="vol-row">
     <div class="vol">
-      <input type="range" min="0" max="100" value="${pct(vol)}" ${volAttrs}
+      <input type="range" min="0" max="100" value="${pct(vol)}" ${volAttrs} data-default="100"
         style="--fill:${pct(vol)}%" ${muted ? 'disabled' : ''} aria-label="${esc(t('node.volume', { name: ariaName || '' }))}" />
       <span class="vol-val">${pct(vol)}%</span>
     </div>
@@ -1038,14 +1205,14 @@ function sourceCardHtml(n, p) {
   if (app) {
     const origOn = n.ref.muteOriginal !== true;
     const playing = !!appInfo?.playing;
-    // 录音中的应用：输入端口 = 实际录音声道（系统录音链路红线的锚点，不可手动连线）
+    // 录音中的应用：输入端口 = 实际录音声道（系统录音链路琥珀线的锚点，不可手动连线）
     const recInfo = appInfo?.recording ? ((appInfo.inputDeviceInfo || [])[0] ?? null) : null;
     const recCh = Math.min(recInfo?.channels || 2, MAX_GUI_PORTS);
     const recPorts = recInfo ? `<div class="ports pr-in">${Array.from({ length: Math.max(1, recCh) }, (_, ch) => `
       <span class="port orig rec dir-in" data-recport="${n.id}:${ch}" title="${t('app.recPort', { n: ch + 1 })}">
         <span class="pd"></span><span class="pl">${ch + 1}</span>
       </span>`).join('')}</div>` : '';
-    // 默认输出端口：播放中显示（开=红 / 关=灰）；无播放 = 无系统流 → 端口与连线隐藏。
+    // 默认输出端口：播放中显示（开=琥珀 / 关=灰）；无播放 = 无系统流 → 端口与连线隐藏。
     // 自动连线到输出设备，不支持手动连接。
     const origPorts = playing ? `<div class="ports pr-out">${[0, 1].map((ch) => `
       <span class="port orig dir-out ${origOn ? '' : 'off'}" data-origport="${n.id}:${ch}"
@@ -1089,14 +1256,15 @@ function sourceCardHtml(n, p) {
         title="${on ? t('tone.stopTitle') : t('tone.playTitle')}">${on ? ICON.stop : ICON.wave} ${on ? t('tone.stop') : t('tone.play')}</button>
     </div>
     <div class="filter-row">
-      <input type="range" min="20" max="20000" step="10" value="${freq}" data-action="tone-freq" data-node="${n.id}"
-        style="--fill:${(Math.log10(freq / 20) / 3 * 100).toFixed(0)}%" aria-label="${t('tone.freq')}" />
+      <input type="range" min="0" max="${FREQ_STEPS}" step="1" value="${freqToSlider(freq)}" data-action="tone-freq" data-node="${n.id}"
+        data-default="${freqToSlider(440)}" aria-valuetext="${freqText(freq)}Hz"
+        style="--fill:${(freqToSlider(freq) / FREQ_STEPS * 100).toFixed(0)}%" aria-label="${t('tone.freq')}" />
       <span class="fr-val">${freqText(freq)}</span>
     </div>
     <div class="vol-row">
       <div class="vol">
         <input type="range" min="0" max="100" value="${pct(amp)}" data-action="tone-amp" data-node="${n.id}"
-          style="--fill:${pct(amp)}%" aria-label="${t('tone.amp')}" />
+          data-default="85" style="--fill:${pct(amp)}%" aria-label="${t('tone.amp')}" />
         <span class="vol-val">${pct(amp)}%</span>
       </div>
     </div>
@@ -1178,7 +1346,7 @@ function soundcardCardHtml(n) {
         title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.x, 12)}</button>
     </div>` : '';
   const meterSide = (kind, title) => `
-    <div class="sc-meter" title="${title}">
+    <div class="sc-meter" aria-label="${title}">
       <span class="sc-tag">${title}</span>
       <span class="dm"><i data-meter="nd-${n.id}-${kind}-L"></i></span>
       <span class="dm"><i data-meter="nd-${n.id}-${kind}-R"></i></span>
@@ -1218,7 +1386,7 @@ function procNodeHtml(n) {
           <div class="mix-gain-row" data-port-row="${c}">
             <span class="mg-l">${n.inChannels <= 2 && c < 2 ? (c === 0 ? 'L' : 'R') : c + 1}</span>
             <input type="range" min="0" max="100" value="${pct(gains[c] ?? 1)}" data-action="mixgain" data-node="${n.id}" data-port="${c}"
-              style="--fill:${pct(gains[c] ?? 1)}%" aria-label="${t('mixer.gainAria', { n: c + 1 })}" />
+              data-default="100" style="--fill:${pct(gains[c] ?? 1)}%" aria-label="${t('mixer.gainAria', { n: c + 1 })}" />
             <span class="mg-v">${pct(gains[c] ?? 1)}%</span>
           </div>`).join('')}
       </div>`;
@@ -1232,8 +1400,9 @@ function procNodeHtml(n) {
           <option value="highpass" ${ft === 'highpass' ? 'selected' : ''}>${t('filter.highpass')}</option>
         </select>
         ${ft !== 'gain' ? `
-        <input type="range" min="20" max="20000" step="10" value="${n.params.freq ?? 1000}" data-action="filter-freq" data-node="${n.id}"
-          style="--fill:${((Math.log10((n.params.freq ?? 1000) / 20)) / 3 * 100).toFixed(0)}%" aria-label="${t('filter.freq')}" />
+        <input type="range" min="0" max="${FREQ_STEPS}" step="1" value="${freqToSlider(n.params.freq ?? 1000)}" data-action="filter-freq" data-node="${n.id}"
+          data-default="${freqToSlider(1000)}" aria-valuetext="${freqText(n.params.freq ?? 1000)}Hz"
+          style="--fill:${(freqToSlider(n.params.freq ?? 1000) / FREQ_STEPS * 100).toFixed(0)}%" aria-label="${t('filter.freq')}" />
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
   } else if (n.kind === 'plugin') {
@@ -1278,6 +1447,15 @@ function procNodeHtml(n) {
 function freqText(f) {
   return f >= 1000 ? `${(f / 1000).toFixed(1)}k` : `${Math.round(f)}`;
 }
+
+/* 频率滑杆 = 真对数刻度（20Hz–20kHz 映射滑杆 0–1000）：拇指位置与听感一致，低频段
+ * 不再挤在最左端不可调；--fill 与拇指自此同源（此前 fill 按对数、拇指按线性，两者错位）。 */
+const FREQ_STEPS = 1000;
+const freqToSlider = (f) => Math.round(Math.log10(Math.min(20000, Math.max(20, Number(f) || 20)) / 20) / 3 * FREQ_STEPS);
+const sliderToFreq = (v) => {
+  const f = 20 * Math.pow(10, (Number(v) / FREQ_STEPS) * 3);
+  return f < 100 ? Math.round(f * 10) / 10 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
+};
 
 /** 自动节点（服务端 AutoLife 管理，活动停止自动移除；用户连线即采纳=实线边框）。 */
 const isAutoNode = (n) => n.params?.origin === 'auto' && !n.params?.pinned;
@@ -1396,7 +1574,7 @@ async function autoWire(profileId, node) {
   }
 }
 
-/* ---------------- flows：绿线（用户路由） + 红线（系统默认音频流） ---------------- */
+/* ---------------- flows：绿线（用户路由） + 琥珀线（系统默认音频流） ---------------- */
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 let flowEls = {}; // key -> { g, path, glow, dot, len, phase, fromNode }
@@ -1449,11 +1627,11 @@ function drawFlows() {
   const p = selectedProfile();
   if (!p) { pruneFlows(alive); return; }
   const byId = new Map(p.nodes.map((n) => [n.id, n]));
-  // 未生效配置不编译进核 —— 其用户连线一律无流（虚线待命）；红线是系统默认流
+  // 未生效配置不编译进核 —— 其用户连线一律无流（虚线待命）；琥珀线是系统默认流
   // （应用默认输出/系统录音），与配置是否生效无关，按实际播放/录音状态绘制。
   const live = isActive(p) ? computeLive(p, byId) : new Map();
 
-  // 绿线：用户创建的音频流（profile.edges）。点击 = 静音/恢复；悬停 = 断开按钮。
+  // 绿线：用户创建的音频流（profile.edges）。点击 = 选中，双击 = 静音/恢复；悬停 = 操作浮层。
   // 流存在（上游 live 且未静音）= 实线 + 动画（有信号着色，0 数据灰）；无流 = 虚线。
   for (const edge of p.edges) {
     const fromEl = portEl(edge.from.node, 'out', edge.from.ch);
@@ -1466,12 +1644,12 @@ function drawFlows() {
     const edgeMuted = edge.muted === true;
     // 源节点静音（含设备系统静音）= 0 数据流：连线同色变浅（实线/虚线、动画保持）
     const nodeMuted = isNodeMuted(fromNode);
-    const label = fromNode && toNode
-      ? t(edgeMuted ? 'flow.userUnmute' : 'flow.userMute', {
+    const label = (fromNode && toNode
+      ? t('flow.user', {
           a: nodeLabel(fromNode), ch: portLabel(outPorts(fromNode), edge.from.ch),
           b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
         })
-      : t('flow.fallback');
+      : t('flow.fallback')) + (edgeMuted || nodeMuted ? t('flow.mutedSuffix') : '');
     upsertFlow(edge.id, {
       type: 'user', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted: edgeMuted || nodeMuted,
@@ -1480,9 +1658,9 @@ function drawFlows() {
     alive.add(edge.id);
   }
 
-  // 红线（系统默认音频流，不可删除；默认输出端口自动连接，不支持手动）：
+  // 琥珀线（系统默认音频流，不可删除；默认输出端口自动连接，不支持手动）：
   // 1) 正在播放的应用 → 从默认输出端口（上层）到其实际播放去向设备节点（outputDeviceInfo；
-  //    无归因则系统默认输出）。着色依据开关状态：开 = 红 / 关 = 灰（0 数据），动画照常。
+  //    无归因则系统默认输出）。着色依据开关状态：开 = 琥珀 / 关 = 灰（0 数据），动画照常。
   //    未播放 = 无系统流 → 端口与连线隐藏。
   // 目标设备节点解析：输出表或声卡表（虚拟双向设备 = soundcard 合一节点）
   const cardEntryByHw = (hwId) => (state.physical.cards || []).find((x) => String(x.hwId) === String(hwId));
@@ -1517,7 +1695,7 @@ function drawFlows() {
         const b = centerOf(toEl, base);
         upsertFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
-          label: t(origOn ? 'flow.vsysOn' : 'flow.vsysOff', { app: n.ref.name, dev: tNode.ref.name }),
+          label: t('flow.vsys', { app: n.ref.name, dev: tNode.ref.name }) + (origOn ? '' : t('flow.mutedSuffix')),
           from: n.id, to: tNode.id, muted: !origOn, stream: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
         alive.add(`vsys-${n.id}-${tNode.id}-${ch}`);
@@ -1525,8 +1703,8 @@ function drawFlows() {
     }
   }
 
-  // 2) 输入设备 ⇢ 正在录音的应用（系统录音链路，系统真实路径）。点击 = 静音/恢复该声卡输入。
-  //    应用节点无输入端口（直连送音不可实现已禁用）—— 红线锚定到卡片左缘（下层区域）。
+  // 2) 输入设备 ⇢ 正在录音的应用（系统录音链路，系统真实路径）。双击/浮层/右键 = 静音该声卡输入。
+  //    应用节点无输入端口（直连送音不可实现已禁用）—— 琥珀线锚定到卡片左缘（下层区域）。
   const appAnchor = (nodeId) => {
     const card = $(`.card[data-node="${nodeId}"]`);
     if (!card) return null;
@@ -1559,10 +1737,10 @@ function drawFlows() {
         const c1 = centerOf(fromEl, base);
         upsertFlow(`live-${a.pid}-${info.id}-${ch}`, {
           type: 'live', x1: c1.x, y1: c1.y, x2: anchor.x, y2: anchor.y, svg,
-          label: t(muted ? 'flow.liveOff' : 'flow.liveOn', {
+          label: t('flow.live', {
             app: a.name, dev: info.name,
-            ch: muted || !info.channels ? '' : t('flow.chInfo', { n: info.channels, rate: freqText(info.rate) }),
-          }),
+            ch: info.channels ? t('flow.chInfo', { n: info.channels, rate: freqText(info.rate) }) : '',
+          }) + (muted ? t('flow.mutedSuffix') : ''),
           from: devNode.id, to: appNode.id, muted, hwId: info.id, stream: true,
           syncKey: `live-${a.pid}-${info.id}`,
         });
@@ -1676,7 +1854,7 @@ function upsertFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = 
   };
 }
 
-/** 移除本轮不存在的连线（Profile 切换/边删除/红线消失）。 */
+/** 移除本轮不存在的连线（Profile 切换/边删除/系统流消失）。 */
 function pruneFlows(aliveKeys) {
   for (const [key, { g }] of edgePool) {
     if (!aliveKeys.has(key)) { g.remove(); edgePool.delete(key); delete flowEls[key]; }
@@ -1694,14 +1872,15 @@ function markConnectedPorts() {
   }
 }
 
-/* hover 连线：高亮两端卡片 + 浮动标签（用户连线附「断开」按钮） */
-let hoverEdgeId = null;
+/* hover 连线：高亮两端卡片 + 压暗无关连线（聚焦模式）+ 浮动操作条（静音；用户连线另有「断开」） */
+let hoverFlow = null; // { type, edgeId, hwId, from } —— tooltip 按钮/双击静音的目标
 function activateFlow(hitEl) {
   const g = hitEl.closest('.flow-g');
   const svg = $('#flow-svg');
   if (!svg || !g) return;
   $$('.flow-g', svg).forEach((x) => x.classList.remove('hovered'));
   g.classList.add('hovered');
+  svg.classList.add('flow-focus'); // 其余连线压暗 —— 交叉密集时看清当前这一条
   $$('.card.highlight, .pnode.highlight').forEach((c) => c.classList.remove('highlight'));
   $(`.card[data-node="${g.dataset.from}"]`)?.classList.add('highlight');
   $(`.pnode[data-node="${g.dataset.from}"]`)?.classList.add('highlight');
@@ -1716,15 +1895,18 @@ function activateFlow(hitEl) {
     tip.className = 'flow-tip';
     tip.setAttribute('role', 'tooltip');
     document.body.appendChild(tip);
-    // 鼠标移入 tooltip（去点「断开」）时保持显示；移出才隐藏
+    // 鼠标移入 tooltip（去点「静音/断开」）时保持显示；移出才隐藏
     tip.addEventListener('mouseenter', () => clearTimeout(tip._hideT));
     tip.addEventListener('mouseleave', () => hideTipSoon(tip, 0));
   }
   clearTimeout(tip._hideT);
   const isUser = g.dataset.flowType === 'user';
-  hoverEdgeId = isUser ? g.dataset.edgeId : null;
-  tip.innerHTML = `<span class="tip-text">${esc(g.dataset.label)}</span>${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}`;
-  tip.classList.toggle('with-action', isUser);
+  const muted = g.dataset.muted === '1';
+  hoverFlow = { type: g.dataset.flowType, edgeId: g.dataset.edgeId || null, hwId: g.dataset.hwId || '', from: g.dataset.from || '' };
+  tip.innerHTML = `<span class="tip-text">${esc(g.dataset.label)}</span>
+    <button class="tip-act" data-tip-mute aria-label="${muted ? t('flow.unmute') : t('flow.mute')}" title="${muted ? t('flow.unmute') : t('flow.mute')}">${tiny(muted ? ICON.speaker : ICON.speakerOff, 12)}</button>
+    ${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}`;
+  tip.classList.add('with-action');
   tip.style.display = 'flex';
   const r = hitEl.getBoundingClientRect();
   tip.style.left = Math.min(window.innerWidth - 260, r.left + r.width / 2) + 'px';
@@ -1734,14 +1916,15 @@ function hideTipSoon(tip, ms = 140) {
   clearTimeout(tip._hideT);
   tip._hideT = setTimeout(() => {
     tip.style.display = 'none';
-    hoverEdgeId = null; // tooltip 真正隐藏时才清除断开目标
+    hoverFlow = null; // tooltip 真正隐藏时才清除操作目标
   }, ms);
 }
 function deactivateFlows({ immediate = false } = {}) {
   $$('.flow-g').forEach((x) => x.classList.remove('hovered'));
+  $('#flow-svg')?.classList.remove('flow-focus');
   $$('.card.highlight, .pnode.highlight').forEach((c) => c.classList.remove('highlight'));
   const tip = $('#flow-tip');
-  // 延迟隐藏：给鼠标从连线移到「断开」按钮的时间（tooltip mouseenter 会取消）
+  // 延迟隐藏：给鼠标从连线移到「静音/断开」按钮的时间（tooltip mouseenter 会取消）
   if (tip) {
     if (immediate) {
       clearTimeout(tip._hideT);
@@ -1751,7 +1934,7 @@ function deactivateFlows({ immediate = false } = {}) {
       return;
     }
   }
-  hoverEdgeId = null;
+  hoverFlow = null;
 }
 document.addEventListener('mouseover', (e) => {
   const hit = e.target.closest?.('.flow-hit');
@@ -1765,10 +1948,41 @@ document.addEventListener('focusin', (e) => {
   if (hit) activateFlow(hit);
 });
 document.addEventListener('focusout', (e) => {
-  // 焦点移入 tooltip（键盘去按「断开」）时保持显示 —— 无条件隐藏会让断开按钮
+  // 焦点移入 tooltip（键盘去按「静音/断开」）时保持显示 —— 无条件隐藏会让操作按钮
   // 对键盘永不可达（audit F4 连带）
   if (e.target.closest?.('.flow-hit') && !e.relatedTarget?.closest?.('#flow-tip')) deactivateFlows();
 });
+
+/** 连线静音/恢复的唯一入口（双击连线 / 悬停浮层按钮 / 右键菜单共用）。
+ *  user = 边级 muted；vsys = 应用默认输出开关；live = 该声卡输入的系统静音。 */
+async function toggleFlowMute(info) {
+  const p = selectedProfile();
+  if (!info || !p) return;
+  if (info.type === 'user') {
+    const edge = p.edges.find((x) => x.id === info.edgeId);
+    if (!edge) return;
+    const prev = !!edge.muted;
+    edge.muted = !prev; // 乐观更新（失败回滚；SSE 随后校准）
+    drawFlows();
+    await doAction(async () => {
+      await api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: edge.muted });
+      toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted')); // 成功才报（失败时只报错误）
+    }, { rollback: () => { edge.muted = prev; drawFlows(); } });
+  } else if (info.type === 'vsys') {
+    const node = p.nodes.find((n) => n.id === info.from);
+    if (node) await toggleOriginal(node); // 函数声明有提升，定义在下文
+  } else if (info.type === 'live') {
+    const hwId = Number(info.hwId);
+    const entry = (state.physical.inputs || []).find((x) => x.hwId === hwId);
+    const muted = !!entry?.inputMuted;
+    await doAction(async () => {
+      const res = await api('POST', '/api/devices/control', { hwId, scope: 'input', mute: !muted });
+      if (entry) entry.inputMuted = !!res.mute;
+      toast(res.mute ? t('toast.liveMuted') : t('toast.liveUnmuted'));
+      drawFlows(); // 即时反馈；SSE ambient 随后校准
+    });
+  }
+}
 
 /* ---------------- 端口连线交互：拖拽 或 点击-点击 ---------------- */
 
@@ -2016,7 +2230,7 @@ function marqueeHits(rect, fieldRect) {
     if (fx < rect.x + rect.w && rect.x < fx + r.width / canvasZoom && fy < rect.y + rect.h && rect.y < fy + r.height / canvasZoom) hits.nodes.add(el.dataset.node);
   }
   for (const g of $$('.flow-g')) {
-    if (g.dataset.flowType !== 'user') continue; // 红线系统流不可选删
+    if (g.dataset.flowType !== 'user') continue; // 琥珀系统流不可选删
     const bb = g.querySelector('.flow-path')?.getBBox();
     if (bb && bb.x < rect.x + rect.w && rect.x < bb.x + bb.width && bb.y < rect.y + rect.h && rect.y < bb.y + bb.height) hits.edges.add(g.dataset.edgeId);
   }
@@ -2098,14 +2312,12 @@ document.addEventListener('pointercancel', () => {
   if (dirty) render();
 });
 
-/* 双击节点标题重命名（应用节点除外 —— 其名称即路由键，改名会改绑应用） */
-document.addEventListener('dblclick', (e) => {
-  const title = e.target.closest?.('.node-title');
-  if (!title) return;
+/** 节点标题原位重命名（双击标题 / 右键菜单共用；应用节点除外 —— 其名称即路由键，改名会改绑应用）。 */
+function startRenameNode(node) {
   const p = selectedProfile();
-  const host = title.closest('.card, .pnode');
-  const node = p?.nodes.find((n) => n.id === host?.dataset.node);
-  if (!node || node.kind === 'application') return;
+  if (!p || !node || node.kind === 'application') return;
+  const title = $(`.card[data-node="${node.id}"] .node-title, .pnode[data-node="${node.id}"] .node-title`);
+  if (!title) return;
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'pnode-title-input';
@@ -2127,7 +2339,301 @@ document.addEventListener('dblclick', (e) => {
     if (ev.key === 'Enter') input.blur();
     if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; render(); }
   });
+}
+
+/* 双击：连线 = 静音/恢复；带默认值的滑杆 = 恢复默认；节点标题 = 重命名 */
+document.addEventListener('dblclick', (e) => {
+  const hit = e.target.closest?.('.flow-hit');
+  if (hit) {
+    const g = hit.closest('.flow-g');
+    if (g) toggleFlowMute({ type: g.dataset.flowType, edgeId: g.dataset.edgeId || null, hwId: g.dataset.hwId || '', from: g.dataset.from || '' });
+    return;
+  }
+  const range = e.target.closest?.('input[type="range"]');
+  if (range && range.dataset.default !== undefined && !range.disabled) {
+    range.value = range.dataset.default;
+    range.dispatchEvent(new Event('input', { bubbles: true })); // 与拖动同一条更新/PATCH 路径
+    return;
+  }
+  const title = e.target.closest?.('.node-title');
+  if (!title) return;
+  const p = selectedProfile();
+  const host = title.closest('.card, .pnode');
+  startRenameNode(p?.nodes.find((n) => n.id === host?.dataset.node));
 });
+
+/* ---------------- 选择批操作：全选（⌘A）/ 静音切换（M） ---------------- */
+
+function selectAllCanvas() {
+  const p = selectedProfile();
+  if (!p) return;
+  setSelection({ nodes: new Set(visibleNodes(p).map((n) => n.id)), edges: new Set(p.edges.map((x) => x.id)) });
+}
+
+/** M：静音/恢复所选（可静音节点 + 用户连线）。任一未静音 → 全部静音，否则全部恢复。
+ *  设备类节点的静音是系统级开关，不纳入批量（防误伤系统设置），走节点按钮/右键菜单。 */
+const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin'];
+async function toggleSelectionMute() {
+  const p = selectedProfile();
+  if (!p) return;
+  const nodes = [...selection.nodes].map((id) => p.nodes.find((n) => n.id === id)).filter((n) => n && PARAM_MUTE_KINDS.includes(n.kind));
+  const edges = [...selection.edges].map((id) => p.edges.find((x) => x.id === id)).filter(Boolean);
+  if (!nodes.length && !edges.length) return;
+  const target = nodes.some((n) => !n.params?.muted) || edges.some((x) => !x.muted);
+  nodes.forEach((n) => { n.params.muted = target; }); // 乐观更新；SSE 快照随后校准
+  edges.forEach((x) => { x.muted = target; });
+  render();
+  drawFlows();
+  await doAction(async () => {
+    for (const n of nodes) await api('PATCH', `/api/profiles/${p.id}/nodes/${n.id}`, { muted: target });
+    for (const x of edges) await api('PATCH', `/api/profiles/${p.id}/edges/${x.id}`, { muted: target });
+    toast(t(target ? 'toast.mutedSel' : 'toast.unmutedSel', { n: nodes.length + edges.length }));
+  });
+}
+
+/* ---------------- 右键菜单（节点 / 连线 / 画布空白） ---------------- */
+
+let ctxMenu = null; // { el, opener }
+
+function closeContextMenu() {
+  if (!ctxMenu) return;
+  ctxMenu.el.remove();
+  if (ctxMenu.opener?.isConnected) ctxMenu.opener.focus?.();
+  ctxMenu = null;
+}
+
+/** 通用右键菜单：items = [{icon, label, kbd, danger, disabled, action}, 'sep', …]（假值项自动滤除）。
+ *  键盘：↑/↓ 循环、Enter 执行、Esc 关闭；点击菜单外任意处 / 窗口失焦关闭。 */
+function openContextMenu(x, y, items, ariaLabel) {
+  closeContextMenu();
+  deactivateFlows({ immediate: true });
+  const list = items.filter((it) => it === 'sep' || it);
+  if (!list.some((it) => it !== 'sep')) return;
+  const el = document.createElement('div');
+  el.className = 'ctx-menu';
+  el.setAttribute('role', 'menu');
+  el.setAttribute('aria-label', ariaLabel || t('ctx.menuAria'));
+  el.tabIndex = -1;
+  el.innerHTML = list.map((it, i) => it === 'sep'
+    ? '<div class="cm-sep" role="separator"></div>'
+    : `<button class="cm-item${it.danger ? ' danger' : ''}" role="menuitem" data-i="${i}" ${it.disabled ? 'disabled' : ''}>
+        <span class="cm-ico">${it.icon || ''}</span><span class="cm-label">${esc(it.label)}</span>${it.kbd ? `<kbd>${esc(it.kbd)}</kbd>` : ''}
+      </button>`).join('');
+  document.body.appendChild(el);
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + 'px';
+  el.style.top = Math.max(8, y + h > window.innerHeight - 8 ? y - h : y) + 'px';
+  ctxMenu = { el, opener: document.activeElement };
+  el.focus();
+  el.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.cm-item');
+    if (!btn || btn.disabled) return;
+    e.stopPropagation(); // 不落入全局 click 分发器（防「点空白清选中」误伤）
+    const it = list[Number(btn.dataset.i)];
+    closeContextMenu();
+    if (it?.action) await it.action();
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeContextMenu(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const focusables = $$('.cm-item:not([disabled])', el);
+      if (!focusables.length) return;
+      const i = focusables.indexOf(document.activeElement);
+      focusables[(i + (e.key === 'ArrowDown' ? 1 : -1) + focusables.length + (i < 0 ? 1 : 0)) % focusables.length].focus();
+    }
+  });
+}
+document.addEventListener('pointerdown', (e) => {
+  if (ctxMenu && !e.target.closest('.ctx-menu')) closeContextMenu();
+}, true);
+window.addEventListener('blur', () => closeContextMenu());
+
+/** 设备类节点的系统静音信息（devmute 通道）；非设备节点返回 null（走 params.muted）。 */
+function nodeSysMute(node) {
+  if (node.kind === 'input') {
+    const e = (state.physical.inputs || []).find((x) => x.id === node.ref?.id);
+    return e ? { hwId: e.hwId, scope: 'input', muted: !!e.inputMuted } : null;
+  }
+  if (node.type === 'output') {
+    const e = (state.physical.outputs || []).find((x) => x.id === node.ref?.id);
+    return e ? { hwId: e.hwId, scope: 'output', muted: !!e.outMuted } : null;
+  }
+  if (node.type === 'soundcard') {
+    const e = (state.physical.cards || []).find((x) => (node.ref?.uid && x.uid === node.ref.uid) || x.id === node.ref?.id);
+    return e ? { hwId: e.hwId, scope: 'output', muted: !!e.outMuted } : null;
+  }
+  return null;
+}
+
+function openNodeMenu(e, card) {
+  const p = selectedProfile();
+  const node = p?.nodes.find((n) => n.id === card.dataset.node);
+  if (!node) return;
+  // 右键未选中的节点：先把选中切到它（Finder 惯例）；已在多选中则保持整组
+  if (!selection.nodes.has(node.id)) setSelection({ nodes: new Set([node.id]), edges: new Set() });
+  const elRef = { dataset: { node: node.id } }; // 复用既有 ACTIONS 处理器（只读 dataset）
+  if (selection.nodes.size + selection.edges.size > 1) {
+    const n = selection.nodes.size + selection.edges.size;
+    openContextMenu(e.clientX, e.clientY, [
+      { icon: tiny(ICON.speakerOff, 13), label: t('ctx.mute') + ' / ' + t('ctx.unmute'), kbd: 'M', action: () => toggleSelectionMute() },
+      { icon: tiny(ICON.plus, 13), label: t('ctx.dupSel'), kbd: '⌘D', action: () => duplicateSelection() },
+      'sep',
+      { icon: tiny(ICON.trash, 13), label: t('ctx.deleteSel', { n }), kbd: '⌫', danger: true, action: () => deleteSelection() },
+    ]);
+    return;
+  }
+  const sys = nodeSysMute(node);
+  const muted = sys ? sys.muted : !!node.params?.muted;
+  const canMute = !!sys || PARAM_MUTE_KINDS.includes(node.kind);
+  const pinnable = node.kind === 'input' || node.kind === 'application' || node.kind === 'device' || node.kind === 'soundcard';
+  openContextMenu(e.clientX, e.clientY, [
+    canMute && {
+      icon: tiny(muted ? ICON.speaker : ICON.speakerOff, 13),
+      label: sys ? t(muted ? 'ctx.sysUnmute' : 'ctx.sysMute') : t(muted ? 'ctx.unmute' : 'ctx.mute'),
+      kbd: sys ? '' : 'M',
+      action: () => sys
+        ? ACTIONS['devmute']({ dataset: { hwid: String(sys.hwId), scope: sys.scope } }, p)
+        : ACTIONS['mute'](elRef, p),
+    },
+    node.kind !== 'application' && { icon: tiny(ICON.pencil, 13), label: t('ctx.rename'), action: () => startRenameNode(node) },
+    node.type === 'processor' && { icon: tiny(ICON.plus, 13), label: t('ctx.duplicate'), kbd: '⌘D', action: () => duplicateSelection() },
+    node.kind === 'plugin' && {
+      icon: tiny(ICON.knobs, 13), label: t('ctx.params'),
+      action: () => { const b = $(`[data-action="plug-params"][data-node="${node.id}"]`); if (b) openPluginParamsPopover(node, b); },
+    },
+    node.kind === 'recorder' && {
+      icon: tiny(ICON.folder, 13), label: t('ctx.recFiles'),
+      action: () => { const b = $(`.pnode[data-node="${node.id}"] [data-action="rec-files"]`); if (b) openRecFilesPopover(b); },
+    },
+    pinnable && {
+      icon: tiny(node.params?.pinned ? ICON.pinOff : ICON.pin, 13),
+      label: t(node.params?.pinned ? 'ctx.unpin' : 'ctx.pin'),
+      action: () => ACTIONS['toggle-pin'](elRef, p),
+    },
+    'sep',
+    { icon: tiny(ICON.trash, 13), label: t('ctx.delete'), kbd: '⌫', danger: true, action: () => deleteSelection() },
+  ], nodeLabel(node));
+}
+
+function openFlowMenu(e, hit) {
+  const g = hit.closest('.flow-g');
+  if (!g) return;
+  const type = g.dataset.flowType;
+  const muted = g.dataset.muted === '1';
+  const info = { type, edgeId: g.dataset.edgeId || null, hwId: g.dataset.hwId || '', from: g.dataset.from || '' };
+  if (type === 'user' && !selection.edges.has(info.edgeId)) setSelection({ nodes: new Set(), edges: new Set([info.edgeId]) });
+  const muteLabel = type === 'vsys' ? t(muted ? 'ctx.origUnmute' : 'ctx.origMute')
+    : type === 'live' ? t(muted ? 'ctx.liveUnmute' : 'ctx.liveMute')
+    : t(muted ? 'ctx.unmute' : 'ctx.mute');
+  openContextMenu(e.clientX, e.clientY, [
+    { icon: tiny(muted ? ICON.speaker : ICON.speakerOff, 13), label: muteLabel, kbd: type === 'user' ? 'M' : '', action: () => toggleFlowMute(info) },
+    type === 'user' && 'sep',
+    type === 'user' && {
+      icon: tiny(ICON.x, 13), label: t('ctx.disconnect'), kbd: '⌫', danger: true,
+      action: async () => {
+        const p = selectedProfile();
+        const edge = p?.edges.find((x) => x.id === info.edgeId);
+        if (edge && p) {
+          await doAction(async () => {
+            await api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`);
+            toast(t('toast.disconnected'));
+          });
+        }
+      },
+    },
+  ], g.dataset.label || t('flow.conn'));
+}
+
+function openCanvasMenu(e) {
+  const p = selectedProfile();
+  const field = $('#field');
+  const fr = field?.getBoundingClientRect();
+  const at = fr ? { x: Math.max(0, (e.clientX - fr.left) / canvasZoom), y: Math.max(0, (e.clientY - fr.top) / canvasZoom) } : null;
+  openContextMenu(e.clientX, e.clientY, [
+    {
+      icon: tiny(ICON.plus, 13), label: t('ctx.addHere'),
+      action: () => { state.addAt = at; openAddPopover('[data-action="open-add"]', undefined, { x: e.clientX, y: e.clientY }); },
+    },
+    'sep',
+    { icon: tiny(ICON.layout, 13), label: t('ctx.arrange'), disabled: !p || visibleNodes(p).length < 2, action: () => autoArrange() },
+    { icon: tiny(ICON.fit, 13), label: t('ctx.fit'), kbd: '⌘1', action: () => zoomToFit() },
+    { label: t('ctx.zoom100'), kbd: '⌘0', action: () => setZoom(1) },
+    'sep',
+    { label: t('ctx.selectAll'), kbd: '⌘A', disabled: !p, action: () => selectAllCanvas() },
+    { icon: tiny(ICON.keyboard, 13), label: t('ctx.shortcuts'), kbd: '?', action: () => openShortcutsDialog() },
+  ]);
+}
+
+document.addEventListener('contextmenu', (e) => {
+  // 文本输入保留系统菜单；节点 / 连线 / 画布空白接管为快捷菜单
+  if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  const hit = e.target.closest?.('.flow-hit');
+  const card = e.target.closest?.('.card, .pnode');
+  const inCanvas = e.target.closest?.('#canvas-scroll');
+  if (!hit && !card && !inCanvas) return; // 顶栏/弹层等区域不接管
+  e.preventDefault();
+  if (!selectedProfile()) return;
+  if (hit) openFlowMenu(e, hit);
+  else if (card) openNodeMenu(e, card);
+  else openCanvasMenu(e);
+});
+
+/* ---------------- 键盘快捷键速查（? / ⌘/ / 设置·关于 / 画布右键） ---------------- */
+
+function openShortcutsDialog() {
+  const layer = $('#modal-layer');
+  if (!layer) return;
+  const opener = document.activeElement;
+  const row = (label, keys) => `<div class="sk-row"><span>${label}</span><span class="sk-keys">${keys.map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`;
+  const group = (titleKey, rows) => `<div class="sk-group"><h4>${t(titleKey)}</h4>${rows.join('')}</div>`;
+  layer.setAttribute('aria-hidden', 'false');
+  layer.innerHTML = `
+    <div class="modal shortcuts" role="dialog" aria-modal="true" aria-label="${t('sk.title')}">
+      <h3>${tiny(ICON.keyboard, 15)} ${t('sk.title')}<button class="btn icon ghost sk-close" aria-label="${t('common.close')}">${tiny(ICON.x, 13)}</button></h3>
+      <div class="sk-grid">
+        ${group('sk.gCanvas', [
+          row(t('sk.zoom'), ['⌘ +', '⌘ −', '⌘ 0']),
+          row(t('sk.fit'), ['⌘ 1']),
+          row(t('sk.wheelZoom'), [t('sk.kWheel')]),
+          row(t('sk.search'), ['⌘ F']),
+          row(t('sk.ctxMenu'), [t('sk.kRightClick')]),
+        ])}
+        ${group('sk.gEdit', [
+          row(t('sk.undo'), ['⌘ Z', '⇧⌘ Z']),
+          row(t('sk.selAll'), ['⌘ A']),
+          row(t('sk.marquee'), [t('sk.kDragBlank')]),
+          row(t('sk.addSel'), [t('sk.kShiftClick')]),
+          row(t('sk.dup'), ['⌘ D']),
+          row(t('sk.del'), ['⌫']),
+          row(t('sk.nudge'), [t('sk.kArrows')]),
+          row(t('sk.muteSel'), ['M']),
+          row(t('sk.rename'), [t('sk.kDblTitle')]),
+        ])}
+        ${group('sk.gWire', [
+          row(t('sk.wireDrag'), [t('sk.kPortDrag')]),
+          row(t('sk.wireClick'), [t('sk.kPortClick')]),
+          row(t('sk.wireSel'), [t('sk.kClick')]),
+          row(t('sk.wireMute'), [t('sk.kDblClick')]),
+        ])}
+        ${group('sk.gParam', [
+          row(t('sk.valEdit'), [t('sk.kClickVal')]),
+          row(t('sk.valReset'), [t('sk.kDblSlider')]),
+          row(t('sk.fine'), [t('sk.kAltDrag')]),
+        ])}
+      </div>
+    </div>`;
+  const done = () => {
+    layer.setAttribute('aria-hidden', 'true');
+    layer.innerHTML = '';
+    layer.onkeydown = null;
+    layer.onclick = null;
+    if (opener?.isConnected) opener.focus?.();
+  };
+  layer.onclick = (e) => { if (e.target === layer || e.target.closest('.sk-close')) done(); };
+  layer.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } };
+  $('.sk-close', layer).focus();
+}
 
 /* ---------------- meters ---------------- */
 
@@ -2182,7 +2688,7 @@ function computeTargets() {
     let boost = 0;
     if (node.kind === 'device') {
       // 输出设备：wavway 自身驱动（e.in）之外，正在播放到该设备的画布应用电平也计入
-      // （与应用节点相同的 tap 测量；归因同红色默认输出连线 —— outputDeviceInfo）
+      // （与应用节点相同的 tap 测量；归因同琥珀默认输出连线 —— outputDeviceInfo）
       const entry = (state.physical.outputs || []).find((x) => x.id === node.ref?.id);
       if (entry) {
         const defOut = (state.physical.outputs.find((o) => o.default) || {}).id === entry.id;
@@ -2285,10 +2791,62 @@ function meterFrame(t) {
       f.dot.style.opacity = faded ? '0.2' : '0.35';
     }
   }
+  updateMeterTip(t); // 悬停读数（未悬停零开销；内部 150ms 节流）
   if (!anySignal && !flows.length) {
     if (!idleSince) idleSince = t;
     if (t - idleSince > 3000) stopMeters();
   } else idleSince = 0;
+}
+
+/* ---- 电平悬停读数：悬停任一电平条 → 实时 dBFS（瞬时各声道 + 峰值保持） ---- */
+let meterHover = null; // { box, keys: [{key, tag}], tip }
+let meterTipAt = 0;
+
+const dbText = (v) => (v > 0.0001 ? (20 * Math.log10(v)).toFixed(1) : t('meter.silence'));
+
+document.addEventListener('mouseover', (e) => {
+  const box = e.target.closest?.('.card-meter, .sc-meter');
+  if (!box || meterHover?.box === box) return;
+  const keys = $$('[data-meter]', box).map((m) => ({
+    key: m.dataset.meter,
+    tag: /-L$/.test(m.dataset.meter) ? 'L' : /-R$/.test(m.dataset.meter) ? 'R' : '',
+  }));
+  if (!keys.length) return;
+  let tip = $('#meter-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'meter-tip';
+    tip.className = 'flow-tip meter-tip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+  }
+  const r = box.getBoundingClientRect();
+  tip.style.display = 'flex';
+  tip.style.left = Math.min(window.innerWidth - 240, Math.max(8, r.left)) + 'px';
+  tip.style.top = Math.max(8, r.top - 30) + 'px';
+  meterHover = { box, keys, tip };
+  meterTipAt = 0;
+  updateMeterTip(performance.now());
+  startMeters(); // 空闲停表期间悬停也要出读数（静默即 −∞）
+});
+document.addEventListener('mouseout', (e) => {
+  if (meterHover && e.target.closest?.('.card-meter, .sc-meter') === meterHover.box) {
+    meterHover.tip.style.display = 'none';
+    meterHover = null;
+  }
+});
+
+function updateMeterTip(now) {
+  if (!meterHover) return;
+  if (now - meterTipAt < 150) return; // ~6fps 足够读数，避免文本抖动
+  meterTipAt = now;
+  let peak = 0;
+  const parts = meterHover.keys.map(({ key, tag }) => {
+    const fx = meterFx[key] || { disp: 0, peak: 0 };
+    peak = Math.max(peak, fx.peak || 0);
+    return `${tag ? tag + ' ' : ''}${dbText(fx.disp)}`;
+  });
+  meterHover.tip.textContent = `${parts.join(' · ')} dBFS · ${t('meter.peak')} ${dbText(peak)}`;
 }
 
 function bindMeterDom() {
@@ -2339,7 +2897,7 @@ let popSearch = '';
 
 /** 弹层公共底座：layer/aria/opener 焦点 + Tab 循环 + 上下键导航（行是 .pop-item 时）。
  *  render(el) 负责内容（添加弹层 / Profile 下拉共用）。 */
-function openPopoverBase({ anchor, selector, kind, ariaLabel, render }) {
+function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
   closePopover();
   const layer = $('#popover-layer');
   layer.setAttribute('aria-hidden', 'false');
@@ -2348,7 +2906,7 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render }) {
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', ariaLabel);
   layer.appendChild(el);
-  popover = { el, kind, selector, opener: document.activeElement };
+  popover = { el, kind, selector, opener: document.activeElement, at };
   render(el);
   positionPopover(anchor, el);
   anchor.setAttribute('aria-expanded', 'true');
@@ -2374,12 +2932,13 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render }) {
   return el;
 }
 
-async function openAddPopover(selector, tab) {
+async function openAddPopover(selector, tab, at) {
   const anchor = $(selector);
   if (!anchor) return;
+  if (!at) state.addAt = null; // 常规入口（FAB/菜单栏）清掉可能残留的右键落点
   if (tab) state.addTab = tab;
   popSearch = '';
-  const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover });
+  const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at });
   // 驱动状态可能刚变（如刚装好 WavwayVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
     if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
@@ -2412,7 +2971,7 @@ function openPluginParamsPopover(node, anchor) {
         <div class="pp-row">
           <span class="pp-name" title="${esc(pp.module ? pp.module + '/' + pp.name : pp.name)}">${esc(pp.name)}</span>
           <input type="range" min="${min}" max="${max}" step="${stepped ? 1 : (max - min) / 200}" value="${cur}"
-            data-action="plug-param" data-node="${node.id}" data-param="${pp.id}"
+            data-action="plug-param" data-node="${node.id}" data-param="${pp.id}" data-default="${pp.default ?? min}"
             style="--fill:${pctv}%" aria-label="${esc(pp.name)}" />
           <span class="pp-val">${esc(label)}</span>
         </div>`;
@@ -2459,8 +3018,17 @@ function closePopover() {
 }
 
 function positionPopover(anchor, el) {
-  const r = anchor.getBoundingClientRect();
   const w = Math.min(400, window.innerWidth - 24);
+  // 指针定位模式（右键「在这里添加节点」）：贴指针展开，锚元素只承载 aria-expanded
+  if (popover?.at) {
+    el.style.width = w + 'px';
+    el.style.top = '0px';
+    const ph = el.offsetHeight;
+    el.style.left = Math.min(Math.max(12, popover.at.x), window.innerWidth - w - 12) + 'px';
+    el.style.top = Math.min(Math.max(10, popover.at.y), Math.max(10, window.innerHeight - ph - 10)) + 'px';
+    return;
+  }
+  const r = anchor.getBoundingClientRect();
   let x = Math.min(Math.max(12, r.left), window.innerWidth - w - 12);
   el.style.left = x + 'px';
   el.style.width = w + 'px';
@@ -2593,7 +3161,7 @@ function addBodyHtml() {
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
       return popoverRow({
-        icon: ICON.app, name: a.name,
+        icon: ICON.app + appIconImg(a.name), name: a.name,
         meta: a.recording ? t('add.metaRecording') : a.audioActive ? t('add.metaPlaying') : a.pid ? t('add.metaRunning') : t('add.metaNotRunning'),
         state: !node ? 'add' : (node.params?.pinned ? 'unpin' : 'pin'),
         data: node
@@ -2751,7 +3319,7 @@ const EARLY_ACTIONS = new Set([
   'reload-gui', 'set-theme', 'set-lang', 'ob-req', 'ob-settings', 'prf-new', 'prf-export',
   'prf-import', 'prf-select', 'prf-rename', 'template', 'add-tab', 'app-pick', 'pin-row',
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
-  'add-3p', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs',
+  'add-3p', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
 ]);
 const ACTIONS = {
   'open-profiles': () => {
@@ -2771,6 +3339,7 @@ const ACTIONS = {
   'open-perms': () => openPermsDialog(true),
   'close-perms': () => closePermsDialog(),
   'reload-gui': () => location.reload(),
+  'shortcuts': () => openShortcutsDialog(),
   'set-theme': (el) => {
     settings.theme = el.dataset.theme;
     saveSettings();
@@ -3195,11 +3764,21 @@ const ACTIONS = {
 };
 
 document.addEventListener('click', async (e) => {
-  // 连线悬停标签里的「断开」按钮（绿线删除入口）
+  // 连线悬停浮层的「静音/恢复」按钮（三类连线通用）：切换后浮层原地刷新，可连续操作
+  const muteBtn = e.target.closest?.('[data-tip-mute]');
+  if (muteBtn) {
+    const info = hoverFlow;
+    await toggleFlowMute(info);
+    const hovered = $('.flow-g.hovered .flow-hit');
+    if (hovered) activateFlow(hovered);
+    else deactivateFlows({ immediate: true });
+    return;
+  }
+  // 连线悬停浮层的「断开」按钮（绿线删除入口）
   const delBtn = e.target.closest?.('[data-tip-del]');
   if (delBtn) {
     const p = selectedProfile();
-    const edge = p?.edges.find((x) => x.id === hoverEdgeId);
+    const edge = p?.edges.find((x) => x.id === hoverFlow?.edgeId);
     deactivateFlows({ immediate: true });
     if (edge && p) {
       await doAction(async () => {
@@ -3246,45 +3825,16 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  // 点击连线：绿线/红线统一 = 静音/恢复该音频流（删除走悬停「断开」按钮或 Delete 键）
+  // 点击连线 = 选中（与节点一致；Shift = 加选）。静音改走 双击 / 悬停浮层按钮 / 右键菜单
+  // —— 裸单击不再改变音频状态（此前点一下就静音，选中和静音撞在同一手势上，直播场景误触即事故）。
   const hit = e.target.closest?.('.flow-hit');
   if (hit) {
     const g = hit.closest('.flow-g');
-    const p = selectedProfile();
-    const type = g?.dataset.flowType;
-    const muted = g?.dataset.muted === '1';
-    if (type === 'user') {
-      if (e.shiftKey || e.metaKey) { // Shift 点线 = 只加选，不触发静音
-        toggleSelection('edges', g.dataset.edgeId);
-        deactivateFlows({ immediate: true });
-        return;
-      }
-      setSelection({ nodes: new Set(), edges: new Set([g.dataset.edgeId]) });
-      const edge = p?.edges.find((x) => x.id === g.dataset.edgeId);
-      if (edge && p) {
-        const prev = !!edge.muted;
-        edge.muted = !prev; // 乐观更新（失败回滚；SSE 随后校准）
-        drawFlows();
-        await doAction(async () => {
-          await api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: edge.muted });
-          toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted')); // 成功才报（失败时只报错误）
-        }, { rollback: () => { edge.muted = prev; drawFlows(); } });
-      }
-    } else if (type === 'vsys' && p) {
-      const node = p.nodes.find((n) => n.id === g.dataset.from);
-      if (node) await toggleOriginal(node);
-    } else if (type === 'live') {
-      // 系统录音链路：静音/恢复该声卡输入（对该设备全部录音进程生效）
-      const hwId = Number(g.dataset.hwId);
-      await doAction(async () => {
-        const res = await api('POST', '/api/devices/control', { hwId, scope: 'input', mute: !muted });
-        const entry = (state.physical.inputs || []).find((x) => x.hwId === hwId);
-        if (entry) entry.inputMuted = !!res.mute;
-        toast(res.mute ? t('toast.liveMuted') : t('toast.liveUnmuted'));
-        drawFlows(); // 即时反馈；SSE ambient 随后校准
-      });
+    if (g?.dataset.flowType === 'user') {
+      if (e.shiftKey || e.metaKey) toggleSelection('edges', g.dataset.edgeId);
+      else setSelection({ nodes: new Set(), edges: new Set([g.dataset.edgeId]) });
     }
-    deactivateFlows({ immediate: true });
+    // 系统流（vsys/live）不可选删：悬停浮层与右键菜单提供 静音/恢复
     return;
   }
 
@@ -3345,7 +3895,7 @@ async function openRecFilesPopover(anchor) {
   });
 }
 
-/** 红色系统连线 / 上层开关：切换默认输出（muteOriginal）。与连线静音互不关联。 */
+/** 琥珀系统连线 / 上层开关：切换默认输出（muteOriginal）。与连线静音互不关联。 */
 async function toggleOriginal(node) {
   const p = selectedProfile();
   if (!p || node.kind !== 'application') return;
@@ -3441,21 +3991,15 @@ document.addEventListener('input', (e) => {
     debouncedPatch(el, 140, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { volume: Number(el.value) / 100 } });
     return;
   }
-  if (el.dataset.action === 'filter-freq') {
-    // 对数刻度（与模板渲染同一公式）：fill 百分比 = log(value/20)/log(1000)
-    el.style.setProperty('--fill', `${(Math.log10(Number(el.value) / 20) / 3 * 100).toFixed(1)}%`);
+  if (el.dataset.action === 'filter-freq' || el.dataset.action === 'tone-freq') {
+    // 频率滑杆为对数刻度：滑杆值（0..FREQ_STEPS）→ Hz；fill/拇指同源（tone 播放中变更经端点重启生效）
+    const hz = sliderToFreq(el.value);
+    el.style.setProperty('--fill', `${(Number(el.value) / FREQ_STEPS * 100).toFixed(1)}%`);
+    el.setAttribute('aria-valuetext', `${freqText(hz)}Hz`);
     const fr = el.closest('.filter-row');
     const val = fr && fr.querySelector('.fr-val');
-    if (val) val.textContent = freqText(Number(el.value));
-    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: Number(el.value) } });
-  }
-  if (el.dataset.action === 'tone-freq') {
-    // 信号发生器频率：对数刻度（与卡片渲染同一公式）；播放中变更经端点重启生效
-    el.style.setProperty('--fill', `${(Math.log10(Number(el.value) / 20) / 3 * 100).toFixed(1)}%`);
-    const fr = el.closest('.filter-row');
-    const val = fr && fr.querySelector('.fr-val');
-    if (val) val.textContent = freqText(Number(el.value));
-    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: Number(el.value) } });
+    if (val) val.textContent = freqText(hz);
+    debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { freq: hz } });
   }
   if (el.dataset.action === 'tone-amp') {
     // 信号发生器幅度（0..100% → 0..1）
@@ -3466,6 +4010,96 @@ document.addEventListener('input', (e) => {
     if (val) val.textContent = `${v}%`;
     debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { amp: v / 100 } });
   }
+});
+
+/* ---- 数值精确输入：点击滑杆旁的数值 → 原位输入框（Enter/失焦提交，Esc 取消） ---- */
+
+/** 数值段与所属滑杆的换算：initial = 编辑框初值；parse(text) → 滑杆值字符串（null = 无效输入丢弃）。 */
+function sliderForVal(span) {
+  const host = span.closest('.vol, .mix-gain-row, .filter-row, .pp-row');
+  const input = host?.querySelector('input[type="range"]');
+  if (!input || input.disabled) return null;
+  if (span.matches('.fr-val')) {
+    // 频率段：编辑框里是 Hz（支持 1.2k 简写），写回滑杆时换算成对数刻度值
+    return {
+      input,
+      initial: String(sliderToFreq(input.value)),
+      parse: (txt) => {
+        const s = String(txt).trim().toLowerCase();
+        const m = s.match(/^([\d.]+)\s*k?(hz)?$/);
+        if (!m) return null;
+        const hz = parseFloat(m[1]) * (s.includes('k') ? 1000 : 1);
+        return Number.isFinite(hz) ? String(freqToSlider(hz)) : null;
+      },
+    };
+  }
+  // 插件参数段（原值域）与百分比段（.vol-val / .mg-v）：都按滑杆 min/max 钳制
+  const min = Number(input.min) || 0;
+  const max = Number(input.max) || 100;
+  return {
+    input,
+    initial: String(input.value),
+    parse: (txt) => {
+      const v = parseFloat(String(txt).replace('%', '').replace(',', '.'));
+      return Number.isFinite(v) ? String(Math.min(max, Math.max(min, v))) : null;
+    },
+  };
+}
+
+function beginValEdit(span) {
+  const desc = sliderForVal(span);
+  if (!desc || $('.val-input')) return;
+  const ed = document.createElement('input');
+  ed.type = 'text';
+  ed.className = 'val-input';
+  ed.inputMode = 'decimal';
+  ed.value = desc.initial;
+  ed.setAttribute('aria-label', desc.input.getAttribute('aria-label') || '');
+  span.style.display = 'none';
+  span.after(ed);
+  renaming = true; // 编辑期间抑制重渲染（SSE 快照会清掉输入框）
+  ed.focus();
+  ed.select();
+  let done = false;
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    renaming = false;
+    const next = commit ? desc.parse(ed.value) : null;
+    ed.remove();
+    span.style.display = '';
+    if (next !== null && next !== undefined && next !== String(desc.input.value)) {
+      desc.input.value = next;
+      desc.input.dispatchEvent(new Event('input', { bubbles: true })); // 与拖动同一条更新/PATCH 路径
+    }
+    if (pendingRender) render(); // 编辑期间积压的快照立即补投
+  };
+  ed.addEventListener('blur', () => finish(true));
+  ed.addEventListener('keydown', (ev) => {
+    ev.stopPropagation(); // 不触发画布快捷键（Delete / ⌘D / M 等）
+    if (ev.key === 'Enter') finish(true);
+    if (ev.key === 'Escape') finish(false);
+  });
+}
+
+document.addEventListener('click', (e) => {
+  const span = e.target.closest?.('.vol-val, .mg-v, .fr-val, .pp-val');
+  if (span) beginValEdit(span);
+});
+
+/* ⌥ + 拖动滑杆 = 0.1 步进微调（放开指针恢复原步进；方向键仍按原步进） */
+document.addEventListener('pointerdown', (e) => {
+  const r = e.target.matches?.('input[type="range"]') ? e.target : null;
+  if (r && e.altKey && !r.dataset.stepPrev) {
+    r.dataset.stepPrev = r.step || '1';
+    r.step = '0.1';
+  }
+});
+document.addEventListener('pointerup', () => {
+  $$('input[type="range"][data-step-prev]').forEach((r) => {
+    r.step = r.dataset.stepPrev;
+    delete r.dataset.stepPrev;
+  });
 });
 
 document.addEventListener('change', async (e) => {
@@ -3509,6 +4143,7 @@ document.addEventListener('change', async (e) => {
 /* keyboard */
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (ctxMenu) { closeContextMenu(); return; }
     if (connectDrag) { clearConnect(); connectDrag = null; return; }
     if (stickyPort) { cancelSticky(); return; }
     if (popover) closePopover();
@@ -3541,6 +4176,38 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === '0') {
     e.preventDefault();
     setZoom(1);
+    return;
+  }
+  // ⌘1 适配窗口：全部节点收入视口（节点编辑器惯例）
+  if ((e.metaKey || e.ctrlKey) && e.key === '1') {
+    e.preventDefault();
+    zoomToFit();
+    return;
+  }
+  // ⌘A 全选（画布节点 + 用户连线；输入框内不劫持，保留文本全选）
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'a' || e.key === 'A')) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    if (popover) return;
+    e.preventDefault();
+    selectAllCanvas();
+    return;
+  }
+  // M 静音/恢复所选（节点 + 连线批量）
+  if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey && hasSelection()) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    if (popover) return;
+    e.preventDefault();
+    toggleSelectionMute();
+    return;
+  }
+  // ? 或 ⌘/ 打开快捷键速查
+  if ((e.key === '?' && !e.metaKey && !e.ctrlKey) || ((e.metaKey || e.ctrlKey) && e.key === '/')) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    e.preventDefault();
+    openShortcutsDialog();
     return;
   }
   // Delete/Backspace 删除选中的节点或连线（输入框/弹层内不触发）
@@ -4007,6 +4674,10 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
+          <div class="st-row plain">
+            <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
+            <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>
+          </div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
         </section>`;
   }
@@ -4160,6 +4831,8 @@ async function boot() {
   $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
   $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
+  $('#zoom-fit')?.addEventListener('click', () => zoomToFit());
+  $('#arrange-btn')?.addEventListener('click', () => autoArrange());
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
   if (permsMissing() && settings.autoOnboard) {

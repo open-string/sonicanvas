@@ -24,7 +24,8 @@ const DEVICES = [
   { id: 54, name: 'Loopback Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'FakeLoopback_UID' }, // 非托管虚拟卡（无 WavwayVA uid → 不可删）
 ];
 const PROCESSES = [
-  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, isApp: true, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music' },
+  // bundle 指向真实系统应用：/api/apps/icon 端到端测试（icns → iconutil 提取链路密闭可跑）
+  { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, isApp: true, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music', bundle: '/System/Applications/Calculator.app' },
   { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, isApp: false, devices: [50], inputDevices: [50], outputDevices: [], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [], bundleId: null },
   // wavway 自身模块（常驻核，播放+录音中）—— 必须被过滤，不作为应用显示
   { pid: 9999, name: 'ww-audio', audioActive: true, playing: true, recording: true, devices: [50, 51, 52], inputDevices: [50], outputDevices: [51], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: null },

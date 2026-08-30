@@ -3,9 +3,11 @@
  * 重绘回调（drawFlows）经 setZoomRedraw 注入，避免与画布模块互相依赖。 */
 import { $ } from './dom.js';
 
-export const ZOOM_MIN = 0.5;
+export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 1.6;
 export const ZOOM_STEP = 0.1;
+/** 语义缩放阈值：低于该倍率节点卡切紧凑态（隐藏滑杆等控件，保留标题/端口/电平）。 */
+export const ZOOM_COMPACT = 0.65;
 
 export let canvasZoom = 1;
 let redraw = () => {};
@@ -14,12 +16,17 @@ export function setZoomRedraw(fn) { redraw = fn || (() => {}); }
 
 export function applyZoomDom() {
   const field = $('#field');
-  if (field) field.style.transform = canvasZoom === 1 ? '' : `scale(${canvasZoom})`;
+  if (field) {
+    field.style.transform = canvasZoom === 1 ? '' : `scale(${canvasZoom})`;
+    // 语义缩放（LOD）：概览倍率下卡片收起控件行 —— 大图不再密密麻麻全是滑杆。
+    // 端口/连线锚点位置随卡片高度变化，调用方（setZoom/render）随后必重绘连线。
+    field.classList.toggle('zoom-compact', canvasZoom <= ZOOM_COMPACT);
+  }
   const label = $('#zoom-level');
   if (label) label.textContent = `${Math.round(canvasZoom * 100)}%`;
 }
 
-/** 缩放到 z（钳制 0.5–1.6），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。 */
+/** 缩放到 z（钳制 ZOOM_MIN–ZOOM_MAX），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。 */
 export function setZoom(z, anchor) {
   const sc = $('#canvas-scroll');
   const z0 = canvasZoom;

@@ -322,6 +322,33 @@ test('POST /api/apps/pick {path}：解析 .app 路径（CFBundleExecutable，回
   rmSync(home2, { recursive: true, force: true });
 });
 
+test('GET /api/apps/icon：.app 图标提取（icns→iconutil→PNG + 落盘缓存）/ 未知应用与穿越 404', async (t) => {
+  // 系统自带 Calculator：应用目录按名直查 → iconutil 提取（确定性、无 QuickLook 依赖，CI 可跑）。
+  // 未来系统若改为 Assets.car-only（无 icns）则按设计跳过 —— 与插件用例的环境跳过同一惯例。
+  const { existsSync: ex } = await import('node:fs');
+  const hasIcns = ex('/System/Applications/Calculator.app/Contents/Resources/AppIcon.icns');
+  const res = await fetch(base + '/api/apps/icon?name=Calculator');
+  if (!hasIcns && res.status === 404) {
+    t.skip('Calculator.app 无 icns（Assets.car-only 环境）');
+    return;
+  }
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /image\/png/);
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.ok(buf.length > 1000, `PNG 过小：${buf.length}B`);
+  assert.equal(buf.subarray(0, 4).toString('hex'), '89504e47', 'PNG 魔数');
+  // 第二次命中磁盘缓存（同样成功；内容一致）
+  const res2 = await fetch(base + '/api/apps/icon?name=Calculator');
+  assert.equal(res2.status, 200);
+  assert.equal(Buffer.from(await res2.arrayBuffer()).length, buf.length);
+  // 未知应用 → 404（GUI <img> onerror 回退通用图形）
+  assert.equal((await api('GET', '/api/apps/icon?name=NoSuchAppEver12345')).status, 404);
+  // name 含路径分隔符 → 拒绝解析（防目录穿越）
+  assert.equal((await api('GET', '/api/apps/icon?name=' + encodeURIComponent('../../../etc'))).status, 404);
+  // 缺 name → 400
+  assert.equal((await api('GET', '/api/apps/icon')).status, 400);
+});
+
 test('最近录音：/api/record/files 列表（新→旧、仅 WAV）+ /api/record/reveal 路径穿越拒绝', async () => {
   // 空目录 → 空数组
   const empty = await api('GET', '/api/record/files');

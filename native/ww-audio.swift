@@ -2433,11 +2433,14 @@ func collectAudioProcesses() -> [[String: Any]] {
             guard let nm = devName[d] else { return nil }
             return ["id": Int(d), "name": nm, "channels": devOutCh[d] ?? 0, "rate": devRate[d] ?? 0]
         }
-        // isApp：真 .app  bundle（GUI 应用 tab 默认只显示这些；系统守护进程为 false）
-        let isApp = pid > 0 && NSRunningApplication(processIdentifier: pid)?.bundleURL != nil
+        // isApp：真 .app  bundle（GUI 应用 tab 默认只显示这些；系统守护进程为 false）；
+        // bundle = .app 路径（GUI 应用图标提取 /api/apps/icon 的解析源，非应用为空串）
+        let runningApp = pid > 0 ? NSRunningApplication(processIdentifier: pid) : nil
+        let isApp = runningApp?.bundleURL != nil
         out.append(["pid": Int(pid), "name": procName, "bundleId": bid as String,
                     "audioActive": consuming != 0, "playing": playing != 0, "recording": recording != 0,
                     "isApp": isApp as NSNumber,
+                    "bundle": (runningApp?.bundleURL?.path ?? "") as String,
                     "devices": allUsed.map { Int($0) },
                     "inputDevices": inDevs.map { Int($0) },
                     "outputDevices": outDevs.map { Int($0) },

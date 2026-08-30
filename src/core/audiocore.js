@@ -423,6 +423,7 @@ export class AudioCore {
       inputDevices: a.inputDevices || [],
       inputDeviceInfo: a.inputDeviceInfo || [], outputDeviceInfo: a.outputDeviceInfo || [],
       bundleId: a.bundleId || null,
+      bundle: a.bundle || null, // .app 路径（核内 NSRunningApplication）—— /api/apps/icon 解析源
       isApp: a.isApp !== false, // 缺失（旧核）按 true 透传 —— GUI 应用 tab 只滤掉明确的系统进程
     }));
     this.appListAt = Date.now();

@@ -12,7 +12,7 @@
  *       设置弹层交互（切主题/语言 + 偏好服务端同步）、添加弹层、无页面 JS 错误。
  * 截图：gui-test-screenshots/latest/（供人工/视觉模型复核）。
  */
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
@@ -936,6 +936,217 @@ await page2.close();
     return out;
   });
   ok('[壳命令] 菜单 activate:Profile → 激活且画布跟随切换', r.active === r.id && r.canvasTone === 1, JSON.stringify(r));
+}
+
+/* ---- v13 交互升级：点线=选中（不静音）/ 双击=静音 / 悬停浮层双按钮 / 右键菜单 /
+        一键整理 / 适配缩放（⌘1）/ 快捷键速查 / 数值直改 / 滑杆双击复位 /
+        电平悬停 dBFS / 语义缩放（compact）/ 系统流琥珀色 ---- */
+await openWith({ lang: 'zh', theme: 'dark' });
+{
+  const hitPointOf = (loc) => loc.evaluate((el) => {
+    const ctm = el.getScreenCTM();
+    const L = el.getTotalLength();
+    for (const f of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+      const p = el.getPointAtLength(L * f).matrixTransform(ctm);
+      const hit = document.elementFromPoint(p.x, p.y);
+      if (hit === el || el.contains(hit)) return { x: p.x, y: p.y };
+    }
+    return null;
+  }).catch(() => null);
+  const edgeMutedById = (eid) => page.evaluate(async (id) => {
+    const j = await (await fetch('/api/profiles')).json();
+    for (const p of j.data.profiles) {
+      const e = p.edges.find((x) => x.id === id);
+      if (e) return !!e.muted;
+    }
+    return null;
+  }, eid);
+
+  // 1) 点击连线 = 只选中，不静音（旧行为：单击即静音 —— 误触事故源）
+  const flowHit = page.locator('.flow-g[data-flow-type="user"] .flow-hit').first();
+  await flowHit.scrollIntoViewIfNeeded();
+  let pt = null;
+  for (let attempt = 0; attempt < 6 && !(await page.$('.flow-g.selected')); attempt++) {
+    pt = await hitPointOf(flowHit);
+    if (pt) await page.mouse.click(pt.x, pt.y);
+    await page.waitForTimeout(250);
+  }
+  const selEdgeId = await page.$eval('.flow-g.selected', (g) => g.dataset.edgeId).catch(() => null);
+  ok('[连线] 单击 = 选中', !!selEdgeId, String(selEdgeId));
+  await page.waitForTimeout(500);
+  ok('[连线] 单击不再触发静音', selEdgeId && (await edgeMutedById(selEdgeId)) === false, String(await edgeMutedById(selEdgeId)));
+
+  // 2) 悬停浮层：静音 + 断开双按钮（用户连线）
+  if (pt) {
+    await page.mouse.move(pt.x, pt.y);
+    await page.waitForTimeout(300);
+    ok('[连线] 悬停浮层含 静音+断开 按钮',
+      (await page.locator('#flow-tip [data-tip-mute]').count()) === 1
+      && (await page.locator('#flow-tip [data-tip-del]').count()) === 1);
+  } else ok('[连线] 悬停浮层含 静音+断开 按钮', false, '未取得命中点');
+
+  // 3) 双击连线 = 静音；再双击 = 恢复（API 落库验证）
+  if (pt && selEdgeId) {
+    await page.mouse.dblclick(pt.x, pt.y);
+    await page.waitForTimeout(800);
+    const mutedOn = await edgeMutedById(selEdgeId);
+    await page.mouse.dblclick(pt.x, pt.y);
+    await page.waitForTimeout(800);
+    const mutedOff = await edgeMutedById(selEdgeId);
+    ok('[连线] 双击静音 / 再双击恢复', mutedOn === true && mutedOff === false, `on=${mutedOn} off=${mutedOff}`);
+  } else ok('[连线] 双击静音 / 再双击恢复', false, '未取得命中点');
+  await page.keyboard.press('Escape');
+
+  // 4) 系统流配色：琥珀（红只留给录音/削波）；密闭环境无系统流线则跳过
+  const sysStrokes = await page.$$eval('.flow-path.flow-vsys, .flow-path.flow-live', (els) => els.map((e) => getComputedStyle(e).stroke));
+  ok('[配色] 系统默认流为琥珀色', sysStrokes.length === 0 || sysStrokes.every((s) => s === 'rgb(240, 161, 62)'),
+    sysStrokes[0] || 'no sys lines');
+
+  // 5) 右键菜单：节点菜单（含删除项）与画布菜单（含整理/适配），Esc 关闭
+  await page.locator('.pnode.kind-filter .node-head').first().click({ button: 'right' });
+  await page.waitForTimeout(250);
+  const nodeMenuItems = await page.locator('.ctx-menu .cm-item').count();
+  ok('[右键] 节点菜单（≥4 项）', nodeMenuItems >= 4, String(nodeMenuItems));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  ok('[右键] Esc 关闭菜单', (await page.locator('.ctx-menu').count()) === 0);
+  const blank = await page.evaluate(() => {
+    const sc = document.querySelector('#canvas-scroll');
+    const r = sc.getBoundingClientRect();
+    for (let y = r.top + 40; y < r.bottom - 40; y += 60) {
+      for (let x = r.left + 40; x < r.right - 40; x += 80) {
+        const el = document.elementFromPoint(x, y);
+        if (el && (el.id === 'field' || el.id === 'canvas-scroll')) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (blank) {
+    await page.mouse.click(blank.x, blank.y, { button: 'right' });
+    await page.waitForTimeout(250);
+    const labels = (await page.locator('.ctx-menu .cm-item').allTextContents()).join('|');
+    ok('[右键] 画布菜单（添加/整理/适配/全选/快捷键）',
+      labels.includes('整理布局') && labels.includes('适配窗口') && labels.includes('在这里添加节点'), labels);
+    await page.keyboard.press('Escape');
+  } else ok('[右键] 画布菜单（添加/整理/适配/全选/快捷键）', false, '找不到空白点');
+
+  // 6) 一键整理：布局变化且持久化（服务端节点坐标改变）
+  const posSnapshot = () => page.evaluate(async () => {
+    const j = await (await fetch('/api/profiles')).json();
+    return j.data.profiles.map((p) => p.nodes.map((n) => `${n.id}:${n.x},${n.y}`).join('|')).join('#');
+  });
+  const posBefore = await posSnapshot();
+  await page.click('#arrange-btn');
+  await page.waitForTimeout(1400);
+  const posAfter = await posSnapshot();
+  ok('[整理] 一键整理改变并持久化布局', posBefore !== posAfter);
+  const overlapsAfterArrange = await cvOverlaps();
+  ok('[整理] 整理后节点无重叠', overlapsAfterArrange.length === 0, JSON.stringify(overlapsAfterArrange));
+
+  // 7) 适配窗口：缩放标签与 transform 一致，全部节点落在视口内
+  await page.click('#zoom-fit');
+  await page.waitForTimeout(400);
+  const fit = await page.evaluate(() => {
+    const label = document.querySelector('#zoom-level').textContent.trim();
+    const tf = document.querySelector('#field').style.transform;
+    const z = tf ? parseFloat(tf.replace('scale(', '')) : 1;
+    const sc = document.querySelector('#canvas-scroll').getBoundingClientRect();
+    const out = [...document.querySelectorAll('.card, .pnode')].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left < sc.left - 6 || r.right > sc.right + 6 || r.top < sc.top - 6 || r.bottom > sc.bottom + 6;
+    }).length;
+    return { label, z, out };
+  });
+  ok('[适配] ⌘1/按钮：标签与倍率一致且节点全部入视口', fit.label === `${Math.round(fit.z * 100)}%` && fit.out === 0, JSON.stringify(fit));
+
+  // 8) 快捷键速查：? 打开、Esc 关闭
+  await page.keyboard.press('?');
+  await page.waitForTimeout(300);
+  ok('[速查] ? 打开快捷键面板', (await page.locator('.modal.shortcuts').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  ok('[速查] Esc 关闭', (await page.locator('#modal-layer[aria-hidden="true"]').count()) === 1);
+
+  // 9) 数值直改：点击滤波器音量数值 → 输入 37 回车 → API volume=0.37
+  const fNode = await page.$eval('.pnode.kind-filter', (el) => el.dataset.node);
+  await page.click(`.pnode[data-node="${fNode}"] .vol-val`);
+  await page.waitForTimeout(200);
+  ok('[数值] 点击数值出现输入框', (await page.locator('.val-input').count()) === 1);
+  await page.fill('.val-input', '37');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  const vol37 = await page.evaluate(async (nid) => {
+    const j = await (await fetch('/api/profiles')).json();
+    for (const p of j.data.profiles) { const n = p.nodes.find((x) => x.id === nid); if (n) return n.params.volume; }
+    return null;
+  }, fNode);
+  ok('[数值] 输入 37 回车 → volume=0.37 落库', Math.abs((vol37 ?? 0) - 0.37) < 0.001, String(vol37));
+
+  // 10) 滑杆双击 = 恢复默认（音量回 100%）
+  await page.dblclick(`.pnode[data-node="${fNode}"] .vol-row input[type="range"]`);
+  await page.waitForTimeout(900);
+  const volReset = await page.evaluate(async (nid) => {
+    const j = await (await fetch('/api/profiles')).json();
+    for (const p of j.data.profiles) { const n = p.nodes.find((x) => x.id === nid); if (n) return n.params.volume; }
+    return null;
+  }, fNode);
+  ok('[数值] 双击滑杆恢复默认 100%', Math.abs((volReset ?? 0) - 1) < 0.001, String(volReset));
+
+  // 11) 电平悬停：实时 dBFS 读数浮层（先确保 meters 偏好开启 —— 上文多端用例把它留在 false）
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meters: true }),
+  }));
+  await page.waitForTimeout(800);
+  await page.hover('.card-meter');
+  await page.waitForTimeout(400);
+  const meterTip = await page.locator('#meter-tip').textContent().catch(() => '');
+  ok('[电平] 悬停出 dBFS 读数', /dBFS/.test(meterTip || ''), meterTip || '(无)');
+  await page.mouse.move(4, 4);
+
+  // 12) 语义缩放：≤65% 卡片收起控件（vol-row 隐藏），复位恢复
+  await page.click('#zoom-level'); // 100%
+  for (let i = 0; i < 4; i++) await page.click('#zoom-out'); // → 60%
+  await page.waitForTimeout(300);
+  const compact = await page.evaluate(() => document.querySelector('#field').classList.contains('zoom-compact'));
+  const volHidden = await page.$eval(`.pnode[data-node="${fNode}"] .vol-row`, (el) => el.offsetParent === null).catch(() => null);
+  ok('[缩放] ≤65% 进入紧凑模式（控件收起）', compact === true && volHidden === true, `compact=${compact} volHidden=${volHidden}`);
+  await page.click('#zoom-level');
+  await page.waitForTimeout(300);
+  ok('[缩放] 复位退出紧凑模式', (await page.evaluate(() => document.querySelector('#field').classList.contains('zoom-compact'))) === false);
+}
+
+/* ---- 应用真实图标：运行中应用（核 bundle → daemon 提取 → <img>）；未知应用回退通用图形 ---- */
+{
+  // FakeMusic 的 bundle 指向 Calculator.app（fixture）；无 icns 的环境按设计跳过加载断言
+  const CALC_ICNS = existsSync('/System/Applications/Calculator.app/Contents/Resources/AppIcon.icns');
+  await openWith({ lang: 'zh', theme: 'dark' });
+  let musicIcon = null;
+  for (let i = 0; i < 10 && !musicIcon; i++) {
+    musicIcon = await page.$('.card.kind-application:has-text("FakeMusic") .card-icon.app-icon-loaded img.app-icon');
+    if (!musicIcon) await page.waitForTimeout(400);
+  }
+  if (CALC_ICNS) {
+    const w = musicIcon ? await musicIcon.evaluate((el) => el.naturalWidth) : 0;
+    ok('[图标] 运行中应用卡片显示真实应用图标', !!musicIcon && w >= 64, `naturalWidth=${w}`);
+  } else ok('[图标] 运行中应用卡片显示真实应用图标（无 icns 环境跳过）', true, 'skip');
+  // IdleApp 不在进程表：404 → img 自移除、无 loaded 类，通用图形保留
+  await page.waitForTimeout(600);
+  const idle = await page.$eval('.card.kind-application:has-text("IdleApp") .card-icon', (el) => ({
+    imgs: el.querySelectorAll('img').length,
+    svg: !!el.querySelector('svg'),
+    loaded: el.classList.contains('app-icon-loaded'),
+  }));
+  ok('[图标] 未知应用回退通用图形（img 自移除）', idle.imgs === 0 && idle.svg && !idle.loaded, JSON.stringify(idle));
+  // 添加弹层应用行同样叠真实图标
+  await page.click('.fab');
+  await page.waitForTimeout(400);
+  await page.click('.seg [data-action="add-tab"][data-tab="app"]');
+  await page.waitForTimeout(1000);
+  if (CALC_ICNS) {
+    ok('[图标] 添加弹层应用行显示真实图标', !!(await page.$('.pop-item .pi-icon.app-icon-loaded img.app-icon')));
+  } else ok('[图标] 添加弹层应用行显示真实图标（无 icns 环境跳过）', true, 'skip');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
 }
 
 /* ---- 统一标题栏（浏览器模式）：无壳标记、44px 单行、无红绿灯留位 ---- */

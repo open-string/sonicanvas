@@ -6,6 +6,7 @@ import { RoutingEngine } from '../core/engine.js';
 import { AudioCore, defaultHelperCmd } from '../core/audiocore.js';
 import { AutoLife } from '../core/autolife.js';
 import { listPhysical, listApps, resolveAppBundle } from '../core/physical.js';
+import { appIconPng } from '../core/appicons.js';
 import { normalizeSoundcards, removeSoundcardNodesByUid } from '../core/soundcards.js';
 import { freeSpot } from '../core/placement.js';
 import { execFile as pexecFile } from 'node:child_process';
@@ -230,6 +231,22 @@ const ROUTES = [
     return ok({ ...r, plugins: r.plugins.filter((p) => enabled.includes(p.format || 'clap')) });
   }],
   ['GET', /^\/api\/apps$/, async (c) => ok(await listApps(c.hardware))],
+  // 应用图标：从 .app bundle 提取 PNG（icon-cache 落盘缓存；解析不到/提不出 → 404，
+  // GUI <img> onerror 回退通用图形 —— 404 也给短缓存，抑制画布重渲染的重复请求）
+  ['GET', /^\/api\/apps\/icon$/, async (c) => {
+    const name = String(c.query.get('name') || '').trim();
+    if (!name) throw new Error('name required');
+    const apps = await listApps(c.hardware).catch(() => []);
+    const png = await appIconPng({ name, apps, cacheDir: join(c.homeDir, 'icon-cache') });
+    if (!png) {
+      return { status: 404, body: JSON.stringify({ ok: false, error: 'icon not found' }), headers: { 'Cache-Control': 'public, max-age=60' } };
+    }
+    return {
+      status: 200,
+      body: await readFile(png),
+      headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' },
+    };
+  }],
   // 应用选择：body.path 直接解析（测试/CLI）；否则弹原生文件选择对话框（默认 /Applications）
   ['POST', /^\/api\/apps\/pick$/, async (c) => {
     if (c.body?.path) return ok(await resolveAppBundle(c.body.path));

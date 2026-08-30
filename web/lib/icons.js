@@ -35,6 +35,9 @@ export const ICON = {
   redo: I('<path d="M16 5.5L20.5 10 16 14.5"/><path d="M20 10h-9a6 6 0 0 0 0 12h2"/>'),
   download: I('<path d="M12 4v10.5"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>'),
   upload: I('<path d="M12 15V4.5"/><path d="M7.5 9L12 4.5 16.5 9"/><path d="M4.5 19.5h15"/>'),
+  fit: I('<path d="M8.5 3.5H5.5a2 2 0 0 0-2 2v3M15.5 3.5h3a2 2 0 0 1 2 2v3M8.5 20.5H5.5a2 2 0 0 1-2-2v-3M15.5 20.5h3a2 2 0 0 0 2-2v-3"/><rect x="8.7" y="9.2" width="6.6" height="5.6" rx="1.4"/>'),
+  layout: I('<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'),
+  keyboard: I('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M6 13.5h.01M17.9 13.5h.01M8.5 13.5h7" stroke-width="2.1"/>'),
 };
 
 export const kindIcon = {

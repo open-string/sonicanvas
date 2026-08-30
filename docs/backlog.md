@@ -24,16 +24,16 @@
 | Homebrew cask | 公证完成后 | 提交到 homebrew-cask（未公证包主库不收） |
 | 30 秒演示 GIF 置顶 | 录屏 | 审计建议的一镜到底：「音乐 App 自动跳上画布 → 拉线进 AU 混响 → 连到录音机 → 电平流起来」——相对 BlackHole 类项目唯一性最强的画面。`scripts/readme-shot.mjs` 的密闭 harness 可扩展成逐帧驱动 |
 | Show HN / r/macapps / 中文渠道发布 | 前三项就绪后 | 讲动机（Loopback 贵、Soundflower 死、BlackHole 无 UI）+ 架构一句话 + 诚实列限制；中英 README 已双线就绪 |
-| 建 good-first-issue | 转公开后 | 原标 `[GFI]` 的 6 项已在第二轮修完；剩审计另点名的：`html lang` 跟随 i18n 切换、服务端错误文案 i18n（现为中文硬编码），可再从下方工程备注挑（如连线 tooltip 键盘可达性） |
+| 建 good-first-issue | 转公开后 | 原标 `[GFI]` 的 6 项已在第二轮修完；剩审计另点名的：`html lang` 跟随 i18n 切换、服务端错误文案与默认节点名 i18n（现为中文硬编码）。连线 tooltip 键盘可达性已在 v13 交互轮闭环 |
 
 ## 三、当轮整改的工程备注（非缺陷，后续迭代可考虑）
 
 - **插件探测读线程微竞态**：`plugin_host.swift` `runProbeProcess` 超时路径下，2s 收尾等待
   到期后主线程读 `NSMutableData` 时读线程理论上仍可能在 append（子进程把管道传给了孙进程时）。
   最坏是该插件条目解析失败记为错误，不影响其他插件；要绝对干净可在读盒上加锁。
-- **连线 tooltip 的键盘可达性**：focusout 已在焦点移入 tooltip 时保持显示，但 tooltip 挂在
-  body 末尾、Tab 顺序距离远 —— 完整方案是把「断开」做成连线聚焦时的快捷键（如 Delete 已可用，
-  可补 Enter=静音已有；或 tooltip 移进 SVG 邻近 DOM）。
+- ~~连线 tooltip 的键盘可达性~~ **已解（v13 交互轮）**：连线交互重构后 tooltip 不再是唯一
+  入口 —— 键盘路径：聚焦连线 Enter = 选中 → Delete = 断开 / M = 静音；右键菜单（可键盘导航）
+  提供全部操作；tooltip 升级为悬停操作条（静音 + 断开）。
 - ~~`meterSnapshot` 槽清零的 CoW 分配发生在 meterLock 内~~ **已修（第三轮·偶发卡顿排查）**：
   快照改为值拷入复用平铺缓冲 + 原地清零，各锁内零分配；同轮还把渲染路径抢的全部 NSLock
   （图锁/driveLock/FrameRing/录音 ioLock/两处重采样器/被动电平锁）换成 os_unfair_lock
