@@ -1003,6 +1003,8 @@ export class AudioCore {
         this.coreSources.set(key, spec);
       } catch (err) {
         this.log(`source ${key} failed: ${err.message}`);
+        // 结构化上报：GUI toast 提示（此前只进日志/事件列表，用户按了播放却无声时无任何反馈）
+        this.engine.emit('source-error', { nodeId: key, message: err.message });
       }
     }));
     for (const key of [...this.coreOutputs.keys()]) {
@@ -1022,6 +1024,7 @@ export class AudioCore {
         this.coreOutputs.set(key, spec);
       } catch (err) {
         this.log(`output ${key} failed: ${err.message}`);
+        this.engine.emit('source-error', { nodeId: key, message: err.message, output: true });
       }
     }));
     await this.call('mix.set', graph);

@@ -423,7 +423,20 @@ function appOutCh(n) {
 
 const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.channels) : n.type === 'soundcard' ? (cardCh(n) || n.channels) : n.type === 'processor' ? n.inChannels : 0);
 const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOutCh(n) : (physCh('in', n.ref?.id) || n.channels)) : n.type === 'soundcard' ? (cardCh(n) || n.channels) : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : 0);
-const nodeLabel = (n) => (n.type === 'processor' ? n.params?.name || kindLabel(n.kind) : n.ref?.name || kindLabel(n.kind));
+/** 服务端落库的默认节点名（src/core/model.js KIND_LABEL，中文硬编码）→ 按当前语言显示。
+ *  命中表内默认值 = 未改过名 → 用本地化 kindLabel；用户 rename 后不再命中，原样显示。 */
+const SERVER_DEFAULT_NAMES = {
+  '信号发生器': 'tone', '播放器': 'player', '音序器': 'seq', '混音器': 'mixer',
+  '滤波器': 'filter', '录音机': 'recorder', '音频插件': 'plugin',
+  '输入设备': 'input', '输出设备': 'device', '声卡': 'soundcard', '系统音频': 'system',
+  '应用程序': 'application', 'MIDI 设备': 'midi', 'MIDI 输出': 'midiout',
+};
+const nodeLabel = (n) => {
+  const raw = n.type === 'processor' ? n.params?.name : n.ref?.name;
+  if (!raw) return kindLabel(n.kind);
+  const k = SERVER_DEFAULT_NAMES[raw];
+  return k ? kindLabel(k) : raw; // 默认名 → 本地化；用户名 → 原样
+};
 const portLabel = (total, c) => (total === 2 && c < 2 ? (c === 0 ? 'L' : 'R') : String(c + 1));
 
 /** 统一画布缺省布局：源靠左、处理居中、输出靠右（未持久化坐标的节点按序堆叠）。
@@ -478,11 +491,35 @@ function hudFieldRect() {
   };
 }
 
-/** 落位障碍 = 既有节点（+ 展开中的 HUD）。 */
+/** 浮层（toast / 检查器）在画布坐标系里的矩形：新节点落位要避开 —— 此前节点落在
+ *  画布顶部中央正好被 toast 盖住、落在右侧正好被检查器盖住（标题不可见，用户以为没加上）。 */
+function overlayFieldRects() {
+  const sc = $('#canvas-scroll');
+  if (!sc) return [];
+  const sr = sc.getBoundingClientRect();
+  const out = [];
+  const push = (el) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    out.push({
+      x: (r.left - sr.left + sc.scrollLeft) / canvasZoom,
+      y: (r.top - sr.top + sc.scrollTop) / canvasZoom,
+      w: r.width / canvasZoom, h: r.height / canvasZoom,
+    });
+  };
+  for (const t of document.querySelectorAll('.toast')) push(t);
+  const insp = $('aside#inspector');
+  if (insp && insp.getAttribute('aria-hidden') !== 'true') push(insp);
+  return out;
+}
+
+/** 落位障碍 = 既有节点（+ 展开中的 HUD）+ 浮层（toast/检查器）。 */
 function placeObstacles(p, selfId = null) {
   const hud = hudFieldRect();
   const rects = nodeRects(p, selfId ? [selfId] : []);
-  return hud ? [...rects, { id: '__hud__', ...hud }] : rects;
+  if (hud) rects.push({ id: '__hud__', ...hud });
+  rects.push(...overlayFieldRects().map((r, i) => ({ id: '__overlay' + i + '__', ...r })));
+  return rects;
 }
 
 /** 新增节点的落点：期望位置被占则自动找空位（不覆盖既有节点）。 */
@@ -1327,7 +1364,7 @@ function sourceCardHtml(n, p) {
     <div class="app-ports ${sysFlow ? 'sys-on' : playing ? 'sys-off' : ''}" title="${sysFlow ? t('app.sysFlowOn') : ''}">
       ${portsHtml(n, 'out')}
     </div>
-    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('application'), recBadge)}
+    ${nodeHeadHtml(n, icon, nodeLabel(n), recBadge)}
     ${recPorts}
     <div class="app-orig-row">
       <span class="ao-label">${t('app.origLabel')}</span>
@@ -1351,7 +1388,7 @@ function sourceCardHtml(n, p) {
     return `
   <div class="card kind-player ${muted ? 'muted' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
-    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('player'))}
+    ${nodeHeadHtml(n, icon, nodeLabel(n))}
     <div class="card-controls">
       <button class="btn sm ${on ? 'toggled' : ''}" data-action="player-play" data-node="${n.id}" ${file ? '' : 'disabled'}
         title="${on ? t('player.stopTitle') : t('player.playTitle')}">${on ? ICON.stop : ICON.play} ${on ? t('player.stop') : t('player.play')}</button>
@@ -1384,7 +1421,7 @@ function sourceCardHtml(n, p) {
         <span class="pd"></span><span class="pl">♪</span>
       </button>
     </div>
-    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('midi'))}
+    ${nodeHeadHtml(n, icon, nodeLabel(n))}
     ${virtual ? `
     <div class="card-controls">
       <button class="btn sm ${playing ? 'toggled' : ''}" data-action="midi-play" data-node="${n.id}"
@@ -1413,7 +1450,7 @@ function sourceCardHtml(n, p) {
         <span class="pd"></span><span class="pl">♪</span>
       </button>
     </div>
-    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('seq'))}
+    ${nodeHeadHtml(n, icon, nodeLabel(n))}
     <div class="seq-ctl">
       <button class="btn sm ${s.playing ? 'toggled' : ''}" data-action="seq-play" data-node="${n.id}"
         title="${s.playing ? t('seq.stopTitle') : t('seq.playTitle')}">${s.playing ? ICON.stop : ICON.play} ${s.playing ? t('seq.stop') : t('seq.play')}</button>
@@ -1444,7 +1481,7 @@ function sourceCardHtml(n, p) {
     return `
   <div class="card kind-tone ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
-    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('tone'))}
+    ${nodeHeadHtml(n, icon, nodeLabel(n))}
     <div class="card-controls">
       <button class="btn sm rec ${on ? 'toggled' : ''}" data-action="tone-play" data-node="${n.id}"
         title="${on ? t('tone.stopTitle') : t('tone.playTitle')}">${on ? ICON.stop : ICON.wave} ${on ? t('tone.stop') : t('tone.play')}</button>
@@ -1469,7 +1506,7 @@ function sourceCardHtml(n, p) {
   return `
   <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
-    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel(n.kind))}
+    ${nodeHeadHtml(n, icon, nodeLabel(n))}
     ${inputEntry ? devCtl : volRowHtml({
       vol, muted, ariaName: n.ref?.name, muteTitle: t('node.muteTitle'),
       volAttrs: `data-action="vol" data-node="${n.id}"`,
@@ -1518,7 +1555,7 @@ function outputCardHtml(n) {
         <span class="pd"></span><span class="pl">♪</span>
       </button>
     </div>
-    ${nodeHeadHtml(n, kindIcon.midiout || kindIcon.midi, n.ref?.name || kindLabel('midiout'))}
+    ${nodeHeadHtml(n, kindIcon.midiout || kindIcon.midi, nodeLabel(n))}
     <div class="midi-meta ${online ? '' : 'off'}">${virtual ? t('midiout.virtualMeta') : (online ? t('midi.hwOnline') : t('midi.hwOffline'))}</div>
   </div>`;
   }
@@ -1531,7 +1568,7 @@ function outputCardHtml(n) {
   return `
   <div class="card kind-device has-in-ports ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
-    ${nodeHeadHtml(n, ICON.speaker, (n.ref?.name || kindLabel('device')).replace(/ \((Input|Output)\)$/, ''))}
+    ${nodeHeadHtml(n, ICON.speaker, nodeLabel(n).replace(/ \((Input|Output)\)$/, ''))}
     ${outCtl}
     ${meterHtml(n, (n.channels || 2) >= 2 ? 2 : 1, t('node.levelIn'))}
   </div>`;
@@ -1567,7 +1604,7 @@ function soundcardCardHtml(n) {
   return `
   <div class="card kind-soundcard has-in-ports ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
-    ${nodeHeadHtml(n, ICON.wave, n.ref?.name || kindLabel('soundcard'))}
+    ${nodeHeadHtml(n, ICON.wave, nodeLabel(n))}
     ${chCtl}
     ${ctl}
     ${meterSide('play', t('sc.play'))}
@@ -1854,10 +1891,12 @@ async function autoWire(profileId, node) {
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 let flowEls = {}; // key -> { g, path, glow, dot, len, phase, fromNode }
+let sourceErrSeen = null; // nodeId|message -> 上次 toast 时刻（source-error 事件节流）
 
 /** 节点是否真的有音频流（图真实反映：实线 = 流已建立，虚线 = 期望流）：
  *  流的存在只看端点与上游连通 —— 节点/连线静音 = 0 数据流（灰实线），不算断流。
- *  应用节点 = 正在播放（有 tap 流）；input/system = 设备在核内可解析（采集端点随编译建立）；
+ *  应用节点 = 正在播放（有 tap 流）；tone/player/seq = 播放开关；
+ *  input/system = 设备在核内可解析（采集端点随编译建立）；
  *  输出设备 = 设备可解析；处理节点 = 上游任一连线来自 live 节点。
  *  已激活的流即使数据全 0（静音音频/数字静音）也保持流动。 */
 function computeLive(p, byId) {
@@ -1871,8 +1910,8 @@ function computeLive(p, byId) {
       if (n.kind === 'application') {
         const info = state.apps.find((a) => a.name === n.ref?.name);
         v = !!info?.playing;
-      } else if (n.kind === 'tone') {
-        v = !!n.params.on; // 信号发生器：播放开关即「有流」
+      } else if (n.kind === 'tone' || n.kind === 'player' || n.kind === 'seq') {
+        v = !!n.params.on; // 信号发生器/播放器/音序器：播放开关即「有流」（源节点，无上游）
       } else if (n.kind === 'input' || n.kind === 'system') {
         v = !!(state.physical.inputs || []).some((x) => x.id === n.ref?.id);
       } else if (n.type === 'output') {
@@ -3953,7 +3992,8 @@ const ACTIONS = {
     updateSettingsDom(true); // 只换内容：卡片壳不动，动画不重播
   },
   'open-perms': () => openPermsDialog(true),
-  'close-perms': () => closePermsDialog(),
+  // × 与 Later 都是用户主动搁置：本会话不再自动弹（齿轮红点/设置入口仍在）
+  'close-perms': () => { sessionStorage.setItem('wavway-perms-later', '1'); closePermsDialog(); },
   'reload-gui': () => location.reload(),
   'shortcuts': () => openShortcutsDialog(),
   'set-theme': (el) => {
@@ -4487,7 +4527,10 @@ const ACTIONS = {
         const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
         const res = await api('POST', '/api/record/stop', { nodeId, file: `wavway-${stamp}.wav` });
         state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
-        if (res?.wav) toast(t('rec.saved', { file: `<code>${esc(res.wav.file)}</code>` }));
+        if (res?.wav) {
+          const base = res.wav.file.split('/').pop();
+          toast(t('rec.saved', { file: `<code title="${esc(res.wav.file)}">${esc(base)}</code>` }));
+        }
         else toast(t('rec.stopped'));
       });
       render();
@@ -5171,6 +5214,20 @@ function connectSSE() {
     } catch { /* 瞬态：按普通环境事件处理 */ }
     onAmbientChange();
   });
+  // 核侧源/输出端点启动失败 → toast（同一节点同一原因 5s 只提示一次，避免重建风暴刷屏）
+  es.addEventListener('source-error', (ev) => {
+    try {
+      const info = JSON.parse(ev.data);
+      const key = info.nodeId + '|' + info.message;
+      const now = Date.now();
+      if (!sourceErrSeen) sourceErrSeen = new Map();
+      if (now - (sourceErrSeen.get(key) || 0) < 5000) return;
+      sourceErrSeen.set(key, now);
+      if (sourceErrSeen.size > 40) sourceErrSeen.clear(); // 兜底防泄漏
+      const n = selectedProfile()?.nodes.find((x) => x.id === info.nodeId);
+      toast(t('toast.sourceError', { node: n ? nodeLabel(n) : info.nodeId, msg: info.message }), { err: true });
+    } catch { /* 瞬态 */ }
+  });
   // TCC 权限变化推送（服务端监视 tccd 落库）→ 红点/chip/引导层即时自愈
   es.addEventListener('perms', (ev) => {
     try { applyPermsPayload(JSON.parse(ev.data)); } catch { /* 瞬态 */ }
@@ -5625,8 +5682,9 @@ async function boot() {
   $('#zoom-fit')?.addEventListener('click', () => zoomToFit());
   $('#arrange-btn')?.addEventListener('click', () => autoArrange());
   applyZoomDom();
-  // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）
-  if (permsMissing() && settings.autoOnboard) {
+  // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）。
+  // 用户点过「Later」的会话内不再自动弹（sessionStorage 记忆）—— 手动入口（齿轮红点）保留。
+  if (permsMissing() && settings.autoOnboard && !sessionStorage.getItem('wavway-perms-later')) {
     openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
     autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
@@ -5656,7 +5714,7 @@ function renderStatusBar() {
       ? `<span class="sb-seg sb-grow" title="${esc(p.name)}">${ICON.wave.replace('width="15"', 'width="11"').replace('height="15"', 'height="11"')} ${esc(p.name)} · ${isActive(p) ? t('statusbar.active') : t('statusbar.inactive')}</span>`
       : `<span class="sb-seg sb-grow">${t('statusbar.noProfile')}</span>`,
     p ? `<span class="sb-seg">${t('statusbar.graph', { n: nodeN, m: edgeN })}</span>` : '',
-    recN ? `<span class="sb-seg sb-rec"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
+    recN ? `<span class="sb-seg sb-rec" title="${t('statusbar.recTitle')}"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
     `<button class="sb-seg sb-help" data-action="open-shortcuts" title="${t('shortcuts.title')}"><kbd>?</kbd> ${t('shortcuts.title')}</button>`,
   ].join('');
 }
@@ -5775,6 +5833,20 @@ function clearAllGoals() {
   renderGoalHud();
 }
 
+/** 步骤完成闩（持久）：纯推导会随实时状态回退（如「录一条」在停止录音后
+ *  state.recordings 清空 → 完成态倒退回步骤清单）。「已达成」是既成事实，
+ *  一旦打勾永久记忆（随「不再引导」一并清除）。 */
+const latchKey = (pid, goalId, i) => `${pid}:latch`;
+function stepLatched(pid, goalId, i) {
+  const l = goalStore[latchKey(pid, goalId, i)];
+  return !!l && !!l[`${goalId}:${i}`];
+}
+function latchStep(pid, goalId, i) {
+  const k = latchKey(pid, goalId, i);
+  const l = (goalStore[k] ||= {});
+  if (!l[`${goalId}:${i}`]) { l[`${goalId}:${i}`] = true; saveGoals(); }
+}
+
 /** 目标步骤按图状态推导（done 都是纯函数；HUD 每 render 重算）。 */
 const GOALS = {
   'record-app': {
@@ -5820,7 +5892,11 @@ function renderGoalHud() {
   hud.classList.toggle('collapsed', hudCollapsed);
   if (!p || !goal || settings.goalGuide === false) { hud.hidden = true; return; }
   hud.hidden = false;
-  const marks = goal.steps.map((st) => !!st.done(p));
+  const marks = goal.steps.map((st, i) => {
+    const d = !!st.done(p) || stepLatched(p.id, goalId, i);
+    if (d) latchStep(p.id, goalId, i); // 达成即闩住（不随实时状态回退）
+    return d;
+  });
   const doneN = marks.filter(Boolean).length;
   const allDone = doneN === marks.length;
   const currentIdx = marks.findIndex((m) => !m);

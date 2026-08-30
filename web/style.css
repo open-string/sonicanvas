@@ -958,7 +958,8 @@ html[data-theme="light"] .toast .t-close { color: rgba(255, 255, 255, 0.6); }
 .toast.err .t-ico { color: var(--danger); }
 html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .toast .t-ico { flex: none; margin-top: 1px; }
-.toast .t-msg code { font-family: var(--mono); font-size: 11px; color: var(--accent-strong); word-break: break-all; }
+.toast .t-msg code { font-family: var(--mono); font-size: 11px; color: var(--accent-strong);
+  word-break: normal; overflow-wrap: anywhere; cursor: help; }
 .toast .t-close {
   flex: none; background: none; border: none; color: var(--text-3); cursor: pointer; padding: 0 0 0 4px;
   display: grid; place-items: center; border-radius: 4px;
@@ -1335,10 +1336,11 @@ body.insp-open.mm-visible .fab { right: 480px; }
 .gh-step.done .gh-dot { background: var(--ok); border-color: var(--ok); color: #04310f; }
 .gh-step.current { background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); }
 .gh-step.current .gh-dot { border-color: var(--accent); color: var(--accent); animation: pulse-o 1.6s infinite; }
-.gh-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+/* 完成态底行：提示文案自成一行，按钮靠右一行 —— 长文案不再与按钮挤同一行绕排 */
+.gh-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px;
   padding: 7px 12px 10px; border-top: 1px dashed var(--line); }
-.gh-foot .gh-hint { font-size: 10px; color: var(--text-3); }
-.gh-foot .gh-acts { display: inline-flex; gap: 2px; flex: none; }
+.gh-foot .gh-hint { font-size: 10px; color: var(--text-3); flex: 1 1 100%; line-height: 1.45; }
+.gh-foot .gh-acts { display: inline-flex; gap: 2px; flex: none; margin-left: auto; }
 .gh-foot .gh-skip { font-size: 10.5px; color: var(--text-3); cursor: pointer; background: none; border: none;
   padding: 2px 4px; border-radius: 6px; font-family: var(--font); }
 .gh-foot .gh-skip:hover { color: var(--text-2); background: var(--tile-bg); }

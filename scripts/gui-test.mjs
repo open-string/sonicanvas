@@ -1122,8 +1122,10 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
         return { display: el.style.display, nodes: el.querySelectorAll('.mm-node').length,
           lines: el.querySelectorAll('line').length, view: !!el.querySelector('.mm-view') };
       });
+      // 节点数容忍 AutoLife：demo-listen 已激活本图（有内容）→ 正在播放的假应用/设备
+      // 会按 v14.2 语义自动上画布（慢机器上先于断言到达）。断言核心：矩形/连线/视口框齐备。
       ok('[minimap] 节点出视野后显示（节点矩形+连线+视口框）',
-        mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
+        mm.display === 'block' && mm.nodes >= 2 && mm.lines >= 2 && mm.view, JSON.stringify(mm));
       const fabRight = parseFloat(await page.$eval('.fab', (el) => getComputedStyle(el).right));
       ok('[minimap] FAB 左移避让（不压小地图）', fabRight >= 200, `fab.right=${fabRight}`);
     }
@@ -1157,7 +1159,9 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
       toneOn: p.nodes.find((n) => n.kind === 'tone')?.params?.on === true,
       hasOut: p.nodes.some((n) => n.kind === 'device') };
   });
-  ok('[引导] 一键试听落库（tone(on)+输出+连线）', demo.nodes === 2 && demo.edges === 2 && demo.toneOn && demo.hasOut, JSON.stringify(demo));
+  // AutoLife 容忍：激活后有内容的图会自动呈现正在运行的应用/设备（v14.2 语义），
+  // 慢机器上先于本断言到达 —— 核心断言：试听链路（tone 开 + 输出 + 连线）已落库。
+  ok('[引导] 一键试听落库（tone(on)+输出+连线）', demo.nodes >= 2 && demo.edges >= 2 && demo.toneOn && demo.hasOut, JSON.stringify(demo));
   // 清理：删试验 Profile，回到 Demo（净状态）
   await page.evaluate(async () => {
     const snap = await (await fetch('/api/profiles')).json();
