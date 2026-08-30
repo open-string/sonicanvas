@@ -281,7 +281,8 @@ func vaDeviceListFull() -> [[String: Any]] {
 }
 
 /// 设备输入静音（kAudioDevicePropertyMute 按查询的 scope）—— nil = 不支持。
-func deviceMuted(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Bool? {    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+func deviceMuted(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Bool? {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     var v: UInt32 = 0
     var sz = UInt32(MemoryLayout<UInt32>.size)
     guard AudioObjectGetPropertyData(id, &addr, 0, nil, &sz, &v) == noErr else { return nil }

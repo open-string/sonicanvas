@@ -413,3 +413,12 @@ test('security: 跨源 Origin 被拒（403）、同源/无 Origin 放行 —— 
   // 通配 CORS 头不再下发（跨源读面关闭）
   assert.equal(plain.headers.get('access-control-allow-origin'), null);
 });
+
+test('security: 静态文件伺服的路径穿越防护（../../ 与编码 %2e%2e 均不可越出 webRoot）', async () => {
+  const up = await fetch(base + '/../../../../etc/passwd');
+  assert.equal(up.status, 404);
+  const enc = await fetch(base + '/..%2f..%2f..%2fetc%2fpasswd');
+  assert.equal(enc.status, 404);
+  const deep = await fetch(base + '/lib/../../../../../etc/hosts');
+  assert.equal(deep.status, 404);
+});
