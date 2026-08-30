@@ -3042,6 +3042,101 @@ document.addEventListener('contextmenu', (e) => {
 
 /* ---------------- 键盘快捷键速查（? / ⌘/ / 设置·关于 / 画布右键） ---------------- */
 
+/** ⌘K 命令面板（uiux-polish C 层规划落地）：全命令模糊过滤 + 键盘导航。
+ *  命令 = 既有动作的扁平注册表（Profile 切换/新建模板/视图/偏好/弹层入口），
+ *  标签走既有 i18n 键 —— 语言切换后面板自动跟随。 */
+function commandList() {
+  const cmds = [];
+  const p = selectedProfile();
+  for (const prof of state.profiles) {
+    if (p && prof.id === p.id) continue;
+    cmds.push({
+      label: t('cmd.switchProfile', { name: prof.name }),
+      icon: ICON.wave,
+      action: () => { (async () => { await doAction(async () => { await api('PATCH', `/api/profiles/${prof.id}`, { active: true }); if (state.selectedId !== prof.id) { state.selectedId = prof.id; cancelSticky(); render(); } }); })(); },
+    });
+  }
+  for (const [id, nameKey] of [['blank', 'tpl.blank.name'], ['podcast', 'tpl.podcast.name'], ['app', 'tpl.app.name'], ['sys', 'tpl.sys.name']]) {
+    cmds.push({ label: `${t('profile.new')}: ${t(nameKey)}`, icon: ICON.plus, action: () => applyTemplate(id) });
+  }
+  const disabled = (sel) => document.querySelector(sel)?.disabled;
+  if (p) {
+    cmds.push({ label: t('edit.undoTitle'), icon: ICON.undo, disabled: disabled('#undo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }) });
+    cmds.push({ label: t('edit.redoTitle'), icon: ICON.redo, disabled: disabled('#redo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }) });
+    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('.fab') });
+    cmds.push({ label: t('ctx.arrange'), icon: ICON.layout, action: () => autoArrange() });
+  }
+  cmds.push({ label: t('canvas.fit'), icon: ICON.fit, action: () => zoomToFit() });
+  cmds.push({ label: t('canvas.zoomReset'), icon: ICON.win, action: () => setZoom(1) });
+  for (const th of ['light', 'dark', 'auto']) {
+    cmds.push({ label: `${t('settings.theme')}: ${t('settings.' + th)}`, icon: ICON.win, action: () => { settings.theme = th; saveSettings(); applyTheme(); renderTopbar(); } });
+  }
+  cmds.push({ label: `${t('settings.lang')}：中文`, icon: ICON.win, action: () => { settings.lang = 'zh'; saveSettings(); setLang('zh'); applyLang(); render(); } });
+  cmds.push({ label: `${t('settings.lang')}: English`, icon: ICON.win, action: () => { settings.lang = 'en'; saveSettings(); setLang('en'); applyLang(); render(); } });
+  for (const key of ['meters', 'flowAnim']) {
+    cmds.push({ label: `${t('settings.' + key)}: ${settings[key] ? 'OFF' : 'ON'}`, icon: ICON.knobs, action: () => { settings[key] = !settings[key]; saveSettings(); render(); } });
+  }
+  cmds.push({ label: t('topbar.settings'), icon: ICON.knobs, action: () => openSettings() });
+  cmds.push({ label: t('shortcuts.title'), icon: ICON.keyboard, action: () => openShortcutsDialog() });
+  return cmds;
+}
+
+function openCommandPalette() {
+  const layer = $('#modal-layer');
+  if (!layer) return;
+  const opener = document.activeElement;
+  layer.setAttribute('aria-hidden', 'false');
+  const commands = commandList().filter((c) => !c.disabled);
+  let idx = 0;
+  let query = '';
+  layer.innerHTML = `
+    <div class="modal cmdk" role="dialog" aria-modal="true" aria-label="${t('cmd.title')}">
+      <input type="text" class="cmdk-input" placeholder="${t('cmd.placeholder')}" aria-label="${t('cmd.title')}" />
+      <div class="cmdk-list" role="listbox" aria-label="${t('cmd.title')}"></div>
+    </div>`;
+  const input = layer.querySelector('.cmdk-input');
+  const list = layer.querySelector('.cmdk-list');
+  const close = () => {
+    layer.setAttribute('aria-hidden', 'true');
+    layer.innerHTML = '';
+    layer.onkeydown = null;
+    if (opener && opener.isConnected) opener.focus();
+  };
+  const renderList = () => {
+    const q = query.trim().toLowerCase();
+    const matches = commands.filter((c) => !q || c.label.toLowerCase().includes(q)).slice(0, 9);
+    idx = Math.min(idx, Math.max(0, matches.length - 1));
+    list.innerHTML = matches.length
+      ? matches.map((c, i) => `<div class="cmdk-row${i === idx ? ' active' : ''}" role="option" aria-selected="${i === idx}" data-i="${i}" tabindex="-1">${tiny(c.icon, 14)}<span>${esc(c.label)}</span></div>`).join('')
+      : `<div class="cmdk-empty">${t('cmd.empty')}</div>`;
+    list.querySelectorAll('.cmdk-row').forEach((row) => {
+      row.addEventListener('click', () => { close(); matches[Number(row.dataset.i)]?.action(); });
+    });
+    return matches;
+  };
+  let matches = renderList();
+  const run = () => { const c = matches[idx]; close(); c?.action(); };
+  input.addEventListener('input', () => { query = input.value; idx = 0; matches = renderList(); });
+  input.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      if (!matches.length) return;
+      idx = (idx + (ev.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length;
+      renderList();
+      list.children[idx]?.scrollIntoView({ block: 'nearest' });
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      run();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      close();
+    }
+  });
+  layer.click();
+  input.focus();
+}
+
 function openShortcutsDialog() {
   const layer = $('#modal-layer');
   if (!layer) return;
@@ -3060,6 +3155,7 @@ function openShortcutsDialog() {
           row(t('legend.transient'), []).replace('<span class="sk-keys"></span>', '<span class="sk-keys"><span class="lg-card"></span></span>'),
         ])}
         ${group('sk.gCanvas', [
+          row(t('cmd.title'), ['⌘ K']),
           row(t('sk.zoom'), ['⌘ +', '⌘ −', '⌘ 0']),
           row(t('sk.fit'), ['⌘ 1']),
           row(t('sk.wheelZoom'), [t('sk.kWheel')]),
@@ -5052,6 +5148,14 @@ document.addEventListener('keydown', (e) => {
     const redo = e.shiftKey || e.key === 'y' || e.key === 'Y';
     e.preventDefault();
     doAction(async () => { applyUndoDepths(await api('POST', redo ? '/api/redo' : '/api/undo')); });
+    return;
+  }
+  // ⌘K 命令面板：全命令模糊过滤 + 键盘导航（输入框内不劫持）
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+    const t0 = e.target;
+    if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+    e.preventDefault();
+    openCommandPalette();
     return;
   }
   // 画布缩放：⌘+ / ⌘− 调整，⌘0 重置（输入框内不劫持）

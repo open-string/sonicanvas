@@ -626,6 +626,38 @@ const idleMuted = await page.locator(`.flow-g[data-from="${seedIdleAppId}"]`).ev
 const idleOp2 = await idlePath.evaluate((el) => getComputedStyle(el).opacity);
 ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idleOp2) < 0.7, `${idleMuted} ${idleOp2}`);
 
+/* ---- ⌘K 命令面板：打开 → 过滤 → Enter 执行（主题切换闭环） ---- */
+{
+  await openWith({ lang: 'en', theme: 'light' });
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })));
+  await page.waitForTimeout(400);
+  ok('[cmdk] ⌘K 打开面板（输入框聚焦）', (await page.locator('.cmdk-input').count()) === 1
+    && await page.evaluate(() => document.activeElement?.classList.contains('cmdk-input')));
+  await page.locator('.cmdk-input').fill('theme');
+  await page.waitForTimeout(300);
+  const rowsFiltered = await page.locator('.cmdk-row').allTextContents();
+  ok('[cmdk] 过滤（theme → 恰好 3 条主题命令）', rowsFiltered.length === 3, JSON.stringify(rowsFiltered));
+  await page.locator('.cmdk-row').first().click(); // Theme: Light
+  await page.waitForTimeout(400);
+  ok('[cmdk] Enter/点击执行后面板关闭', (await page.locator('.cmdk').count()) === 0);
+  // 再开：过滤 dark → Enter → 主题变 dark（执行路径验证）
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })));
+  await page.waitForTimeout(300);
+  await page.locator('.cmdk-input').fill('dark');
+  await page.waitForTimeout(300);
+  await page.locator('.cmdk-input').press('Enter');
+  await page.waitForTimeout(400);
+  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+  ok('[cmdk] 过滤 dark → Enter 执行切主题', theme === 'dark', theme);
+  await page.evaluate(() => { /* 还原 light */ });
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })));
+  await page.waitForTimeout(300);
+  await page.locator('.cmdk-input').fill('light');
+  await page.waitForTimeout(300);
+  await page.locator('.cmdk-input').press('Enter');
+  await page.waitForTimeout(400);
+}
+
 /* ---- 节点重命名（双击标题）：改名落库（自定义名存 params.name；头部已有 pin+× 双钮不误触） ---- */
 {
   const seed = await page.evaluate(async () => {
