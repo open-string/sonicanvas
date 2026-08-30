@@ -119,6 +119,7 @@ function applyLang() {
     sb.setAttribute('aria-label', t('topbar.settings'));
   }
   $('#profile-capsule')?.setAttribute('aria-label', t('topbar.profilesAria'));
+  $('#edit-widget')?.setAttribute('aria-label', t('edit.toolbarAria'));
   const mmA = $('#minimap');
   if (mmA) mmA.setAttribute('aria-label', t('minimap.aria'));
   const ub = $('#undo-btn'), rb = $('#redo-btn');
