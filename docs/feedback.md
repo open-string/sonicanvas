@@ -1,5 +1,46 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v15（用户视角全功能走查修复轮 · 2026-08-31，分支 user-journey-iteration）**：
+> 以真实用户路径把应用完整用了一遍（首启权限弹窗 → 任务启动页三卡 → 录音任务全链路 →
+> 播放器/滤波器/混音器/信号发生器 → AU 插件参数面板 → MIDI 键盘/SEQ/DLS → Block 存用 →
+> 系统音频 sysroute → 虚拟声卡 → Profile 导出导入 → 设置/中英文/明暗主题 → 快捷键/撤销/
+> 搜索/整理布局 → CLI/doctor），每轮发现即修（5 个 commit，后端 169→172、GUI ALL PASS）：
+>
+> - **连线流动回归（可见性核心）**：computeLive 无 player/seq 分支 —— 源节点落「看上游」
+>   else 永远 false，播放中连线仍是虚线待命（v13.4/v14 引入）。补播放开关分支。
+> - **A14 sysroute 滞留环回卡（实机踩中）**：上个会话异常退出把默认输出留在虚拟声卡时，
+>   on 的 previous 守卫跳过记录 → off「无先前输出可恢复」→ 全系统声音被困环回（静音）。
+>   on/off 双侧物理输出兜底（名称启发式与 physical.js 同源），restoredTo 语义修正为
+>   实际恢复到的设备。滞留态实机验证：off → 「系统输出已恢复: External Headphones」。
+> - **A17 ⌘D 副本双重前缀**：复制整体传 spec.ref → pluginSpec.id 取到带前缀 ref.id →
+>   pluginId 变 au:au:… → 核报「AU 身份非法」→ 副本永远直通。model 层归一（带 pluginId
+>   的 ref 用裸身份），全格式全调用方一次修复。
+> - **A16 降级直通可视化**：插件加载失败仅进日志 —— 用户加效果器却听不出效果零提示。
+>   mix.set warnings → audiocore 差分 emit plugin-status → SSE → GUI toast + 节点「直通」
+>   徽标（恢复即清）；status() 带 pluginWarnings 补页面晚启动盲区；makeInstance try? 吞错
+>   改 do/catch 落日志；**PluginInstanceCache.setLogSink 此前无调用方**（实例日志全丢），
+>   runCore 安装 sink 桥 stderr+事件流 —— A17 的真因即靠它定位。
+> - **插件参数真实单位**：AU 扫描补 unit/unitName 元数据；GUI 按 AudioUnitParameterUnit
+>   格式化（AUMatrixReverb 的 0.01474… → 「15 ms」、Dry/Wet 100 → 「100%」），其余格式
+>   参数名后缀启发式兜底；拖动实时标签与 aria-valuetext 同步。
+> - **修复轮 1（9 项用户可见小缺陷）**：HUD 完成态回退（步骤达成闩持久化）、HUD 完成面板
+>   绕排、权限弹窗每次刷新重弹（Later 会话抑制）、节点落位被 toast/检查器遮挡（落位障碍
+>   纳入浮层矩形）、保存 toast 长路径断行（只显文件名 title 全路径）、「录音中 ×N」歧义、
+>   默认节点名中文落库英文界面显示中文（SERVER_DEFAULT_NAMES 归一 + 九处源卡标题绕过
+>   nodeLabel 收敛）。
+> - **核二进制陈旧坑（环境）**：仓库 bin/ww-audio 落后源码一个特性代（player.start 不存在），
+>   GUI 对核侧失败又无提示 → 「按播放无声零反馈」。提示链路本轮已补（source-error toast）；
+>   开发流程注意 rebuild 后再走查。
+> - **顺带验证为设计而非缺陷**：混音器 mono 总线（4入/1出，backlog 记认知陷阱与立体声
+>   总线评估）；edge 判重 edgeKey 完整四元组无缺陷；连线悬停操作条（tooltip 含静音/断开）；
+>   AutoLife 播放应用自动上画布、活动停止回收；音量/静音与系统双向同步（感知曲线一致）；
+>   键盘 MIDI 弹奏 → DLS 出声（tap 电平实证）；⌘F 定位选中、双击重命名、一键整理、
+>   导出双次导入新 ID 无冲突。
+> - **GUI 套件两处既有脆弱断言**（AutoLife 激活后铺假应用先于断言到达，慢机器必现，基线
+>   stash 复跑同样失败归因）改为容忍自动节点；新增 [i18n] 断言锁默认名归一。
+>
+> 验证：后端 172/172、GUI ALL PASS；全程浏览器实操（Playwright + 截图取证）。
+
 > **v14.3（驱动安装解锁首启门 · 2026-08-31）**：随包虚拟声卡驱动的安装曾被挂在
 > 「首启种子」门里（`firstRunSeed && hardware && 零 Profile` 才检查）—— 只要有过任何
 > Profile，驱动就永远不会装/更新：老用户升级新版驱动、或有旧数据但没装过驱动的场景
