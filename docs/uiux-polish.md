@@ -248,6 +248,14 @@
 
 验证基线：后端 **150/150**、GUI **ALL PASS**（171 项）、i18n zh/en **405 键对称**。
 
+## 17. 现场缺陷修复：空画布虚框麦克风无限闪烁（已随 DMG 重新安装）
+
+**现象**：新建空 Profile 后画布每 ~5 秒闪现/消失一个虚框麦克风（daemon.log 可见 `+ input|hw_macbook_pro_microphone_in` 与 `core: capture nd_xxx hw 188` 交替循环）。
+
+**根因**（反馈循环）：麦克风被系统侧持续持有（runningInput=true）→ AutoLife 加自动节点 → 图编译后核为该节点开计量 capture（key=节点id）→ 下一轮 reconcile 把这个 capture 误当「用户占用」从 desired 排除 → 未固定无连线 → 移除 → capture 停 → 设备仍运行 → 再加 → 无限循环。
+
+**修复**：`_runningInputs` 排除 captured 时跳过「Auto 管理的未固定输入节点自身」的 capture——那是加节点的结果而非用户占用；用户路由的 capture（key 非任何 auto 节点 id）仍照旧排除。回归测试还原旧代码确认 FAIL。修复后已重新编译 DMG、重装并重启应用，现场确认不再闪烁。
+
 ## 16. 收尾验证（最终状态）
 
 - **双来源虚框一致性实测**：手动来源（`origin:'manual', pinned:false`，即 toggle-pin 后的状态）与 auto 来源的未固定节点都呈虚框、检查器都报「临时 · 活动停止自动隐藏」——语义统一在真实渲染中成立（注意：不带 `pinned` 的新增默认 manual+常驻，是模型的有意设计）。
