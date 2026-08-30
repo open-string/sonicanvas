@@ -823,6 +823,14 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
   // 随包虚拟声卡驱动（仅打包 App）：启动即与系统 HAL 目录比对（同步，无随包驱动 = 开发模式 no-op）。
   const appRoot = new URL('../../', import.meta.url).pathname;
   const driverCheck = checkBundledDriver(appRoot);
+  // 驱动安装不挂首启门：每次启动都比对（已装同版 = 上面同步判定，零开销；缺失/版本不一致 →
+  // 管理员授权安装）。此前安装嵌在「零 Profile 首启」块内 —— 老用户升级驱动、或有旧数据但
+  // 从未装过驱动的机器永远走不到安装（driver.js 承诺的「取消后下次启动再提示」也因此失效）。
+  // 无核（hardware 缺失）时不装：虚拟声卡功能整体不可用，弹窗只会打扰。
+  const driverInstall = hardware && driverCheck === 'needs-install'
+    ? installBundledDriver({ appRoot, logger: (m) => { console.log(`[driver] ${m}`); pushEvent(m); } })
+        .catch((err) => { console.log(`[driver] ${String(err)}`); pushEvent(`驱动安装失败: ${err.message}`); })
+    : null;
   // 首启引导：全新安装（无任何 Profile）→ 默认画布（虚拟声卡 + 信号发生器 + 录音机）并激活
   //（firstRunSeed:false 供密闭测试关闭 —— 测试自带种子数据，见 scripts/gui-test.mjs）。
   // 驱动需要安装（管理员弹窗可能等用户数分钟）时不阻断 listen —— GUI 先上线空画布，
@@ -836,13 +844,9 @@ export async function startServer({ port = 7788, host = '127.0.0.1', home, webRo
     } catch { /* 种子失败不阻断启动 */ }
   };
   if (firstRunSeed && hardware && engine.profiles.size === 0) {
-    if (driverCheck === 'needs-install') {
-      installBundledDriver({ appRoot, logger: (m) => { console.log(`[driver] ${m}`); pushEvent(m); } })
-        .catch((err) => { console.log(`[driver] ${String(err)}`); pushEvent(`驱动安装失败: ${err.message}`); })
-        .finally(() => {
-          // coreaudiod 刚重启：常驻核的 HAL 连接需要短暂恢复期，缓一拍再建卡（失败仍会降级 seed）
-          setTimeout(() => seedFirstRun().catch(() => {}), 2000).unref?.();
-        });
+    if (driverInstall) {
+      // coreaudiod 刚重启：常驻核的 HAL 连接需要短暂恢复期，缓一拍再建卡（失败仍会降级 seed）
+      driverInstall.finally(() => { setTimeout(() => seedFirstRun().catch(() => {}), 2000).unref?.(); });
     } else {
       await seedFirstRun();
     }
