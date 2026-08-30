@@ -11,6 +11,12 @@ import AVFoundation
 import AppKit // NSRunningApplication（进程是否为 .app —— collectAudioProcesses 的 isApp 标注）
 import os // os_unfair_lock（优先级捐赠 —— 电平累计锁在渲染线程上使用）
 
+/// 进程归责（TCC 同源语义）：helper 音频进程归属其宿主应用（Chrome/Electron 的音频
+/// 出在「XX Helper」工具进程，用户认知与图标都应是宿主应用）。libsystem 私有符号
+///（AudioCap 同款用法，macOS 10.14+ 恒在）；返回 <=0 或等于自身时不归责。
+@_silgen_name("responsibility_get_pid_responsible_for_pid")
+func responsibility_get_pid_responsible_for_pid(_ pid: pid_t) -> pid_t
+
 /// os_unfair_lock 的堆封装（结构体直接存属性会被 Swift 拷贝，必须固定地址）。
 /// 与 NSLock 的区别在于优先级捐赠：渲染线程等锁时持锁的普通线程会被临时提升，
 /// 不会出现「快照线程持锁被抢占、实时线程干等」的优先级反转（audit C4）。
@@ -2848,7 +2854,7 @@ func collectAudioProcesses() -> [[String: Any]] {
         // bundle = .app 路径（GUI 应用图标提取 /api/apps/icon 的解析源，非应用为空串）
         let runningApp = pid > 0 ? NSRunningApplication(processIdentifier: pid) : nil
         let isApp = runningApp?.bundleURL != nil
-        out.append(["pid": Int(pid), "name": procName, "bundleId": bid as String,
+        var row: [String: Any] = ["pid": Int(pid), "name": procName, "bundleId": bid as String,
                     "audioActive": consuming != 0, "playing": playing != 0, "recording": recording != 0,
                     "isApp": isApp as NSNumber,
                     "bundle": (runningApp?.bundleURL?.path ?? "") as String,
@@ -2856,7 +2862,16 @@ func collectAudioProcesses() -> [[String: Any]] {
                     "inputDevices": inDevs.map { Int($0) },
                     "outputDevices": outDevs.map { Int($0) },
                     "inputDeviceInfo": inInfo,
-                    "outputDeviceInfo": outInfo])
+                    "outputDeviceInfo": outInfo]
+        // 归责宿主：respPid 有效、异于自身、且宿主是真 .app → 附 host 三元组，
+        // JS 侧 mergeHelperApps 据此把 helper 行并入宿主应用行（名称/图标/tap pid 三统一）
+        let respPid = pid > 0 ? responsibility_get_pid_responsible_for_pid(pid) : -1
+        if respPid > 0, respPid != pid, let hostApp = NSRunningApplication(processIdentifier: respPid), let hb = hostApp.bundleURL {
+            row["hostPid"] = Int(respPid)
+            row["hostName"] = hostApp.localizedName ?? hb.deletingPathExtension().lastPathComponent
+            row["hostBundle"] = hb.path
+        }
+        out.append(row)
     }
     return out
 }

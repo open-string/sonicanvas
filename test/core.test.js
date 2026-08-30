@@ -421,6 +421,67 @@ test('mergeWebkitProxyApps：全部 GPU 静默时取第一实例；无 GPU / 无
   assert.equal(mergeWebkitProxyApps(noHost), noHost, '无宿主行返回原数组');
 });
 
+/* ---------------- 归责宿主归并（Chrome/Electron helper 进程） ---------------- */
+import { mergeHelperApps } from '../src/core/audiocore.js';
+
+const CHROME_HELPER = (pid, playing, extra = {}) => ({
+  pid, name: 'Google Chrome Helper', bundleId: 'com.google.Chrome.helper',
+  playing, recording: false, audioActive: playing, isApp: false, bundle: '',
+  inputDevices: [], outputDevices: playing ? [66] : [],
+  inputDeviceInfo: [], outputDeviceInfo: playing ? [{ id: 66, name: 'MacBook Pro扬声器', channels: 2, rate: 48000 }] : [],
+  hostPid: 100, hostName: 'Google Chrome', hostBundle: '/Applications/Google Chrome.app',
+  ...extra,
+});
+const CHROME_MAIN = () => ({
+  pid: 100, name: 'Google Chrome', bundleId: 'com.google.Chrome',
+  playing: false, recording: false, audioActive: false, isApp: true, bundle: '/Applications/Google Chrome.app',
+  inputDevices: [], outputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [],
+});
+
+test('mergeHelperApps：helper 并入宿主（名称=宿主 / pid=出声进程 / 设备与标志合并 / 别名保留）', () => {
+  const out = mergeHelperApps([CHROME_HELPER(201, false), CHROME_HELPER(202, true), CHROME_MAIN()]);
+  assert.equal(out.length, 1, '三行归并为一行');
+  const c = out[0];
+  assert.equal(c.name, 'Google Chrome', '显示名 = 宿主应用');
+  assert.equal(c.pid, 202, 'pid = 实际在播的 helper（tap 目标 —— 命中静默行则电平必空）');
+  assert.equal(c.playing, true);
+  assert.equal(c.isApp, true, '宿主是真 .app（GUI 应用 tab 默认可见）');
+  assert.equal(c.bundle, '/Applications/Google Chrome.app', '图标解析源 = 宿主 bundle');
+  assert.deepEqual(c.outputDeviceInfo.map((d) => d.id), [66], '琥珀线去向归因保留');
+  assert.deepEqual(c.aliases, ['Google Chrome Helper'], '原始进程名入别名');
+});
+
+test('mergeHelperApps：无宿主行也可归并；无 host 字段原样返回', () => {
+  const noMain = mergeHelperApps([CHROME_HELPER(201, true)]);
+  assert.equal(noMain.length, 1);
+  assert.equal(noMain[0].name, 'Google Chrome');
+  assert.equal(noMain[0].pid, 201);
+  const plain = [CHROME_MAIN(), { pid: 42, name: 'afplay', playing: true }];
+  assert.equal(mergeHelperApps(plain), plain, '无 hostPid 行返回原数组');
+});
+
+test('applyApps：helper 归并后按宿主名与旧 helper 名都能解析 pid（旧配置节点兼容）', () => {
+  const core = new AudioCore({ profiles: new Map() }, { helperCmd: null });
+  core.applyApps([CHROME_HELPER(201, false), CHROME_HELPER(202, true), CHROME_MAIN()]);
+  assert.equal(core.appPids.get('Google Chrome'), 202, '宿主名 → 在播 helper 的 pid');
+  assert.equal(core.appPids.get('Google Chrome Helper'), 202, '旧 helper 名（别名）→ 同一 pid');
+  assert.equal(core.appInfo.get('Google Chrome Helper').playing, true, '别名继承播放态');
+  const rows = core.appList.filter((a) => /Chrome/.test(a.name));
+  assert.equal(rows.length, 1, '应用表只剩宿主一行');
+});
+
+test('applyApps：wavway 家族自过滤 —— 原始 ww-audio 行与归并后 wavway 行都不上应用表', () => {
+  const core = new AudioCore({ profiles: new Map() }, { helperCmd: null });
+  core.applyApps([
+    // 已安装 Wavway.app 实例：核在播 + 壳的 WebKit GPU 行（归并后名字变 wavway）
+    { pid: 900, name: 'ww-audio', playing: true, recording: false, audioActive: true, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [], hostPid: 890, hostName: 'wavway', hostBundle: '/Applications/Wavway.app' },
+    { pid: 901, name: 'com.apple.WebKit.GPU', bundleId: 'com.apple.WebKit.GPU', playing: false, recording: false, audioActive: false, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [], hostPid: 890, hostName: 'wavway', hostBundle: '/Applications/Wavway.app' },
+    CHROME_HELPER(202, true), CHROME_MAIN(),
+  ]);
+  assert.ok(!core.appList.some((a) => /^(wavway|ww-audio)$/i.test(a.name)), 'wavway 家族不出现在应用表');
+  assert.equal(core.appPids.get('Google Chrome'), 202, '其他应用归并不受影响');
+});
+
 test('applyApps：GPU 归并先于 com.apple.* 噪音过滤（Safari 播放不再被丢弃）', () => {
   const core = new AudioCore({ profiles: new Map() }, { helperCmd: null });
   core.applyApps([

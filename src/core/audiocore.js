@@ -60,6 +60,56 @@ export function mergeWebkitProxyApps(rawApps) {
   return rawApps.filter((a) => a !== host && !isWebkitGpu(a)).concat(merged);
 }
 
+/** 把 helper 音频进程并入其归责宿主应用行（导出供单测）。
+ *  Chrome/Electron 多进程架构：音频出在「Google Chrome Helper」等工具进程，核按
+ *  TCC 归责语义上报 hostPid/hostName/hostBundle（见 collectAudioProcesses）。归并后：
+ *  - 名称/图标/isApp = 宿主应用（用户认知层）；
+ *  - pid = 实际持有音频的活动进程（tap 语义按进程 —— tap 宿主主进程将一无所获，
+ *    这也是同名多 helper 时「显示在播、电平却空」的根源：名->pid 映射命中静默行）；
+ *  - 标志取或、设备信息按 id 去重合并（琥珀线去向/录音来源归因）；
+ *  - aliases 保留被并入行的原始进程名 —— 旧配置按 helper 名固定的节点仍可解析 pid。 */
+export function mergeHelperApps(rawApps) {
+  const byHost = new Map(); // hostPid -> [helper rows]
+  for (const a of rawApps) {
+    if (a?.hostPid > 0 && a.hostName) {
+      if (!byHost.has(a.hostPid)) byHost.set(a.hostPid, []);
+      byHost.get(a.hostPid).push(a);
+    }
+  }
+  if (!byHost.size) return rawApps;
+  const dedupeById = (rows) => {
+    const seen = new Set();
+    return rows.filter((d) => (seen.has(d.id) ? false : (seen.add(d.id), true)));
+  };
+  const out = rawApps.filter((a) => !(a?.hostPid > 0 && a.hostName));
+  for (const [hostPid, group] of byHost) {
+    // 宿主主进程自己也持有音频客户端时（自身无 hostPid）一并吸收
+    const hostIdx = out.findIndex((a) => a.pid === hostPid);
+    const host = hostIdx >= 0 ? out.splice(hostIdx, 1)[0] : null;
+    const rows = host ? [host, ...group] : group;
+    const active = rows.find((a) => a.playing) || rows.find((a) => a.recording) || rows[0];
+    const hostName = group[0].hostName;
+    out.push({
+      ...(host || {}),
+      name: hostName,
+      pid: active.pid,
+      bundleId: host?.bundleId || group[0].bundleId || null,
+      bundle: group[0].hostBundle || host?.bundle || '',
+      isApp: true,
+      playing: rows.some((a) => a.playing),
+      recording: rows.some((a) => a.recording),
+      audioActive: rows.some((a) => a.audioActive),
+      inputDevices: [...new Set(rows.flatMap((a) => a.inputDevices || []))],
+      outputDevices: [...new Set(rows.flatMap((a) => a.outputDevices || []))],
+      inputDeviceInfo: dedupeById(rows.flatMap((a) => a.inputDeviceInfo || [])),
+      outputDeviceInfo: dedupeById(rows.flatMap((a) => a.outputDeviceInfo || [])),
+      proxied: true, // 音频来自 helper 进程（GUI 不特别展示，调试用）
+      aliases: [...new Set(rows.map((a) => a.name).filter((n) => n && n !== hostName))],
+    });
+  }
+  return out;
+}
+
 /** Block 编译期展开（compileGraph 前置的纯数据变换，导出供单测）：
  *  block 节点替换为 `blockId/internalId` 命名空间化的内部节点 + 内部线，外部线按端口
  *  映射改接内部目标；MIDI 入线扇出到全部内部 MIDI 入口。
@@ -518,12 +568,31 @@ export class AudioCore {
   applyApps(rawApps) {
     // Safari 的音频在 WebKit GPU 进程（见 mergeWebkitProxyApps）——先归并再过滤，
     // 否则 /^com\.apple\./ 噪音过滤会把 GPU 行丢掉，Safari 播放不可见。
-    const apps = mergeWebkitProxyApps(rawApps).filter((a) => a.pid > 0 && a.name && a.pid !== this.corePid && a.name !== 'ww-audio' && !/^com\.apple\./.test(a.name || ''));
+    // 再做通用归责宿主归并（mergeHelperApps）：Chrome/Electron 的「XX Helper」并入宿主应用。
+    // 自过滤分两段：ww-audio/自身核按「原始行」滤（归并后名字会变成宿主，如 Terminal/wavway，
+    // 原始名就丢了）；wavway 家族名按「归并后」滤（壳的 WebKit GPU 行归并后才叫 wavway，
+    // 旧的 com.apple.* 名过滤对它已不生效）。多实例（如已安装的 Wavway.app 与 repo 开发实例
+    // 并存）也一并覆盖 —— 任何 wavway 家族进程恒不作为应用出现。
+    const rawFiltered = rawApps.filter((a) => a && a.pid > 0 && a.pid !== this.corePid && (a.name || '') !== 'ww-audio');
+    const apps = mergeHelperApps(mergeWebkitProxyApps(rawFiltered)).filter((a) => a.name && !/^(wavway|ww-audio|node)$/i.test(a.name) && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();
     const info = new Map(); // 应用名 -> {pid, playing, recording}（录音-only 应用无输出可 tap）
     for (const a of apps) {
+      // 同名多行（归并后仍可能：同名进程多实例）：有音频活动的行优先 —— 名->pid 命中
+      // 静默行会让 tap 落到不出声的进程（显示在播、电平却空）
+      const prev = info.get(a.name);
+      if (prev && (prev.playing || prev.recording) && !(a.playing || a.recording)) continue;
       next.set(a.name, a.pid);
       info.set(a.name, { pid: a.pid, playing: !!a.playing, recording: !!a.recording });
+    }
+    // 别名兜底：归并前的原始进程名（如「Google Chrome Helper」）也可解析到同一 pid ——
+    // 旧配置里按 helper 名固定的应用节点升级后仍有 tap/电平/播放态
+    for (const a of apps) {
+      for (const alias of a.aliases || []) {
+        if (next.has(alias)) continue;
+        next.set(alias, a.pid);
+        info.set(alias, { pid: a.pid, playing: !!a.playing, recording: !!a.recording });
+      }
     }
     this.appPids = next;
     this.appInfo = info;
