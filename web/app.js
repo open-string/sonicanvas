@@ -4694,7 +4694,9 @@ const ACTIONS = {
     } else {
       await doAction(async () => {
         await api('POST', '/api/record/start', { nodeId });
-        state.recordings = [...state.recordings, { nodeId, ms: 0 }];
+        // 按 nodeId 去重后追加：服务端先广播 SSE 再回 POST 响应 —— 权威条目可能已
+        // 经 applyRecordings 进来，无脑 append 会同 nodeId 双条（状态栏「×2」假象）
+        state.recordings = [...state.recordings.filter((r) => r.nodeId !== nodeId), { nodeId, ms: 0 }];
         toast(t('rec.started'));
       });
       render();
