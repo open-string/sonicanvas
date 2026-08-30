@@ -2403,6 +2403,22 @@ extension CoreSession {
 
     /* ---------------- capture source (physical input) ---------------- */
 
+    /// 请求更小的设备 IO 缓冲（不设则用设备当前值，通常 512 帧 ≈ 10.7ms@48k，且可能被
+    /// 其他应用调到 4096）——它决定渲染节拍与呈现管线深度，是 MIDI 弹奏/监听延迟的大头。
+    /// 夹紧到设备允许范围；失败不致命（保持设备当前值），蓝牙等高延迟设备由范围自然夹住。
+    private func requestIOBufferFrames(_ unit: AudioUnit, _ frames: UInt32) {
+        var range = AudioValueRange(mMinimum: 0, mMaximum: 0)
+        var rsz = UInt32(MemoryLayout<AudioValueRange>.size)
+        _ = AudioUnitGetProperty(unit, kAudioDevicePropertyBufferFrameSizeRange, kAudioUnitScope_Global, 0, &range, &rsz)
+        var want = frames
+        if range.mMaximum > 0 {
+            want = UInt32(min(max(Double(frames), range.mMinimum), range.mMaximum))
+        }
+        _ = AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &want, 4)
+    }
+    /// 目标 IO 缓冲：256 帧 ≈ 5.3ms@48k（DAW 常用档；实时路径已零分配/无优先级反转，扛得住）
+    static let kIOBufferFrames: UInt32 = 256
+
     func startCapture(key: String, hwId: AudioDeviceID, channels: Int) throws {
         stopSource(key: key)
         let src = CoreSource(key: key, kind: "capture", channels: channels)
@@ -2421,6 +2437,7 @@ extension CoreSession {
         try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disable, 4), "disable output IO")
         var dev = hwId
         try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4), "set device")
+        requestIOBufferFrames(unit!, CoreSession.kIOBufferFrames) // 采集粒度 = 监听链路的入口延迟
         var fmt = makeFormat(channels: UInt32(channels), rate: nativeRate)
         try checkCore(AudioUnitSetProperty(unit!, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &fmt, UInt32(MemoryLayout.size(ofValue: fmt))), "capture fmt")
         var abl = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: 1)
@@ -2464,6 +2481,7 @@ extension CoreSession {
         try checkCore(AudioComponentInstanceNew(comp, &unit), "instanceNew")
         var dev = hwId
         try checkCore(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4), "set device")
+        requestIOBufferFrames(unit!, CoreSession.kIOBufferFrames) // 渲染节拍：MIDI 事件在下个周期被插件消费
         var fmt = makeFormat(channels: UInt32(channels), rate: 48000)
         try checkCore(AudioUnitSetProperty(unit!, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &fmt, UInt32(MemoryLayout.size(ofValue: fmt))), "out fmt")
         var rc = AURenderCallbackStruct(inputProc: coreRenderCallback, inputProcRefCon: Unmanaged.passUnretained(out).toOpaque())
