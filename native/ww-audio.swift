@@ -665,6 +665,9 @@ final class CoreSource {
     var toneFreq: Double = 440
     var toneAmp: Float32 = 0.85
     var tonePhase: Double = 0
+    // 文件播放源（kind == "player"）：喂饲线程标志（stopSource 置位 → 线程退出）
+    var playerStop = false
+    var playerLoop = false
     var pullScratch = [Float32]() // driveMix 拉流的复用缓冲（driveLock 串行化，无并发）
     // 采集回调（tap/capture IO 线程）复用缓冲：整流 / 声道适配 —— 旧实现每回调新建
     // 1–3 个数组（每源每秒近百次 malloc 在实时线程上），malloc 偶发慢即丢采集节拍
@@ -720,10 +723,39 @@ final class BiquadState {
     var z2: Float32 = 0
 }
 
+/// RBJ biquad 系数（Q = 0.707；gain 类型为直通）。parseGraph 与 freq 调制重算共用
+/// —— 几次三角函数，渲染线程按块调用零分配。
+func rbjBiquad(type: String, freq: Double) -> (b0: Float32, b1: Float32, b2: Float32, a1: Float32, a2: Float32) {
+    let f0 = min(max(freq, 20), 24000)
+    let w0 = 2 * Double.pi * f0 / 48000.0
+    let cosw0 = cos(w0)
+    let alpha = sin(w0) / 2
+    if type == "lowpass" {
+        let a0: Double = 1 + alpha
+        let b0n: Double = (1 - cosw0) / 2
+        let b1n: Double = 1 - cosw0
+        return (Float32(b0n / a0), Float32(b1n / a0), Float32(b0n / a0), Float32(-2 * cosw0 / a0), Float32((1 - alpha) / a0))
+    }
+    if type == "highpass" {
+        let a0: Double = 1 + alpha
+        let b0n: Double = (1 + cosw0) / 2
+        let b1n: Double = -(1 + cosw0)
+        return (Float32(b0n / a0), Float32(b1n / a0), Float32(b0n / a0), Float32(-2 * cosw0 / a0), Float32((1 - alpha) / a0))
+    }
+    return (1, 0, 0, 0, 0)
+}
+
 /// mix.set v2 图节点：源（拉取流）/ 处理（mixer·filter·plugin）/ 终端（sink·recorder）。
+/// PDC 边延迟环（parseGraph 分配；渲染线程独占读写；跨 mix.set 按边身份+延迟量采纳保状态）。
+final class EdgeDelay {
+    var buf: [Float32]
+    var pos = 0
+    init(frames: Int) { buf = [Float32](repeating: 0, count: max(1, frames)) }
+}
+
 final class MixNode {
     let key: String
-    let kind: String // "source" | "mixer" | "filter" | "plugin" | "virtual" | "sink" | "recorder"
+    let kind: String // "source" | "mixer" | "filter" | "plugin" | "seq" | "virtual" | "sink" | "recorder"
     let channels: Int
     let inChannels: Int
     var gain: Float32
@@ -736,9 +768,24 @@ final class MixNode {
     var inputGains: [Float32] = [] // mixer 每输入端口一条音量（缺省 1.0）
     var bq = (b0: Float32(1), b1: Float32(0), b2: Float32(0), a1: Float32(0), a2: Float32(0))
     var biquads: [BiquadState] = []
+    // —— 步进音序器（v14）：音频时钟驱动（driveMix 采样计数，不飘）——
+    // 配置随 mix.set 重建（不可变）；走带状态在 SeqState（类引用跨 mix.set 采纳 ——
+    // 与 BiquadState 同款：音频线程独占写，控制线程只传引用，不拷贝可变数组）
+    var seqPlaying = false
+    var seqBpm: Double = 120
+    var seqStepsPerBeat: Double = 4 // division：1=1/4、2=1/8、4=1/16
+    var seqGate: Double = 0.6
+    var seqSteps: [(on: Bool, note: UInt8)] = [] // 16 步
+    var seqTargets: [GraphPluginInstance] = [] // 乐器实例（parseGraph 解析；驱动零查表）
+    var seqOuts: [MidiOutTarget] = [] // MIDI 输出目的地（virtual / destination）
+    var seqState: SeqState? // 仅 seq 节点持有
     var pluginInst: GraphPluginInstance? // plugin 节点：格式宿主实例（CLAP/AU/LV2；实例缓存所有权的强引用副本）
     var pluginError: String? // 加载失败原因（节点降级直通）
-    var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int)] = []
+    var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int, delay: EdgeDelay?)] = [] // delay = PDC 对齐环
+    // —— 延迟补偿（PDC）——
+    var totalLatency = 0 // 本节点输出的累计延迟（parseGraph 拓扑序回填；汇合点据此给快边挂环）
+    var extraLatency = 0 // 测试钩子 testLatency：节点对输出施加的真实延迟（生产图恒 0）
+    var selfDelay: [EdgeDelay] = [] // extraLatency > 0 时每输出声道一条
 
     // —— 渲染期状态（driveLock 串行化）——
     // 预分配缓冲：渲染回调内零堆分配（parseGraph 按默认块长分配，超长块时按需增长一次）
@@ -766,6 +813,16 @@ final class MixNode {
 
     /// 本周期的目标增益（muted 也走斜坡 —— declick）。
     var targetGain: Float32 { muted ? 0 : gain }
+}
+
+/// 音序器走带状态：音频线程独占读写；跨 mix.set 按节点键采纳引用（拖参数不重置播放）。
+final class SeqState {
+    var clock: Double = 0 // 已推进的采样数
+    var nextStepAt: Double = 0 // 下一步边界（采样时刻）
+    var step = 0 // 当前步（meters 上报 → GUI 高亮；撕裂读容忍）
+    var wasPlaying = false // false→true 沿检测（从头起步）
+    var offs: [(note: UInt8, at: Double)] = [] // 悬留 note-off（预留容量，稳态零分配）
+    init() { offs.reserveCapacity(33) }
 }
 
 /// 节点图（已解析连线 + 拓扑序）。mix.set 原子替换。
@@ -1033,6 +1090,18 @@ final class CoreSession: @unchecked Sendable {
             src.ended = false
             lock.lock(); sources[key] = src; lock.unlock()
             respond(id, result: ["key": key])
+        case "player.start":
+            // 文件播放源：AVAudioFile 解码（wav/aiff/mp3/m4a/flac… CoreAudio 全家）
+            let key = params["key"] as? String ?? "player"
+            guard let file = params["file"] as? String else { respond(id, result: [:], error: "file required"); return }
+            let loop = params["loop"] as? Bool ?? false
+            stopSource(key: key)
+            do {
+                try startPlayer(key: key, file: file, loop: loop)
+                respond(id, result: ["key": key])
+            } catch {
+                respond(id, result: [:], error: "无法打开音频文件: \(error.localizedDescription)")
+            }
         case "source.stop":
             guard let key = params["key"] as? String else { respond(id, result: [:], error: "key required"); return }
             stopSource(key: key)
@@ -1050,8 +1119,27 @@ final class CoreSession: @unchecked Sendable {
         case "mix.set":
             let g = parseGraph(params)
             lock.lock(); let old = graph; graph = g; lock.unlock()
+            // driveLock 屏障：在飞的 driveMix（还拿着旧图引用）跑完，旧图才真正离开音频线程 ——
+            // 此后控制线程触碰旧图的 seq 状态（悬留音符扫尾）无竞态
+            driveLock.lock(); driveLock.unlock()
+            flushOrphanSeqs(old: old, new: g)
             retiredGraphs.append(old) // 释放时序见 retiredGraphs 声明注释
             if retiredGraphs.count > 2 { retiredGraphs.removeFirst(retiredGraphs.count - 2) }
+            // MIDI 路由（图外带内容）：midi 节点（硬件源 uniqueID / 键盘）→ 乐器插件实例
+            // + MIDI 输出（"virtual" = wavway 虚拟源 / destination uniqueID）
+            var midiEntries: [(nodeKey: String, midiId: String, targets: [GraphPluginInstance], outs: [String])] = []
+            if let midiRaw = params["midi"] as? [[String: Any]], !midiRaw.isEmpty {
+                var instByKey: [String: GraphPluginInstance] = [:]
+                for n in g.order { if let inst = n.pluginInst { instByKey[n.key] = inst } }
+                for m in midiRaw {
+                    guard let key = m["key"] as? String else { continue }
+                    let mid = (m["id"] as? String) ?? String((m["id"] as? NSNumber)?.intValue ?? 0)
+                    let targets = (m["targets"] as? [String] ?? []).compactMap { instByKey[$0] }.filter { $0.acceptsNotes }
+                    let outs = (m["outs"] as? [String]) ?? []
+                    midiEntries.append((key, mid, targets, outs))
+                }
+            }
+            MidiManager.shared.sync(entries: midiEntries)
             let warnings = g.order.compactMap { node -> String? in
                 node.pluginError.map { "\(node.key): \($0)" }
             }
@@ -1144,6 +1232,47 @@ final class CoreSession: @unchecked Sendable {
             guard vaDriverApply(["action": "remove", "uid": uid]) else { respond(id, result: [:], error: "driver rejected remove"); return }
             guard waitForVADevice(uid: uid, gone: true) != nil else { respond(id, result: [:], error: "device did not disappear"); return }
             respond(id, result: ["uid": uid])
+        case "plugin.gui.open":
+            // 打开插件原生编辑器（独立 NSWindow，窗口操作全在主线程；本命令线程 sync 等结果）。
+            // 简易卡片不受影响 —— 两种界面并存，卡片滑杆照常可用。
+            guard let key = params["key"] as? String else { respond(id, result: [:], error: "key required"); return }
+            guard pluginGuiAvailable else { respond(id, result: [:], error: "no gui session"); return }
+            guard let inst = PluginInstanceCache.shared.instanceFor(nodeKey: key) else {
+                respond(id, result: [:], error: "plugin instance not loaded")
+                return
+            }
+            var opened = false
+            DispatchQueue.main.sync {
+                opened = PluginGuiManager.shared.open(nodeKey: key, instance: inst, paramSink: { [weak self] pid, value in
+                    // 原生界面参数编辑回流（VST3 performEdit）：daemon 持久化到 pluginParams
+                    self?.emit(["event": "plugin.param", "data": ["key": key, "id": Int(pid), "value": value]])
+                })
+            }
+            if opened {
+                respond(id, result: ["key": key, "open": true])
+            } else {
+                respond(id, result: [:], error: "no native ui")
+            }
+        case "plugin.gui.close":
+            guard let key = params["key"] as? String else { respond(id, result: [:], error: "key required"); return }
+            if pluginGuiAvailable {
+                DispatchQueue.main.sync { PluginGuiManager.shared.close(nodeKey: key) }
+            }
+            respond(id, result: ["key": key, "open": false])
+        case "midi.list":
+            MidiManager.shared.startIfNeeded() // 建 client 才有热插拔通知
+            respond(id, result: [
+                "devices": MidiManager.shared.devices(),
+                "destinations": MidiManager.shared.destinations(),
+            ])
+        case "midi.note":
+            // 键盘虚拟 MIDI 注入：按 midi 节点键走 mix.set 建立的路由表
+            guard let key = params["key"] as? String else { respond(id, result: [:], error: "key required"); return }
+            let status = UInt8(min(255, max(0, (params["status"] as? NSNumber)?.intValue ?? 0x90)))
+            let d1 = UInt8(min(127, max(0, (params["data1"] as? NSNumber)?.intValue ?? 60)))
+            let d2 = UInt8(min(127, max(0, (params["data2"] as? NSNumber)?.intValue ?? 100)))
+            let delivered = MidiManager.shared.note(nodeKey: key, status: status, data1: d1, data2: d2)
+            respond(id, result: ["delivered": delivered])
         case "core.perms":
             // TCC 权限状态进程内查询（daemon 经由常驻核零子进程获取；CLI perm-status 同源）
             respond(id, result: permStatusDict())
@@ -1211,32 +1340,41 @@ final class CoreSession: @unchecked Sendable {
                     node.pluginError = "加载失败: \(plid)"
                 }
             }
-            // RBJ biquad 系数（Q = 0.707；gain 类型为直通）
-            let f0 = min(max(node.filterFreq, 20), 24000)
-            let w0 = 2 * Double.pi * f0 / 48000.0
-            let cosw0 = cos(w0)
-            let alpha = sin(w0) / 2
-            if node.filterType == "lowpass" {
-                let a0: Double = 1 + alpha
-                let b0n: Double = (1 - cosw0) / 2
-                let b1n: Double = 1 - cosw0
-                node.bq = (Float32(b0n / a0), Float32(b1n / a0), Float32(b0n / a0), Float32(-2 * cosw0 / a0), Float32((1 - alpha) / a0))
-            } else if node.filterType == "highpass" {
-                let a0: Double = 1 + alpha
-                let b0n: Double = (1 + cosw0) / 2
-                let b1n: Double = -(1 + cosw0)
-                node.bq = (Float32(b0n / a0), Float32(b1n / a0), Float32(b0n / a0), Float32(-2 * cosw0 / a0), Float32((1 - alpha) / a0))
-            } else {
-                node.bq = (1, 0, 0, 0, 0)
+            // 步进音序器：16 步 + 走带参数 + 路由目标（乐器实例/MIDI 出口在此解析，驱动期零查表）
+            if let sq = n["seq"] as? [String: Any] {
+                node.seqBpm = min(300, max(30, (sq["bpm"] as? NSNumber)?.doubleValue ?? 120))
+                node.seqStepsPerBeat = max(1, (sq["division"] as? NSNumber)?.doubleValue ?? 4)
+                node.seqGate = min(1, max(0.05, (sq["gate"] as? NSNumber)?.doubleValue ?? 0.6))
+                node.seqPlaying = (sq["playing"] as? Bool ?? false) && !node.muted
+                var steps: [(on: Bool, note: UInt8)] = []
+                steps.reserveCapacity(16)
+                for s in (sq["steps"] as? [[Any]] ?? []) {
+                    let on = ((s.first as? NSNumber)?.intValue ?? 0) != 0
+                    let note = UInt8(min(127, max(0, (s.count > 1 ? (s[1] as? NSNumber)?.intValue : 60) ?? 60)))
+                    steps.append((on, note))
+                }
+                while steps.count < 16 { steps.append((false, 60)) }
+                node.seqSteps = steps
+                node.seqState = SeqState() // 同键旧状态在下方采纳段按引用交接
+                // seqTargets/seqOuts 在全部节点解析完后回填（乐器实例可能声明在后面的节点里）
             }
-            // 采纳旧节点的渲染态：滤波器 z1/z2（音频线程独占写，交接后继续连续）与
-            // 平滑增益起点。系数变了也保留状态 —— 瞬态远小于清零重启。
+            // RBJ biquad 系数（Q = 0.707；gain 类型为直通）
+            node.bq = rbjBiquad(type: node.filterType, freq: node.filterFreq)
+            // 采纳旧节点的渲染态：滤波器 z1/z2（音频线程独占写，交接后继续连续）、
+            // 平滑增益起点、音序器走带（SeqState 按引用交接 —— 数组不跨线程拷贝）。
+            // 系数变了也保留状态 —— 瞬态远小于清零重启。
             if let old = oldByKey[node.key], old.kind == node.kind, old.channels == node.channels {
                 node.biquads = old.biquads
                 node.gainSmoothed = old.gainSmoothed
                 node.inputGainsSmoothed = old.inputGainsSmoothed
+                if node.kind == "seq", let st = old.seqState { node.seqState = st }
             } else {
                 node.biquads = (0..<node.channels).map { _ in BiquadState() }
+            }
+            // 测试钩子：testLatency = 节点对输出施加的真实延迟 + 计入 PDC（密闭验证补偿正确性）
+            node.extraLatency = max(0, min((n["testLatency"] as? NSNumber)?.intValue ?? 0, 48000))
+            if node.extraLatency > 0 {
+                node.selfDelay = (0..<node.channels).map { _ in EdgeDelay(frames: node.extraLatency) }
             }
             // 渲染缓冲预分配（默认块长；超长块在 driveMix 内一次性增长）
             let cap = 4096
@@ -1254,7 +1392,7 @@ final class CoreSession: @unchecked Sendable {
                   let fch = (from["ch"] as? NSNumber)?.intValue,
                   let tch = (to["ch"] as? NSNumber)?.intValue,
                   let fn = byKey[fk], let tn = byKey[tk] else { continue }
-            tn.edgesIn.append((from: fn, fromCh: fch, toCh: tch))
+            tn.edgesIn.append((from: fn, fromCh: fch, toCh: tch, delay: nil))
         }
         // 拓扑序（DFS；环在控制面加边时已拒绝，此处仅防御）
         var order: [MixNode] = []
@@ -1267,8 +1405,54 @@ final class CoreSession: @unchecked Sendable {
             order.append(n)
         }
         for n in nodes { visit(n) }
+        // —— 插件延迟补偿（PDC）：拓扑序累计每节点输出延迟；汇合点（多入边）给
+        // 「快」边挂延迟环，把并行路径对齐到最慢者 —— 同源信号过不同延迟的插件后
+        // 在 mixer/sink 汇合不再梳状滤波。只做相对对齐（绝对延迟无法消除）。
+        // 环状态跨 mix.set 按边身份+延迟量采纳（拖参数重编译不清零、无缝）。
+        for node in order {
+            var inLat = 0
+            for e in node.edgesIn { inLat = max(inLat, e.from.totalLatency) }
+            for i in node.edgesIn.indices {
+                let need = min(inLat - node.edgesIn[i].from.totalLatency, 96000) // 2s 上限防插件乱报
+                guard need > 0 else { continue }
+                var adopted: EdgeDelay?
+                if let old = oldByKey[node.key] {
+                    for oe in old.edgesIn
+                    where oe.from.key == node.edgesIn[i].from.key
+                        && oe.fromCh == node.edgesIn[i].fromCh
+                        && oe.toCh == node.edgesIn[i].toCh
+                        && oe.delay?.buf.count == need {
+                        adopted = oe.delay
+                        break
+                    }
+                }
+                node.edgesIn[i].delay = adopted ?? EdgeDelay(frames: need)
+            }
+            node.totalLatency = inLat + min((node.pluginInst?.latency ?? 0) + node.extraLatency, 96000)
+        }
+        // —— 音序器目标回填（乐器实例 + MIDI 出口）：控制线程解析，驱动期零查表 ——
+        for n in nodesRaw {
+            guard n["kind"] as? String == "seq", let key = n["key"] as? String, let node = byKey[key] else { continue }
+            node.seqTargets = (n["seqTargets"] as? [String] ?? []).compactMap { byKey[$0]?.pluginInst }.filter { $0.acceptsNotes }
+            node.seqOuts = MidiManager.shared.resolveOuts(n["seqOuts"] as? [String] ?? [])
+        }
         PluginInstanceCache.shared.reconcile(activeKeys: Set(nodes.filter { $0.kind == "plugin" }.map { $0.key }))
         return MixGraph(order: order)
+    }
+
+    /// 音序器退场扫尾（mix.set 换图后、driveLock 屏障后调用 —— 旧图已不在音频线程上）：
+    /// 走带状态未被新图采纳的 seq（节点删除/换类型）把悬留音符全关，乐器不留长音。
+    /// 停走（playing=false）与静音的扫尾在 driveMix 的 seq 分支内完成，这里只管消失的节点。
+    func flushOrphanSeqs(old: MixGraph, new: MixGraph) {
+        for node in old.order where node.kind == "seq" {
+            guard let st = node.seqState, !st.offs.isEmpty else { continue }
+            if new.order.contains(where: { $0.seqState === st }) { continue } // 状态被采纳：新图接着管
+            for off in st.offs {
+                for t in node.seqTargets { t.queueNotes([(0x80, off.note, 0)]) }
+                MidiManager.shared.sendDirect(node.seqOuts, status: 0x80, data1: off.note, data2: 0)
+            }
+            st.offs.removeAll(keepingCapacity: true)
+        }
     }
 
     /* ---------------- mix thread (10ms) ---------------- */
@@ -1278,6 +1462,20 @@ final class CoreSession: @unchecked Sendable {
     // exactly the frames it needs (no timer thread, no drift, no underrun).
     // A low-frequency fallback thread drives it only while no output exists
     // (record/meters still need progress).
+    /// 原生编辑器窗口被用户关闭 → 事件通知控制面（GUI 卡片按钮状态复位）。主线程回调。
+    func wirePluginGuiEvents() {
+        PluginGuiManager.shared.onClosed = { [weak self] key in
+            self?.emit(["event": "plugin.gui", "data": ["key": key, "open": false]])
+        }
+    }
+
+    /// MIDI 设备热插拔 → 事件通知控制面（重同步接通新设备 + GUI 列表刷新）。
+    func wireMidiEvents() {
+        MidiManager.shared.onDevicesChanged = { [weak self] in
+            self?.emit(["event": "midi.devices", "data": [:]])
+        }
+    }
+
     func mixLoop() {
         var t0 = Date()
         var produced = 0
@@ -1359,6 +1557,63 @@ final class CoreSession: @unchecked Sendable {
         }
     }
 
+    /// 音序器块驱动：步边界落在本块内 → note-on + 按门长排 note-off；到期的 off 递送。
+    /// 事件递送经乐器实例队列（下一块生效）/ CoreMIDI 直发 —— 每步一次的小数组字面量
+    /// 是本路径唯一的分配（音符级频率，非每回调；与录音落盘同级的摊销成本）。
+    private func driveSeq(_ node: MixNode, frames: Int) {
+        guard let st = node.seqState else { return }
+        let sendOn = { (note: UInt8) in
+            for t in node.seqTargets { t.queueNotes([(0x90, note, 100)]) }
+            MidiManager.shared.sendDirect(node.seqOuts, status: 0x90, data1: note, data2: 100)
+        }
+        let sendOff = { (note: UInt8) in
+            for t in node.seqTargets { t.queueNotes([(0x80, note, 0)]) }
+            MidiManager.shared.sendDirect(node.seqOuts, status: 0x80, data1: note, data2: 0)
+        }
+        if !node.seqPlaying {
+            // 停走/静音：悬留音符全关 + 走带复位（下次播放从第 1 步起，可预期）
+            if !st.offs.isEmpty {
+                for off in st.offs { sendOff(off.note) }
+                st.offs.removeAll(keepingCapacity: true)
+            }
+            st.wasPlaying = false
+            st.step = 0
+            return
+        }
+        if !st.wasPlaying { // 起播沿：从头起步
+            st.wasPlaying = true
+            st.clock = 0
+            st.nextStepAt = 0
+            st.step = 0
+        }
+        let stepSamples = 48000.0 * 60.0 / node.seqBpm / node.seqStepsPerBeat
+        let blockEnd = st.clock + Double(frames)
+        while st.nextStepAt < blockEnd {
+            let idx = st.step % 16
+            if idx < node.seqSteps.count, node.seqSteps[idx].on {
+                let note = node.seqSteps[idx].note
+                sendOn(note)
+                if st.offs.count < 32 { st.offs.append((note, st.nextStepAt + stepSamples * node.seqGate)) }
+            }
+            st.step = (st.step + 1) % 16
+            st.nextStepAt += stepSamples
+        }
+        // 到期 note-off（v1 事件落块边界，≤ 一个块的抖动）
+        if !st.offs.isEmpty {
+            var w = 0
+            for i in 0..<st.offs.count {
+                if st.offs[i].at < blockEnd {
+                    sendOff(st.offs[i].note)
+                } else {
+                    st.offs[w] = st.offs[i]
+                    w += 1
+                }
+            }
+            st.offs.removeLast(st.offs.count - w)
+        }
+        st.clock = blockEnd
+    }
+
     func driveMix(frames: Int) {
         driveLock.lock()
         defer { driveLock.unlock() }
@@ -1375,6 +1630,8 @@ final class CoreSession: @unchecked Sendable {
             }
         }
         for node in g.order {
+            // 音序器：无音频端口 —— 按音频时钟驱动步进
+            if node.kind == "seq" { driveSeq(node, frames: frames); continue }
             let D = node.channels
             let inCh = node.inChannels
             // 增益斜坡：目标变化在本块内线性过渡（消 zipper noise / 静音咔哒）
@@ -1399,7 +1656,30 @@ final class CoreSession: @unchecked Sendable {
                         let pgEnd: Float32 = e.toCh < node.inputGains.count ? node.inputGains[e.toCh] : 1
                         let pgStart = node.inputGainsSmoothed[e.toCh]
                         e.from.outScratch.withUnsafeBufferPointer { up in
-                            if pgStart == pgEnd {
+                            if let dl = e.delay {
+                                // PDC 读穿延迟环：取出 pos 处旧样本入总线，写入当前样本（零分配）
+                                let cap = dl.buf.count
+                                dl.buf.withUnsafeMutableBufferPointer { db in
+                                    var pos = dl.pos
+                                    if pgStart == pgEnd {
+                                        for f in 0..<frames {
+                                            let y = db[pos]
+                                            db[pos] = up[f * uc + e.fromCh]
+                                            pos += 1; if pos == cap { pos = 0 }
+                                            ib[f * inCh + e.toCh] += y * pgEnd
+                                        }
+                                    } else {
+                                        let d = (pgEnd - pgStart) / Float32(frames)
+                                        for f in 0..<frames {
+                                            let y = db[pos]
+                                            db[pos] = up[f * uc + e.fromCh]
+                                            pos += 1; if pos == cap { pos = 0 }
+                                            ib[f * inCh + e.toCh] += y * (pgStart + d * Float32(f + 1))
+                                        }
+                                    }
+                                    dl.pos = pos
+                                }
+                            } else if pgStart == pgEnd {
                                 if pgEnd == 1 {
                                     for f in 0..<frames { ib[f * inCh + e.toCh] += up[f * uc + e.fromCh] }
                                 } else {
@@ -1556,6 +1836,26 @@ final class CoreSession: @unchecked Sendable {
                     }
                 }
                 hasOut = true
+            }
+
+            // 3.5) 测试钩子：testLatency 节点对输出施加真实延迟（PDC 密闭验证；生产图恒空）
+            if hasOut, !node.selfDelay.isEmpty {
+                node.outScratch.withUnsafeMutableBufferPointer { ob in
+                    for c in 0..<min(node.selfDelay.count, D) {
+                        let dl = node.selfDelay[c]
+                        let cap = dl.buf.count
+                        dl.buf.withUnsafeMutableBufferPointer { db in
+                            var pos = dl.pos
+                            for f in 0..<frames {
+                                let y = db[pos]
+                                db[pos] = ob[f * D + c]
+                                ob[f * D + c] = y
+                                pos += 1; if pos == cap { pos = 0 }
+                            }
+                            dl.pos = pos
+                        }
+                    }
+                }
             }
 
             // 4) 终端扇出：sink = 输出设备，virtual = 虚拟声卡转发（outputs 读取持锁）
@@ -1834,7 +2134,16 @@ final class CoreSession: @unchecked Sendable {
             for i in 0..<a.count { let s = snapVals[a.off + i]; total += s; ch.append((s / n).squareRoot()) }
             ambient[String(a.hw)] = ["rms": (total / (n * Double(max(a.count, 1)))).squareRoot(), "ch": ch]
         }
-        return ambient.isEmpty ? ["sources": srcs, "devices": devs] : ["sources": srcs, "devices": devs, "ambient": ambient]
+        // 音序器播放位置（GUI 步进高亮随播放跑；~100ms 粒度足够，撕裂读容忍）
+        var seqPos: [String: Any] = [:]
+        for node in g.order where node.kind == "seq" {
+            // st.step 是「下一步」——正在响的是它的前一步
+            seqPos[node.key] = ["step": ((node.seqState?.step ?? 1) + 15) % 16, "playing": node.seqPlaying]
+        }
+        var out: [String: Any] = ["sources": srcs, "devices": devs]
+        if !ambient.isEmpty { out["ambient"] = ambient }
+        if !seqPos.isEmpty { out["seq"] = seqPos }
+        return out
     }
 
     /// 解析并原子替换图（graph-selftest 复用）。
@@ -2170,9 +2479,97 @@ extension CoreSession {
         emit(["event": "log", "data": ["msg": "output \(key) hw \(hwId) \(channels)ch\(out.isDriver ? " [driver]" : "")"]])
     }
 
+    /// 文件播放源：喂饲线程读盘 → ingest（重采样 + 声道适配，与 tap/capture 同尾段）→ ring
+    /// → 图按需拉流。ring 蓄水限速（0.5s）—— 长文件不整段进内存。loop = EOF 回卷。
+    func startPlayer(key: String, file: String, loop: Bool) throws {
+        let af = try AVAudioFile(forReading: URL(fileURLWithPath: file)) // 不存在/不支持在此抛
+        let src = CoreSource(key: key, kind: "player", channels: 2)
+        src.inRate = af.processingFormat.sampleRate
+        src.playerLoop = loop
+        src.ended = false
+        lock.lock(); sources[key] = src; lock.unlock()
+        let thread = Thread { [weak self] in self?.playerFeedLoop(src: src, file: af) }
+        thread.name = "wavway-player"
+        thread.start()
+        emit(["event": "log", "data": ["msg": "player \(key) \(URL(fileURLWithPath: file).lastPathComponent) sr \(Int(src.inRate)) loop=\(loop)"]])
+    }
+
+    private func playerFeedLoop(src: CoreSource, file initialFile: AVAudioFile) {
+        var file = initialFile
+        let url = initialFile.url
+        let fmt = file.processingFormat // 平面 Float32、文件原生采样率
+        let fileCh = max(1, Int(fmt.channelCount))
+        let outCh = min(fileCh, 2) // >2 声道截前 2（图源恒 2ch，ingest 做 1→2 复制）
+        let chunk: AVAudioFrameCount = 4096 // 蓄水线 6000 + 4096@44.1k→48k(≈4800) < 环容量 12000：不溢出
+        guard var buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: chunk) else {
+            src.ended = true
+            return
+        }
+        let lowWater = 6000 // ring 蓄水 125ms（环容量 250ms —— 阈值必须低于容量，否则永不满足、读盘空转）
+        while !src.playerStop {
+            if src.ring.framesAvailable > lowWater {
+                Thread.sleep(forTimeInterval: 0.05)
+                continue
+            }
+            buf.frameLength = 0
+            var hitEOF = false
+            do {
+                try file.read(into: buf, frameCount: chunk)
+                if buf.frameLength == 0 { hitEOF = true }
+            } catch {
+                if file.framePosition >= file.length {
+                    hitEOF = true // 实测（macOS 26）：恰好 EOF 处 read 抛 nilError 而非返回 0 帧
+                } else {
+                    emit(["event": "log", "data": ["msg": "player \(src.key) 读文件失败: \(error.localizedDescription)"]])
+                    break
+                }
+            }
+            let n = Int(buf.frameLength)
+            if hitEOF {
+                if src.playerLoop {
+                    // EOF 循环：一律重开文件 + 重建缓冲。framePosition=0 回卷后再读、
+                    // 以及拿旧文件的 format 建的 buffer 读新文件对象，实测都抛
+                    // _GenericObjCError（read(into:) 要求 buffer 与当前文件对象的
+                    // processingFormat 配套）。重开每文件时长一次、只是头解析，稳且便宜。
+                    guard let reopened = try? AVAudioFile(forReading: url),
+                          let rebuf = AVAudioPCMBuffer(pcmFormat: reopened.processingFormat, frameCapacity: chunk) else {
+                        emit(["event": "log", "data": ["msg": "player \(src.key) 循环重开失败"]])
+                        break
+                    }
+                    file = reopened
+                    buf = rebuf
+                    continue
+                }
+                // 尾水流完再报（ring 清空 = 图已消费完最后一段）
+                while !src.playerStop && src.ring.framesAvailable > 0 { Thread.sleep(forTimeInterval: 0.05) }
+                break
+            }
+            // 平面 → 交错（复用 ingestScratch —— 喂饲线程独占，ring 是与渲染线程的同步边界）
+            if src.ingestScratch.count < n * outCh {
+                src.ingestScratch = [Float32](repeating: 0, count: n * outCh)
+            }
+            if let planes = buf.floatChannelData {
+                src.ingestScratch.withUnsafeMutableBufferPointer { ip in
+                    for c in 0..<outCh {
+                        let p = planes[c]
+                        for f in 0..<n { ip[f * outCh + c] = p[f] }
+                    }
+                }
+            }
+            coreSourceIngest(src, frames: n, channels: outCh)
+        }
+        // 统一收场（EOF 播完 / 读错 / 重开失败）：报 ended 让卡片播放按钮复位；
+        // 主动 stop（playerStop）不报 —— 是用户/图收敛发起的
+        if !src.playerStop && !src.ended {
+            src.ended = true
+            emit(["event": "player.ended", "data": ["key": src.key]])
+        }
+    }
+
     func stopSource(key: String) {
         lock.lock(); let src = sources.removeValue(forKey: key); lock.unlock()
         guard let src = src else { return }
+        src.playerStop = true // 播放源：喂饲线程随标志退出（下方 HAL 拆除对其全为 no-op）
         if let p = src.ioProc, src.aggID != kAudioObjectUnknown {
             AudioDeviceStop(src.aggID, p)
             AudioDeviceDestroyIOProcID(src.aggID, p)
@@ -2482,7 +2879,26 @@ func runCore() {
     mixThread.name = "wavway-mix"; mixThread.start()
     let watchThread = Thread { session.watchLoop() }
     watchThread.name = "wavway-watch"; watchThread.start()
-    // stdin line loop (POSIX blocking read: 0 = EOF)
+    // 原生插件编辑器需要 AppKit 主线程事件循环：有图形会话时 stdin 命令循环挪到
+    // 后台线程（控制面仍单线程），主线程跑 NSApp（.accessory = 无 Dock 图标，窗口
+    // 照常可见可交互）。无图形会话（SSH/CI/LaunchDaemon）保持旧行为 —— 主线程直接
+    // 跑命令循环，plugin.gui.open 明确报错。
+    session.wireMidiEvents() // MIDI 热插拔通知（有无图形会话都工作）
+    if CGSessionCopyCurrentDictionary() != nil {
+        pluginGuiAvailable = true
+        session.wirePluginGuiEvents()
+        let stdinThread = Thread { coreStdinLoop(session) }
+        stdinThread.name = "wavway-stdin"; stdinThread.start()
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.run()
+    } else {
+        coreStdinLoop(session)
+    }
+}
+
+/// stdin line loop (POSIX blocking read: 0 = EOF)。命令全部在本线程串行处理（控制面单线程）。
+private func coreStdinLoop(_ session: CoreSession) {
     let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 65536)
     defer { buf.deallocate() }
     var buffer = Data()
@@ -2503,6 +2919,8 @@ func runCore() {
             }
         }
     }
+    session.salvageAllRecordings()
+    exit(0) // read 硬错误：与 EOF 同语义收场（GUI 模式下本循环在子线程，不能靠函数返回退出进程）
 }
 
 /// graph-selftest — 无 CoreAudio 的进程内图执行：stdin 读 mix.set 格式的图

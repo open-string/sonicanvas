@@ -27,6 +27,7 @@
 //   · 许可：VST3 SDK 自 2025.10 起 MIT；本文件只按头文件 ABI 直调，不复制 SDK 代码。
 
 import Darwin
+import AppKit
 import Foundation
 
 
@@ -67,6 +68,7 @@ private let kIIDIConnectionPoint = vstIID(0x70A4156F, 0x6E6E4026, 0x989148BF, 0x
 private let kIIDIPluginFactory2 = vstIID(0x0007B650, 0xF24B4C0B, 0xA464EDB9, 0xF00B2ABB)
 private let kIIDFUnknown = vstIID(0x00000000, 0x00000000, 0xC0000000, 0x00000046)
 private let kIIDIHostApplication = vstIID(0x58E595CC, 0xDB2D4969, 0x8B6AAF8C, 0x36A664E5)
+private let kIIDIComponentHandler = vstIID(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6)
 
 
 // MARK: - COM 基础（对象 = 指针 → [vtable 指针, ...函数指针]）
@@ -149,6 +151,60 @@ private final class Vst3HostContext {
         obj.deallocate()
         vtbl.deallocate()
     }
+}
+
+
+// MARK: - IComponentHandler（原生编辑器 → 宿主的参数编辑通道）
+
+/// 插件 GUI 的旋钮/滑杆操作经 performEdit(normalized) 通知宿主 —— **不转发处理器就听不见**：
+/// VST3 里控制器与处理器分离，GUI 只改控制器状态。转发链：performEdit → normalized→plain
+/// → queueParams（影子 + processor 参数队列）→ nativeEditSink（回流 daemon 持久化，
+/// 简易卡片滑杆同步）。beginEdit/endEdit（自动化手势）与 restartComponent 认可即可。
+private final class Vst3ComponentHandler {
+    let obj: UnsafeMutableRawPointer
+    private let vtbl: UnsafeMutablePointer<UnsafeRawPointer>
+    private let box: Unmanaged<Vst3HandlerBox>
+
+    init(instance: Vst3Instance) {
+        typealias EditFn = @convention(c) (UnsafeRawPointer, UInt32) -> Int32
+        typealias PerformFn = @convention(c) (UnsafeRawPointer, UInt32, Double) -> Int32
+        typealias RestartFn = @convention(c) (UnsafeRawPointer, Int32) -> Int32
+        box = Unmanaged.passRetained(Vst3HandlerBox(instance: instance))
+        vtbl = UnsafeMutablePointer<UnsafeRawPointer>.allocate(capacity: 7)
+        vtbl[0] = cfn({ selfPtr, iid, out in
+            guard let iid else { return kVstNoInterface }
+            let bytes = UnsafeBufferPointer(start: iid, count: 16)
+            let ok = [kIIDFUnknown, kIIDIComponentHandler].contains { exp in
+                zip(bytes, exp).allSatisfy { $0.0 == $0.1 }
+            }
+            if ok { out?.pointee = UnsafeMutableRawPointer(mutating: selfPtr); return kVstResultOk }
+            out?.pointee = nil
+            return kVstNoInterface
+        } as VstQueryInterfaceFn)
+        vtbl[1] = cfn({ hostAddRef($0) } as (@convention(c) (UnsafeRawPointer) -> UInt32))
+        vtbl[2] = cfn({ hostRelease($0) } as (@convention(c) (UnsafeRawPointer) -> UInt32))
+        vtbl[3] = cfn({ _, _ in kVstResultOk } as EditFn) // beginEdit
+        vtbl[4] = cfn({ selfPtr, id, norm in // performEdit
+            guard let rc = hostRefCon(selfPtr) else { return kVstResultOk }
+            Unmanaged<Vst3HandlerBox>.fromOpaque(rc).takeUnretainedValue().instance?
+                .nativeParamEdited(id: id, normalized: norm)
+            return kVstResultOk
+        } as PerformFn)
+        vtbl[5] = cfn({ _, _ in kVstResultOk } as EditFn) // endEdit
+        vtbl[6] = cfn({ _, _ in kVstResultOk } as RestartFn) // restartComponent
+        obj = allocHostObj(vtbl, refCon: box.toOpaque())
+    }
+
+    deinit {
+        obj.deallocate()
+        vtbl.deallocate()
+        box.release()
+    }
+}
+
+private final class Vst3HandlerBox {
+    weak var instance: Vst3Instance? // weak：实例持 handler，避免环
+    init(instance: Vst3Instance) { self.instance = instance }
 }
 
 
@@ -302,6 +358,7 @@ final class Vst3Library {
 
     let path: String
     let factory: UnsafeMutableRawPointer // IPluginFactory*（模块所有，不 release）
+    private let cfBundle: CFBundle? // bundleEntry 的实参 —— 模块生命周期内持有（不 bundleExit，同不 dlclose）
 
     static func open(bundlePath: String) throws -> Vst3Library {
         // .vst3 bundle：Contents/MacOS/* 内层二进制（与 .clap 同布局）；也容忍单文件
@@ -317,13 +374,22 @@ final class Vst3Library {
             dlclose(h)
             throw CoreError.plugin("缺少 GetPluginFactory 符号（不是 VST3 插件）")
         }
-        // macOS VST3 模块生命周期：bundleEntry() 初始化插件描述符（DPF 在此建 sPlugin
-        // 并生成类 TUID —— 不调则 getClassInfo 内空指针崩溃；实测 Dragonfly VST3）。
+        // macOS VST3 模块生命周期：bundleEntry(CFBundleRef) 初始化插件描述符（DPF 在此建
+        // sPlugin 并生成类 TUID —— 不调则 getClassInfo 内空指针崩溃；实测 Dragonfly VST3）。
         // （Windows=InitDll / Linux=ModuleEntry；macOS 恒为 bundleEntry/bundleExit）
+        // 实参必须是 **CFBundleRef**（VST3 SDK macmain.cpp 契约）：旧实现传 char* 路径 ——
+        // DPF 忽略参数侥幸能跑，JUCE 系（Surge/Vital/Krotos）把它当 CFBundle 解引用，
+        // 枚举子进程整批 SIGTRAP（backlog「VST3 全崩」的根因）。
+        var bundleRef: CFBundle?
         if let entrySym = dlsym(h, "bundleEntry") {
             typealias EntryFn = @convention(c) (UnsafeRawPointer?) -> Bool
             let entry = unsafeBitCast(entrySym, to: EntryFn.self)
-            let ok = bundlePath.withCString { entry(UnsafeRawPointer($0)) }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: bundlePath, isDirectory: &isDir), isDir.boolValue {
+                bundleRef = CFBundleCreate(kCFAllocatorDefault, URL(fileURLWithPath: bundlePath) as CFURL)
+            }
+            let arg = bundleRef.map { UnsafeRawPointer(Unmanaged.passUnretained($0).toOpaque()) }
+            let ok = entry(arg) // 单文件模块（无 bundle）传 NULL —— 按惯例被忽略
             if !ok {
                 dlclose(h)
                 throw CoreError.plugin("bundleEntry() 失败")
@@ -335,14 +401,15 @@ final class Vst3Library {
             dlclose(h)
             throw CoreError.plugin("GetPluginFactory() 返回空")
         }
-        let lib = Vst3Library(path: key, factory: fac)
+        let lib = Vst3Library(path: key, factory: fac, cfBundle: bundleRef)
         lock.lock(); cache[key] = lib; lock.unlock()
         return lib
     }
 
-    private init(path: String, factory: UnsafeMutableRawPointer) {
+    private init(path: String, factory: UnsafeMutableRawPointer, cfBundle: CFBundle?) {
         self.path = path
         self.factory = factory
+        self.cfBundle = cfBundle
     }
 }
 
@@ -450,6 +517,11 @@ final class Vst3Instance: @unchecked Sendable {
     private var paramMeta: [UInt32: (min: Double, max: Double)] = [:]
     private var paramValues: [UInt32: Double] = [:] // plain
     private let paramLock = NSLock()
+
+    // 原生编辑器（主线程触碰）：IPlugView + IComponentHandler + 参数编辑回流
+    fileprivate var plugView: UnsafeMutableRawPointer? // createView 所得（+1，removed 后 release）
+    private var componentHandler: Vst3ComponentHandler?
+    fileprivate var nativeEditSink: ((UInt32, Double) -> Void)?
 
     // 渲染 scratch：平面声道（in 前 8 / out 后 8）+ 每总线 AudioBusBuffers + 每总线声道指针数组
     private var inBusArr: [Int] = [] // 各主输入总线通道数
@@ -573,6 +645,13 @@ final class Vst3Instance: @unchecked Sendable {
         memset(processData!, 0, 80)
         loadParamTable() // 存储属性齐备后加载参数表
 
+        // IComponentHandler（槽 16 setComponentHandler）：原生编辑器的参数编辑经此
+        // 回流处理器（不设则 GUI 拧旋钮只改控制器状态 —— 听不见）
+        if let ctrl = controller {
+            let handler = Vst3ComponentHandler(instance: self)
+            componentHandler = handler
+            _ = Self.vstCall_i32(ctrl, 16, UnsafeRawPointer(handler.obj))
+        }
     }
 
     deinit {
@@ -781,6 +860,16 @@ final class Vst3Instance: @unchecked Sendable {
         return Double(vstSlot(UnsafeRawPointer(ctrl), 15, as: Fn.self)(UnsafeRawPointer(ctrl), id, norm))
     }
 
+    /// 主线程（编辑器 performEdit）：normalized → plain → 常规参数链（影子 + processor
+    /// 队列；queueParams 内的 setParamNormalized 回写同值，插件幂等）→ 回流 daemon。
+    fileprivate func nativeParamEdited(id: UInt32, normalized: Double) {
+        guard let ctrl = controller else { return }
+        let plain = Self.vstCallParamF64(ctrl, 12, id, normalized) // normalizedParamToPlain
+        let value = plain.isNaN ? normalized : plain
+        queueParams([id: value])
+        nativeEditSink?(id, value)
+    }
+
     func paramValue(_ id: UInt32) -> Double? {
         paramLock.lock(); defer { paramLock.unlock() }
         return paramValues[id]
@@ -868,7 +957,50 @@ final class Vst3Instance: @unchecked Sendable {
     }
 }
 
-extension Vst3Instance: GraphPluginInstance {}
+extension Vst3Instance: GraphPluginInstance {
+    func setNativeParamEditSink(_ sink: ((UInt32, Double) -> Void)?) { nativeEditSink = sink }
+
+    /// 主线程：IEditController::createView("editor")（槽 17）→ IPlugView attach 到 NSView。
+    /// IPlugView vtable：FUnknown(0-2) isPlatformTypeSupported(3) attached(4) removed(5)
+    /// onWheel(6) onKeyDown(7) onKeyUp(8) getSize(9) onSize(10) onFocus(11) setFrame(12)
+    /// canResize(13) checkSizeConstraint(14)。IPlugFrame 未提供（插件侧发起的改尺寸不支持）。
+    func createEditorView() -> NSView? {
+        guard let ctrl = controller, plugView == nil else { return nil }
+        typealias CreateViewFn = @convention(c) (UnsafeRawPointer, UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?
+        guard let view = "editor".withCString({ vstSlot(UnsafeRawPointer(ctrl), 17, as: CreateViewFn.self)(UnsafeRawPointer(ctrl), $0) }) else {
+            return nil // 无编辑器（纯 DSP 插件）
+        }
+        typealias PlatFn = @convention(c) (UnsafeRawPointer, UnsafePointer<CChar>?) -> Int32
+        guard "NSView".withCString({ vstSlot(view, 3, as: PlatFn.self)(view, $0) }) == kVstResultOk else {
+            vstSlot(view, 2, as: VstReleaseFn.self)(view)
+            return nil
+        }
+        // getSize（槽 9）：ViewRect{left,top,right,bottom} 各 i32
+        var rect = [Int32](repeating: 0, count: 4)
+        typealias SizeFn = @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer?) -> Int32
+        _ = rect.withUnsafeMutableBytes { vstSlot(view, 9, as: SizeFn.self)(view, $0.baseAddress) }
+        let w = max(280, Int(rect[2] - rect[0])), h = max(120, Int(rect[3] - rect[1]))
+        let ns = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+        typealias AttachFn = @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Int32
+        let ok = "NSView".withCString {
+            vstSlot(view, 4, as: AttachFn.self)(view, UnsafeMutableRawPointer(Unmanaged.passUnretained(ns).toOpaque()), $0)
+        }
+        guard ok == kVstResultOk else {
+            vstSlot(view, 2, as: VstReleaseFn.self)(view)
+            return nil
+        }
+        plugView = view
+        return ns
+    }
+
+    func destroyEditorView() {
+        guard let view = plugView else { return }
+        plugView = nil
+        typealias RemovedFn = @convention(c) (UnsafeRawPointer) -> Int32
+        _ = vstSlot(view, 5, as: RemovedFn.self)(view) // removed
+        vstSlot(view, 2, as: VstReleaseFn.self)(view)
+    }
+}
 
 
 // MARK: - 探测（plugin-probe 子进程内执行）

@@ -26,11 +26,13 @@ export function applyZoomDom() {
   if (label) label.textContent = `${Math.round(canvasZoom * 100)}%`;
 }
 
-/** 缩放到 z（钳制 ZOOM_MIN–ZOOM_MAX），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。 */
+/** 缩放到 z（钳制 ZOOM_MIN–ZOOM_MAX），锚点 = 指针下的画布内容点保持不动（无锚点用视口中心）。
+ *  舍入到 0.1%：触控板捏合是每步 ~1% 的乘法微步，按 1% 舍入在低倍率端（0.25×1.5%≈0.004）
+ *  会整段吞掉步进 —— 滑不动。 */
 export function setZoom(z, anchor) {
   const sc = $('#canvas-scroll');
   const z0 = canvasZoom;
-  z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(z * 100) / 100));
+  z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(z * 1000) / 1000));
   canvasZoom = z;
   applyZoomDom();
   if (z === z0 || !sc) { redraw(); return; }
@@ -44,11 +46,15 @@ export function setZoom(z, anchor) {
   redraw();
 }
 
-/** ⌘/Ctrl + 滚轮缩放（普通滚轮不拦截）。挂在滚动容器上，须 non-passive。 */
+/** ⌘/Ctrl + 滚轮缩放（普通滚轮不拦截；触控板捏合 = 系统合成的 ctrlKey wheel 流）。
+ *  步长与 deltaY 成比例：旧实现每个事件固定 ±10%，捏合每秒几十个小 delta 事件 →
+ *  一捏冲到顶（用户反馈「太灵敏」）。指数映射 exp(-ΔY·k) 让捏合微步平滑连续；
+ *  单齿鼠标滚轮（|ΔY|≈100+）钳到 ±10%，手感与旧版一致。挂在滚动容器上，须 non-passive。 */
 export function bindZoomWheel(scroller) {
   scroller?.addEventListener('wheel', (e) => {
     if (!(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
-    setZoom(canvasZoom + (e.deltaY < 0 ? 1 : -1) * ZOOM_STEP, { clientX: e.clientX, clientY: e.clientY });
+    const f = Math.max(1 - ZOOM_STEP, Math.min(1 + ZOOM_STEP, Math.exp(-e.deltaY * 0.0035)));
+    setZoom(canvasZoom * f, { clientX: e.clientX, clientY: e.clientY });
   }, { passive: false });
 }

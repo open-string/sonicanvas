@@ -60,6 +60,76 @@ export function mergeWebkitProxyApps(rawApps) {
   return rawApps.filter((a) => a !== host && !isWebkitGpu(a)).concat(merged);
 }
 
+/** Block 编译期展开（compileGraph 前置的纯数据变换，导出供单测）：
+ *  block 节点替换为 `blockId/internalId` 命名空间化的内部节点 + 内部线，外部线按端口
+ *  映射改接内部目标；MIDI 入线扇出到全部内部 MIDI 入口。
+ *  静音的 Block 不展开（内部端点/SEQ 全停，外部线落空即静默）。
+ *  aliases 回填 `内部节点id -> {block, in?, out?}`（Block 卡电平 = 喂出口/入口节点的电平）。 */
+export function expandBlocks(profile, aliases = new Map()) {
+  if (!profile.nodes.some((n) => n.kind === 'block')) return { nodes: profile.nodes, edges: profile.edges };
+  const nodes = [];
+  const edges = [];
+  const inMap = new Map(); // `${blockId}:${ch}` -> {node, ch}（命名空间化后）
+  const outMap = new Map();
+  const midiInMap = new Map(); // blockId -> [内部乐器 id]
+  const blockIds = new Set();
+  for (const n of profile.nodes) {
+    if (n.kind !== 'block') { nodes.push(n); continue; }
+    blockIds.add(n.id);
+    if (n.params.muted) continue;
+    const def = n.block || {};
+    const ns = (id) => `${n.id}/${id}`;
+    for (const inner of def.nodes || []) {
+      const clone = JSON.parse(JSON.stringify(inner));
+      clone.id = ns(inner.id);
+      nodes.push(clone);
+    }
+    for (const e of def.edges || []) {
+      const clone = JSON.parse(JSON.stringify(e));
+      clone.from = { ...clone.from, node: ns(e.from.node) };
+      clone.to = { ...clone.to, node: ns(e.to.node) };
+      edges.push(clone);
+    }
+    (def.inputs || []).forEach((p, i) => inMap.set(`${n.id}:${i}`, { node: ns(p.node), ch: p.ch }));
+    (def.outputs || []).forEach((p, i) => outMap.set(`${n.id}:${i}`, { node: ns(p.node), ch: p.ch }));
+    midiInMap.set(n.id, (def.midiIns || []).map((p) => ns(p.node)));
+    for (const p of def.outputs || []) {
+      const a = aliases.get(ns(p.node)) || { block: n.id };
+      a.out = true;
+      aliases.set(ns(p.node), a);
+    }
+    for (const p of def.inputs || []) {
+      const a = aliases.get(ns(p.node)) || { block: n.id };
+      a.in = true;
+      aliases.set(ns(p.node), a);
+    }
+  }
+  for (const e of profile.edges) {
+    let from = { ...e.from };
+    let to = { ...e.to };
+    if (blockIds.has(from.node)) {
+      if (e.midi) continue; // Block 无 MIDI 出口
+      const m = outMap.get(`${from.node}:${from.ch}`);
+      if (!m) continue;
+      from = { node: m.node, ch: m.ch };
+    }
+    if (blockIds.has(to.node)) {
+      if (e.midi) {
+        // MIDI 入线扇出到全部内部 MIDI 入口（Block 侧是单个合并端口）
+        for (const tgt of midiInMap.get(to.node) || []) {
+          edges.push({ ...e, from, to: { node: tgt, ch: 0 } });
+        }
+        continue;
+      }
+      const m = inMap.get(`${to.node}:${to.ch}`);
+      if (!m) continue;
+      to = { node: m.node, ch: m.ch };
+    }
+    edges.push({ ...e, from, to });
+  }
+  return { nodes, edges };
+}
+
 export class AudioCore {
   constructor(engine, { helperCmd, logger = () => {} } = {}) {
     this.mode = 'core';
@@ -246,6 +316,24 @@ export class AudioCore {
       if (prevOutput !== undefined && data?.output !== undefined && data.output !== prevOutput) {
         this._restartTapSources('default-output-changed');
       }
+    } else if (event === 'player.ended') {
+      // 文件播完（非循环）：端点已自然终止 —— 回写 on=false（SSE → 卡片按钮复位）
+      const key = data?.key;
+      this.coreSources.delete(key);
+      const profileId = key && this._nodeProfiles.get(key);
+      if (profileId) {
+        try { this.engine.updateNode(profileId, key, { on: false }); } catch { /* 节点已删 */ }
+      }
+    } else if (event === 'midi.devices') {
+      // MIDI 热插拔：重同步（路由表里离线设备接通/拔掉的断开）+ GUI 列表刷新
+      this.scheduleSync();
+      this.engine.emit('ambient', { kind: 'midi-devices' });
+    } else if (event === 'plugin.gui') {
+      // 插件原生编辑器窗口状态（用户关窗/节点删除联动）→ SSE ambient → GUI 按钮复位
+      this.engine.emit('ambient', { kind: 'plugin-gui', key: data?.key, open: !!data?.open });
+    } else if (event === 'plugin.param') {
+      // 原生编辑器参数编辑回流（VST3 performEdit）：合并落库（拖旋钮可达百赫兹）
+      this._queuePluginParamPersist(data);
     } else if (event === 'source.ended') {
       this.log(`core source ended: ${data?.key} (${data?.reason})`);
       this.coreSources.delete(data?.key);
@@ -305,8 +393,28 @@ export class AudioCore {
       entry.out = busVal(rms);
       entry.outCh = busCh(rms);
     }
+    // Block 卡电平 = 内部喂出口/入口节点的电平（编译期展开时记的别名，此处按总线合并）
+    if (this._blockAliases?.size) {
+      const chMax = (dst, src) => src.map((v, i) => Math.max(v, dst[i] || 0));
+      for (const [nsId, alias] of this._blockAliases) {
+        const profileId = this._nodeProfiles.get(nsId);
+        const src = profileId && levels[profileId]?.nodes?.[nsId];
+        if (!src) continue;
+        const entry = ensure(profileId, alias.block);
+        if (alias.out) {
+          entry.out = Math.max(entry.out, src.out);
+          entry.outCh = chMax(entry.outCh, src.outCh);
+        }
+        if (alias.in) {
+          entry.in = Math.max(entry.in, src.in);
+          entry.inCh = chMax(entry.inCh, src.inCh);
+        }
+      }
+    }
     // 被动输入电平（设备被外部录音）：{hwId:{rms,ch}} —— GUI 输入设备节点能量条
     if (this._meters.ambient) levels.__ambient = this._meters.ambient;
+    // 音序器播放位置（GUI 步进高亮）：{nodeId:{step,playing}}
+    if (this._meters.seq) levels.__seq = this._meters.seq;
     this.engine.levels = levels;
     this.engine.emit('levels', levels);
   }
@@ -628,15 +736,61 @@ export class AudioCore {
   compileGraph() {
     const needSources = new Map(); // nodeId -> {method, params}
     const needOutputs = new Map(); // hw:<id> -> {hwId, channels}
-    const graph = { nodes: [], edges: [] };
+    const graph = { nodes: [], edges: [], midi: [] };
     this._nodeProfiles.clear();
+    this._blockAliases = new Map(); // 展开的内部节点 id -> {block: 块节点 id, bus: 'in'|'out'}（电平合并）
 
     const profile = this.engine.activeProfile();
     if (!profile) return { profile: null, needSources, needOutputs, graph };
 
-    const byId = new Map(profile.nodes.map((n) => [n.id, n]));
-    for (const node of profile.nodes) {
+    // Block 编译期展开（纯数据变换）：block 节点替换为命名空间化的内部节点+内部线，
+    // 外部线按端口映射改接内部目标 —— 核完全无感知（插件宿主/PDC/MIDI/调制全部复用）
+    const { nodes: allNodes, edges: allEdges } = expandBlocks(profile, this._blockAliases);
+
+    // MIDI 路由目标解析（midi 与 seq 共用）：未静音 midi 连线 → 乐器插件 targets + midiout outs
+    const byId = new Map(allNodes.map((n) => [n.id, n]));
+    const midiRoutes = (node) => {
+      const targets = [];
+      const outs = [];
+      if (!node.params.muted) {
+        for (const e of allEdges) {
+          if (!e.midi || e.muted || e.from.node !== node.id) continue;
+          const to = byId.get(e.to.node);
+          if (!to) continue;
+          if (to.kind === 'midiout') {
+            if (!to.params.muted) outs.push(String(to.ref?.id ?? ''));
+          } else {
+            targets.push(e.to.node);
+          }
+        }
+      }
+      return { targets, outs };
+    };
+
+    for (const node of allNodes) {
       this._nodeProfiles.set(node.id, profile.id);
+      if (node.kind === 'midiout') continue; // MIDI 输出：无音频端口，路由在 midi 节点侧汇集
+      if (node.kind === 'midi') {
+        // MIDI 源：不进音频节点表（无音频端口）。节点静音 = 全空（硬件源断开、键盘注入丢弃，接线保留）。
+        const { targets, outs } = midiRoutes(node);
+        graph.midi.push({ key: node.id, id: String(node.ref?.id ?? ''), targets, outs });
+        continue;
+      }
+      if (node.kind === 'seq') {
+        // 步进音序器：进音频节点表（driveMix 音频时钟驱动步进），路由目标随节点负载下发
+        const { targets, outs } = midiRoutes(node);
+        graph.nodes.push({
+          key: node.id, kind: 'seq', channels: 1, inChannels: 0,
+          gain: 1, muted: !!node.params.muted,
+          seq: {
+            bpm: node.params.bpm, division: node.params.division, gate: node.params.gate,
+            playing: !!node.params.playing && !node.params.muted,
+            steps: (node.params.steps || []).map((s) => [s.on ? 1 : 0, s.note]),
+          },
+          seqTargets: targets, seqOuts: outs,
+        });
+        continue;
+      }
       const core = {
         key: node.id,
         kind: 'sink',
@@ -654,6 +808,11 @@ export class AudioCore {
           // off = 端点不启动（图内 source 引用空端点 = 静音，接线保留）
           if (node.params.on) {
             needSources.set(node.id, { method: 'tone.start', params: { key: node.id, freq: Math.round(node.params.freq || 440), amp: node.params.amp ?? 0.85 } });
+          }
+        } else if (node.kind === 'player') {
+          // 文件播放器：on 且已选文件才启动端点（与 tone 同机制；file/loop 变更重启端点）
+          if (node.params.on && node.params.file) {
+            needSources.set(node.id, { method: 'player.start', params: { key: node.id, file: node.params.file, loop: !!node.params.loop } });
           }
         } else if (node.kind === 'application') {
           // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
@@ -713,8 +872,8 @@ export class AudioCore {
       }
       graph.nodes.push(core);
     }
-    for (const e of profile.edges) {
-      if (e.muted) continue;
+    for (const e of allEdges) {
+      if (e.muted || e.midi) continue; // midi 连线走 graph.midi 路由表，不是音频边
       graph.edges.push({ from: { node: e.from.node, ch: e.from.ch }, to: { node: e.to.node, ch: e.to.ch } });
     }
     return { profile, needSources, needOutputs, graph };
@@ -758,7 +917,9 @@ export class AudioCore {
       const chChanged = want && have && want.params.channels !== undefined && want.params.channels !== have.params.channels;
       // tone 源的 freq/amp 变更须重启端点（端点参数在 tone.start 时固化）
       const toneChanged = want && have && (want.params.freq !== have.params.freq || want.params.amp !== have.params.amp);
-      if (!want || muteChanged || pidChanged || chChanged || toneChanged) {
+      // player 的 file/loop 变更同样固化在端点启动参数里 —— 重启生效
+      const playerChanged = want && have && (want.params.file !== have.params.file || want.params.loop !== have.params.loop);
+      if (!want || muteChanged || pidChanged || chChanged || toneChanged || playerChanged) {
         this.coreSources.delete(key);
         this.call('source.stop', { key }).catch(() => {});
         if (want?.method === 'tap.start') restartTaps.add(key);
@@ -795,6 +956,62 @@ export class AudioCore {
       }
     }));
     await this.call('mix.set', graph);
+  }
+
+  /* ---------------- MIDI ---------------- */
+
+  /** MIDI 输入源 + 输出目的地列表（CoreMIDI：uniqueID + 显示名）。 */
+  async midiList() {
+    if (!this.ready) return { devices: [], destinations: [] };
+    const res = await this.call('midi.list', {}, 5000);
+    return { devices: res.devices || [], destinations: res.destinations || [] };
+  }
+
+  /** 键盘虚拟 MIDI 注入：按 midi 节点键把音符送进核内路由表。 */
+  async midiNote(nodeId, { on = true, note = 60, velocity = 100, channel = 0 } = {}) {
+    if (!this.ready) throw new Error('audio core not running');
+    const status = (on ? 0x90 : 0x80) | (channel & 0x0f);
+    return this.call('midi.note', {
+      key: nodeId, status,
+      data1: Math.max(0, Math.min(127, Math.round(note))),
+      data2: Math.max(0, Math.min(127, Math.round(velocity))),
+    }, 5000);
+  }
+
+  /* ---------------- 插件原生界面 ---------------- */
+
+  /** 打开/关闭插件原生编辑器（核进程的独立窗口；卡片与原生界面并存）。 */
+  async pluginGui(nodeId, open) {
+    if (!this.ready) throw new Error('audio core not running');
+    return this.call(open ? 'plugin.gui.open' : 'plugin.gui.close', { key: nodeId }, 10000);
+  }
+
+  /** 原生编辑器参数回流（核 plugin.param 事件；拖旋钮可达百赫兹）：按节点合并 150ms
+   *  落一次 updateNode —— 持久化到 pluginParams + 卡片滑杆经 SSE 同步。写库触发的
+   *  mix.set 会把同值再 queueParams 一遍（影子比对跳过，幂等不打断音频）。 */
+  _queuePluginParamPersist(data) {
+    const key = data?.key;
+    const value = Number(data?.value);
+    if (!key || data?.id === undefined || !Number.isFinite(value)) return;
+    if (!this._pluginEditBuf) this._pluginEditBuf = new Map();
+    let entry = this._pluginEditBuf.get(key);
+    if (!entry) {
+      entry = { params: {}, timer: null };
+      this._pluginEditBuf.set(key, entry);
+    }
+    entry.params[String(data.id)] = value;
+    if (entry.timer) return; // 已挂 flush —— 后续编辑并进同一批
+    entry.timer = setTimeout(() => {
+      this._pluginEditBuf.delete(key);
+      const profileId = this._nodeProfiles.get(key);
+      if (!profileId) return; // 节点已不在生效图（编辑与删除竞态）：丢弃
+      try {
+        this.engine.updateNode(profileId, key, { pluginParams: entry.params });
+      } catch (err) {
+        this.log(`plugin param persist failed (${key}): ${err.message}`);
+      }
+    }, 150);
+    entry.timer.unref?.();
   }
 
   /* ---------------- one-shot helpers ---------------- */

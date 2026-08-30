@@ -188,3 +188,53 @@ test('DSP: 源节点静音 — 下游无声但源 meters 仍为增益前电平',
   assert.equal(dev(m, 'o', 'device'), 0, '静音源 → 下游输入总线为 0');
   assert.ok((m.sources.s?.rms ?? 0) > 0.1, `源 meters 为增益前电平（rms=${(m.sources.s?.rms ?? 0).toFixed(3)}）`);
 });
+
+test('DSP: SEQ 音频时钟驱动 — 步进喂 Apple DLS 合成器出声；停走静音', { skip: !HAS_BIN }, (t) => {
+  // 系统自带 DLSMusicDevice（aumu:dls :appl）—— 真核 seq → queueNotes → AU 渲染全链路。
+  // 240bpm × 1/16 = 16 步/秒；300 拍 × 480 帧 = 3s，全步开启必然出声。
+  const mk = (playing) => ({
+    nodes: [
+      { key: 'sq', kind: 'seq', channels: 1, inChannels: 0,
+        seq: { bpm: 240, division: 4, gate: 0.9, playing, steps: Array.from({ length: 16 }, (_, i) => [1, 60 + (i % 4) * 5]) },
+        seqTargets: ['synth'], seqOuts: [] },
+      { key: 'synth', kind: 'plugin', channels: 2, inChannels: 0, gain: 1,
+        plugin: { format: 'au', path: '', id: 'aumu:dls :appl' } },
+      sink('o'),
+    ],
+    edges: [wire('synth', 0, 'o', 0), wire('synth', 1, 'o', 1)],
+    ticks: 300,
+  });
+  const on = runGraph(mk(true));
+  if (on.pluginInstancesCreated === 0 || !on.devices?.synth) {
+    t.skip('DLSMusicDevice 不可实例化（系统缺 aumu:dls）');
+    return;
+  }
+  assert.ok(dev(on, 'o', 'output') > 0.005, `SEQ 驱动合成器出声（rms=${dev(on, 'o', 'output').toFixed(4)}）`);
+  const off = runGraph(mk(false));
+  assert.ok(dev(off, 'o', 'output') < 0.002, `停走静音（rms=${dev(off, 'o', 'output').toFixed(4)}）`);
+});
+
+test('DSP: 延迟补偿（PDC）— 并行路径过报告延迟的节点后在汇合点对齐', { skip: !HAS_BIN }, () => {
+  // 100Hz @48k，慢路径 testLatency=240 采样 = 半周期（π 相位）。
+  // 无补偿：直连边与延迟边在 mixer 汇合反相对消（rms≈0）；
+  // 有补偿：快边被挂 240 帧延迟环对齐 → 同相叠加（≈2× 单路）。
+  const run = (lag) => runGraph({
+    nodes: [
+      src('s', 100, 0.5, 1),
+      { key: 'lag', kind: 'filter', channels: 1, inChannels: 1, filter: { type: 'gain' }, testLatency: lag },
+      { key: 'mix', kind: 'mixer', channels: 1, inChannels: 2 },
+    ],
+    edges: [wire('s', 0, 'mix', 0), wire('s', 0, 'lag', 0), wire('lag', 0, 'mix', 1)],
+    ticks: 200,
+  });
+  const single = runGraph({
+    nodes: [src('s', 100, 0.5, 1), { key: 'mix', kind: 'mixer', channels: 1, inChannels: 2 }],
+    edges: [wire('s', 0, 'mix', 0)],
+    ticks: 200,
+  });
+  const rmsSingle = dev(single, 'mix', 'output');
+  const rmsAligned = dev(run(240), 'mix', 'output');
+  const ratio = rmsAligned / (rmsSingle || 1e-9);
+  // 对齐 = 同相叠加 2×（前 240 帧环内静音摊入 rms，容差放宽）；对消态 ratio ≈ 0
+  assert.ok(ratio > 1.7, `PDC 对齐后应约 2× 单路（实测 ratio=${ratio.toFixed(2)} —— 若接近 0 说明补偿未生效、反相对消）`);
+});

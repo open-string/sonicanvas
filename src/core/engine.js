@@ -6,10 +6,16 @@ import {
   createEdge,
   edgeKey,
   inPortCount,
+  midiInCount,
+  midiOutCount,
   outPortCount,
   pruneEdges,
   nodeKey,
   FILTER_TYPES,
+  SEQ_STEPS,
+  SEQ_DIVISIONS,
+  BLOCK_INNER_KINDS,
+  deriveBlockPorts,
   defaultInputGains,
 } from './model.js';
 import { Store } from './store.js';
@@ -17,8 +23,10 @@ import { id as makeId } from './util.js';
 
 /** 不改图拓扑、不需端点启停缓冲的「实时参数」——updateNode 的 patch 只含这些键时
  *  标记 fastSync（audiocore 缩短同步去抖，滑杆拖动可听地跟手）。tone 的 freq/amp
- *  虽走端点重启（tone.start 固化参数），但重启即时且正是拖动期望的效果。 */
-const FAST_SYNC_PARAMS = new Set(['volume', 'muted', 'freq', 'amp', 'filterType', 'inputGain', 'pluginParams', 'mono']);
+ *  虽走端点重启（tone.start 固化参数），但重启即时且正是拖动期望的效果。
+ *  音序器参数全在 mix.set 节点负载里、核内按键采纳走带状态 —— 同为纯参数。 */
+const FAST_SYNC_PARAMS = new Set(['volume', 'muted', 'freq', 'amp', 'filterType', 'inputGain', 'pluginParams', 'mono',
+  'steps', 'step', 'bpm', 'division', 'gate', 'playing']);
 
 /**
  * 路由引擎 v4 —— 纯控制面。
@@ -38,6 +46,7 @@ export class RoutingEngine extends EventEmitter {
     super();
     this.home = home;
     this.profiles = new Map();
+    this.blocks = new Map(); // Block 库（id -> 定义），随 config 持久化
     this.meta = {};
     this.levels = {}; // profileId -> {nodes: {nodeId: {in, out}}}（由 audio core 回填）
     this.store = home ? new Store(home) : null;
@@ -62,6 +71,12 @@ export class RoutingEngine extends EventEmitter {
           if (p && p.id && Array.isArray(p.nodes) && Array.isArray(p.edges)) this.profiles.set(p.id, p);
         }
         if (state.meta && typeof state.meta === 'object') this.meta = state.meta;
+      }
+      // Block 库（v14）：v4 顶层可选字段 —— 旧文件无此字段 = 空库，无兼容问题
+      if (state && Array.isArray(state.blocks)) {
+        for (const b of state.blocks) {
+          if (b && b.id && b.name && Array.isArray(b.nodes) && Array.isArray(b.edges)) this.blocks.set(b.id, b);
+        }
       }
     }
 
@@ -228,14 +243,22 @@ export class RoutingEngine extends EventEmitter {
           pluginParams: n.params?.pluginParams,
           inputGains: n.params?.inputGains,
           muteOriginal: n.ref?.muteOriginal,
+          steps: n.params?.steps, // seq
+          bpm: n.params?.bpm,
+          division: n.params?.division,
+          gate: n.params?.gate,
+          playing: n.params?.playing,
+          block: n.kind === 'block' ? n.block : undefined,
           x: n.x,
           y: n.y,
-          device: isDevice ? { id: n.ref?.id, name: n.ref?.name, ...(n.ref?.uid ? { uid: n.ref.uid } : {}) } : undefined,
+          device: isDevice || n.kind === 'midi' ? { id: n.ref?.id, name: n.ref?.name, ...(n.ref?.uid ? { uid: n.ref.uid } : {}) } : undefined,
+          virtual: n.kind === 'midi' ? n.ref?.virtual === true || n.ref?.id === 'keyboard' : undefined,
           app: n.kind === 'application' ? n.ref?.name : undefined,
           ref: n.kind === 'system' ? n.ref : undefined,
           plugin: n.kind === 'plugin'
             ? { format: n.ref?.format, path: n.ref?.path, id: n.ref?.pluginId, name: n.ref?.name,
-                vendor: n.ref?.vendor, version: n.ref?.version, inChannels: n.inChannels, outChannels: n.channels }
+                vendor: n.ref?.vendor, version: n.ref?.version, inChannels: n.inChannels, outChannels: n.channels,
+                ...(n.ref?.notes ? { notes: true } : {}) }
             : undefined,
         });
         if (n.params?.mono !== undefined && built.type === 'source') built.params.mono = !!n.params.mono;
@@ -258,11 +281,14 @@ export class RoutingEngine extends EventEmitter {
           from: { node: idMap.get(e.from?.node), ch: e.from?.ch },
           to: { node: idMap.get(e.to?.node), ch: e.to?.ch },
           muted: e.muted,
+          midi: e.midi === true,
         });
         const from = byId.get(edge.from.node);
         const to = byId.get(edge.to.node);
         if (!from || !to) continue;
-        if (edge.from.ch >= outPortCount(from) || edge.to.ch >= inPortCount(to)) continue;
+        if (edge.midi) {
+          if (midiOutCount(from) === 0 || midiInCount(to) === 0) continue; // midi 线端点类型校验（端口越界不适用）
+        } else if (edge.from.ch >= outPortCount(from) || edge.to.ch >= inPortCount(to)) continue;
         const key = edgeKey(edge);
         if (seenEdges.has(key)) continue;
         // 环校验与 addEdge 同规则（静音边不参与 —— 解除静音时 updateEdge 再查）
@@ -356,8 +382,40 @@ export class RoutingEngine extends EventEmitter {
     if (patch.amp !== undefined && node.kind === 'tone') {
       p.amp = Math.min(1, Math.max(0, Number(patch.amp) || 0));
     }
-    if (patch.on !== undefined && node.kind === 'tone') {
-      p.on = !!patch.on; // 播放开关翻转 → 图重编译（tone.start/source.stop 端点启停）
+    if (node.kind === 'seq') {
+      if (patch.step !== undefined) {
+        // 单步更新（GUI 点格子/拖音高）：{i, on?, note?}
+        const i = Math.round(Number(patch.step.i));
+        if (!Number.isInteger(i) || i < 0 || i >= SEQ_STEPS) throw new Error(`step.i out of range: ${patch.step.i}`);
+        const s = p.steps[i];
+        if (patch.step.on !== undefined) s.on = !!patch.step.on;
+        if (patch.step.note !== undefined) s.note = Math.min(127, Math.max(0, Math.round(Number(patch.step.note)) || 0));
+      }
+      if (patch.steps !== undefined) {
+        if (!Array.isArray(patch.steps)) throw new Error('steps must be an array of {on, note}');
+        p.steps = Array.from({ length: SEQ_STEPS }, (_, i) => ({
+          on: patch.steps[i]?.on === true,
+          note: Math.min(127, Math.max(0, Math.round(Number(patch.steps[i]?.note ?? 60)) || 0)),
+        }));
+      }
+      if (patch.bpm !== undefined) p.bpm = Math.min(300, Math.max(30, Math.round(Number(patch.bpm)) || 30));
+      if (patch.division !== undefined) {
+        if (!SEQ_DIVISIONS.includes(Number(patch.division))) throw new Error(`division must be one of ${SEQ_DIVISIONS.join(', ')}（每拍步数）`);
+        p.division = Number(patch.division);
+      }
+      if (patch.gate !== undefined) p.gate = Math.min(1, Math.max(0.05, Number(patch.gate) || 0.05));
+      if (patch.playing !== undefined) p.playing = !!patch.playing;
+    }
+    if (patch.on !== undefined && (node.kind === 'tone' || node.kind === 'player')) {
+      p.on = !!patch.on && (node.kind !== 'player' || !!p.file); // 播放开关 → 端点启停；播放器无文件不可开
+    }
+    if (patch.file !== undefined && node.kind === 'player') {
+      p.file = patch.file === null ? null : String(patch.file);
+      if (!p.file) p.on = false;
+      else node.ref = { ...(node.ref || {}), name: p.file.split('/').pop() }; // 卡片标题 = 文件名
+    }
+    if (patch.loop !== undefined && node.kind === 'player') {
+      p.loop = !!patch.loop; // 播放中变更经端点重启生效（playerChanged 分支）
     }
     if (patch.pluginParams !== undefined && node.kind === 'plugin') {
       // 合并式更新：{paramId: value}（value 有限数；未知 id 由核侧按插件元数据忽略/钳制）
@@ -471,13 +529,22 @@ export class RoutingEngine extends EventEmitter {
       // 中转（实际信号路径与直连线不符）—— 拒绝建立该连线
       throw new Error(`无法直接向应用「${to.ref?.name || to.id}」的采集端送数据：系统不支持进程音频注入（经环回虚拟设备中转与直连语义不符）`);
     }
-    if (outPortCount(from) === 0) throw new Error(`${from.kind} 节点没有输出端口`);
-    if (inPortCount(to) === 0) throw new Error(`${to.kind} 节点没有输入端口`);
-    if (edge.from.ch >= outPortCount(from)) throw new Error(`源端口越界: ${edge.from.ch}（共 ${outPortCount(from)} 个输出端口）`);
-    if (edge.to.ch >= inPortCount(to)) throw new Error(`目标端口越界: ${edge.to.ch}（共 ${inPortCount(to)} 个输入端口）`);
-    if (profile.edges.some((e) => edgeKey(e) === edgeKey(edge))) throw new Error('连线已存在');
-    if (this._reaches(profile, edge.to.node, edge.from.node)) {
-      throw new Error('adding this edge would create a feedback loop');
+    if (edge.midi || midiOutCount(from) > 0) {
+      // MIDI 连线：midi/seq 源 → 乐器插件（各 1 个 MIDI 端口；从 midi 类节点拉出恒为 MIDI 语义）。
+      // 环不可能（midi/seq 节点无输入端口），端口越界检查无意义 —— 只查端点类型与重复。
+      if (midiOutCount(from) === 0) throw new Error('MIDI 连线的源必须是 MIDI 设备或音序器节点');
+      if (midiInCount(to) === 0) throw new Error(`「${to.params?.name || to.ref?.name || to.kind}」不接收 MIDI（只有乐器插件有 MIDI 输入端口）`);
+      edge.midi = true;
+      if (profile.edges.some((e) => e.midi && e.from.node === edge.from.node && e.to.node === edge.to.node)) throw new Error('连线已存在');
+    } else {
+      if (outPortCount(from) === 0) throw new Error(`${from.kind} 节点没有输出端口`);
+      if (inPortCount(to) === 0) throw new Error(`${to.kind} 节点没有输入端口`);
+      if (edge.from.ch >= outPortCount(from)) throw new Error(`源端口越界: ${edge.from.ch}（共 ${outPortCount(from)} 个输出端口）`);
+      if (edge.to.ch >= inPortCount(to)) throw new Error(`目标端口越界: ${edge.to.ch}（共 ${inPortCount(to)} 个输入端口）`);
+      if (profile.edges.some((e) => edgeKey(e) === edgeKey(edge))) throw new Error('连线已存在');
+      if (this._reaches(profile, edge.to.node, edge.from.node)) {
+        throw new Error('adding this edge would create a feedback loop');
+      }
     }
     profile.edges.push(edge);
     // 用户在自动节点上连线 = 采纳：置 pinned，自动生命周期不再回收
@@ -492,7 +559,7 @@ export class RoutingEngine extends EventEmitter {
     return edge;
   }
 
-  /** 连线属性更新（目前支持 muted：点击绿色连线 静音/恢复）。 */
+  /** 连线属性更新：muted（点击连线 静音/恢复）；mod 线另支持 invert（反相）。 */
   updateEdge(profileKey, edgeKey_, patch = {}) {
     const profile = this._profile(profileKey);
     const target = this._findEdge(profile, edgeKey_);
@@ -612,7 +679,168 @@ export class RoutingEngine extends EventEmitter {
   }
 
   snapshot() {
-    return { version: CONFIG_VERSION, profiles: JSON.parse(JSON.stringify([...this.profiles.values()])), meta: JSON.parse(JSON.stringify(this.meta || {})) };
+    return {
+      version: CONFIG_VERSION,
+      profiles: JSON.parse(JSON.stringify([...this.profiles.values()])),
+      meta: JSON.parse(JSON.stringify(this.meta || {})),
+      blocks: JSON.parse(JSON.stringify([...this.blocks.values()])),
+    };
+  }
+
+  /* ---------------- Block 库（v14）：子图抽象 ---------------- */
+
+  listBlocks() {
+    return [...this.blocks.values()].map((b) => ({
+      id: b.id, name: b.name, nodes: b.nodes.length,
+      inputs: b.inputs.length, outputs: b.outputs.length,
+      midiIns: (b.midiIns || []).length,
+      createdAt: b.createdAt,
+    }));
+  }
+
+  getBlockDef(id) {
+    return this.blocks.get(id) || null;
+  }
+
+  /** 画布多选 → 存为 Block：抽取所选节点与两端都在选择内的连线（三种线全收），
+   *  坐标归一到 0 基准，端口自动推导。定义入库并返回。 */
+  saveBlockFromSelection(profileKey, nodeIds, name) {
+    const profile = this._profile(profileKey);
+    const n = String(name || '').trim();
+    if (!n) throw new Error('Block 名称不能为空');
+    const ids = [...new Set(nodeIds || [])];
+    if (!ids.length) throw new Error('至少选择一个节点');
+    const nodes = [];
+    for (const id of ids) {
+      const node = profile.nodes.find((x) => x.id === id);
+      if (!node) throw new Error(`node not found: ${id}`);
+      if (!BLOCK_INNER_KINDS.includes(node.kind)) {
+        throw new Error(`「${node.params?.name || node.ref?.name || node.kind}」不能进入 Block（仅 ${BLOCK_INNER_KINDS.join('/')}；设备/应用/MIDI 设备是全局资源，Block v1 不嵌套）`);
+      }
+      nodes.push(JSON.parse(JSON.stringify(node)));
+    }
+    const idSet = new Set(ids);
+    const edges = profile.edges
+      .filter((e) => idSet.has(e.from.node) && idSet.has(e.to.node))
+      .map((e) => JSON.parse(JSON.stringify(e)));
+    // 坐标归一（解散/子画布编辑的相对布局基准）
+    const minX = Math.min(...nodes.map((x) => x.x ?? 0));
+    const minY = Math.min(...nodes.map((x) => x.y ?? 0));
+    for (const node of nodes) {
+      node.x = (node.x ?? 0) - minX;
+      node.y = (node.y ?? 0) - minY;
+      delete node.params.origin; // 库内定义与画布生命周期无关
+      delete node.params.pinned;
+    }
+    const ports = deriveBlockPorts(nodes, edges);
+    const def = { id: makeId('blk'), name: n, nodes, edges, ...ports, createdAt: Date.now() };
+    this.blocks.set(def.id, def);
+    this._changed();
+    return def;
+  }
+
+  /** 导入 Block 定义（.wwblock JSON）：校验结构与 kinds，端口重推导（不信任外来端口表），
+   *  id 重生成、重名加序号。 */
+  importBlockDef(spec = {}) {
+    if (!spec || !Array.isArray(spec.nodes) || !Array.isArray(spec.edges)) {
+      throw new Error('invalid block payload: expect {name, nodes[], edges[]}');
+    }
+    if (spec.nodes.length > 50 || spec.edges.length > 500) throw new Error('block too large: max 50 nodes / 500 edges');
+    for (const node of spec.nodes) {
+      if (!node || typeof node.id !== 'string' || !BLOCK_INNER_KINDS.includes(node.kind)) {
+        throw new Error(`Block 内不允许 ${node?.kind ?? '?'} 节点`);
+      }
+    }
+    const nodes = JSON.parse(JSON.stringify(spec.nodes));
+    const nodeIds = new Set(nodes.map((x) => x.id));
+    const edges = JSON.parse(JSON.stringify(spec.edges.filter((e) => e?.from?.node && e?.to?.node && nodeIds.has(e.from.node) && nodeIds.has(e.to.node))));
+    const ports = deriveBlockPorts(nodes, edges);
+    let name = String(spec.name || 'Block').trim() || 'Block';
+    const names = new Set([...this.blocks.values()].map((b) => b.name));
+    if (names.has(name)) {
+      let i = 2;
+      while (names.has(`${name} ${i}`)) i++;
+      name = `${name} ${i}`;
+    }
+    const def = { id: makeId('blk'), name, nodes, edges, ...ports, createdAt: Date.now() };
+    this.blocks.set(def.id, def);
+    this._changed();
+    return def;
+  }
+
+  removeBlock(id) {
+    if (!this.blocks.has(id)) throw new Error(`block not found: ${id}`);
+    this.blocks.delete(id);
+    this._changed(); // 已放置的实例内嵌定义副本，不受删库影响（自包含）
+    return { removed: id };
+  }
+
+  /** 库 → 画布：实例节点内嵌定义副本（自包含）。 */
+  placeBlock(profileKey, blockId, { x, y } = {}) {
+    const def = this.blocks.get(blockId);
+    if (!def) throw new Error(`block not found: ${blockId}`);
+    return this.addNode(profileKey, { kind: 'block', block: def, x, y });
+  }
+
+  /** 解散 Block 回画布（v1 编辑路径：解散 → 改 → 重存）：内部节点以新 id 落回画布
+   *  （位置 = Block 位置 + 归一坐标），内部线全数重建，外部线按端口映射改接。 */
+  dissolveBlock(profileKey, nodeKey_) {
+    const { profile, node } = this._node(profileKey, nodeKey_);
+    if (node.kind !== 'block') throw new Error('只有 Block 节点可以解散');
+    const def = node.block || { nodes: [], edges: [], inputs: [], outputs: [], midiIns: [] };
+    const idMap = new Map();
+    const placed = [];
+    for (const inner of def.nodes) {
+      const clone = JSON.parse(JSON.stringify(inner));
+      clone.id = makeId('nd');
+      clone.params.origin = 'manual';
+      clone.params.pinned = true;
+      clone.x = (node.x ?? 0) + (inner.x ?? 0);
+      clone.y = (node.y ?? 0) + (inner.y ?? 0);
+      idMap.set(inner.id, clone.id);
+      placed.push(clone);
+    }
+    const newEdges = [];
+    for (const e of def.edges) {
+      const clone = JSON.parse(JSON.stringify(e));
+      clone.id = makeId('ed');
+      clone.from.node = idMap.get(e.from.node);
+      clone.to.node = idMap.get(e.to.node);
+      newEdges.push(clone);
+    }
+    // 外部线改接（与编译期展开同映射规则）
+    const port = (list, i) => (list[i] ? { node: idMap.get(list[i].node), ch: list[i].ch ?? 0 } : null);
+    for (const e of profile.edges) {
+      if (e.from.node !== node.id && e.to.node !== node.id) continue;
+      const clone = JSON.parse(JSON.stringify(e));
+      clone.id = makeId('ed');
+      if (e.from.node === node.id) {
+        if (e.midi) continue; // Block 无 MIDI 出口
+        const m = port(def.outputs, e.from.ch);
+        if (!m) continue;
+        clone.from = m;
+      }
+      if (e.to.node === node.id) {
+        if (e.midi) {
+          for (const mi of def.midiIns || []) {
+            const fan = JSON.parse(JSON.stringify(clone));
+            fan.id = makeId('ed');
+            fan.to = { node: idMap.get(mi.node), ch: 0 };
+            newEdges.push(fan);
+          }
+          continue;
+        }
+        const m = port(def.inputs, e.to.ch);
+        if (!m) continue;
+        clone.to = { node: m.node, ch: m.ch };
+      }
+      newEdges.push(clone);
+    }
+    profile.nodes = profile.nodes.filter((x) => x.id !== node.id).concat(placed);
+    profile.edges = profile.edges.filter((e) => e.from.node !== node.id && e.to.node !== node.id).concat(newEdges);
+    profile.updatedAt = Date.now();
+    this._changed();
+    return { removed: node.id, nodes: placed.map((x) => x.id) };
   }
 
   /* ---------------- internals ---------------- */

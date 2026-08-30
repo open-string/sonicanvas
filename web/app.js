@@ -42,6 +42,11 @@ const state = {
   plugins: null, // /api/plugins 扫描结果：{plugins: [...], error} | null=未加载
   perms: null, // /api/permissions：{available, mic, audioCapture}
   addAt: null, // 右键「在这里添加节点」的期望落点（field 坐标；placeVisible 一次性消费）
+  pluginGui: {}, // nodeId -> true：插件原生编辑器窗口开着（核 plugin-gui 事件维护）
+  midiDevices: [], // /api/midi 硬件源缓存（打开 MIDI tab 时拉取；热插拔事件刷新）
+  midiDests: [], // /api/midi 输出目的地缓存（硬件/其他 App 的虚拟入口）
+  playMode: null, // 键盘弹奏模式：生效中的键盘 MIDI 节点 id（电脑键盘 = 琴键）
+  playOctave: 4, // 弹奏基准八度（C4=60；Z/X 升降）
 };
 
 /* ---------------- 客户端设置（localStorage 持久化） ---------------- */
@@ -156,10 +161,12 @@ const METER_BUS = {
   application: 'out',
   system: 'out',
   tone: 'out',
+  player: 'out',
   mixer: 'out',
   filter: 'out',
   recorder: 'in',
   plugin: 'out',
+  block: 'out', // Block 卡电平 = 内部喂出口节点的电平（服务端按别名合并）
   device: 'in',
 };
 
@@ -241,6 +248,45 @@ function confirmModal({ title, body, confirmText, danger = true }) {
   });
 }
 
+/** 轻量文本输入弹窗（Block 命名等）：Enter/确认提交、Esc/遮罩取消 → resolve(null)。 */
+function promptModal({ title, placeholder = '', initial = '', confirmText }) {
+  return new Promise((resolve) => {
+    const layer = $('#modal-layer');
+    const opener = document.activeElement;
+    layer.setAttribute('aria-hidden', 'false');
+    layer.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+        <h3>${esc(title)}</h3>
+        <input type="text" class="pm-input" maxlength="48" placeholder="${esc(placeholder)}" value="${esc(initial)}"
+          style="width:100%;margin:4px 0 2px" aria-label="${esc(title)}" />
+        <div class="modal-actions">
+          <button class="btn" data-m="cancel">${t('common.cancel')}</button>
+          <button class="btn primary" data-m="ok">${esc(confirmText || t('common.ok'))}</button>
+        </div>
+      </div>`;
+    const input = $('.pm-input', layer);
+    const done = (v) => {
+      layer.setAttribute('aria-hidden', 'true');
+      layer.innerHTML = '';
+      layer.onkeydown = null;
+      layer.onclick = null;
+      if (opener && opener.isConnected) opener.focus();
+      resolve(v);
+    };
+    layer.onclick = (e) => {
+      const b = e.target.closest('[data-m]');
+      if (b) return done(b.dataset.m === 'ok' ? input.value.trim() || null : null);
+      if (e.target === layer) done(null);
+    };
+    layer.onkeydown = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); done(null); }
+      if (e.key === 'Enter' && e.target === input) { e.preventDefault(); done(input.value.trim() || null); }
+    };
+    input.focus();
+    input.select();
+  });
+}
+
 async function doAction(fn, { rollback } = {}) {
   state.pending++;
   renderTopbar(); // 胶囊同步点亮（操作已受理、等待服务端回证）
@@ -306,6 +352,7 @@ async function loadAll() {
 function applySnapshot(snap) {
   state.profiles = snap?.profiles || [];
   state.activeId = snap?.meta?.activeProfileId ?? null;
+  state.blocks = snap?.blocks || []; // Block 库随 profiles 快照下发（engine.snapshot 携带）
 }
 
 function ensureSelection() {
@@ -592,6 +639,7 @@ async function duplicateSelection() {
         spec.inChannels = n.inChannels;
         spec.channels = n.channels;
       }
+      if (n.kind === 'block') spec.block = n.block; // 内嵌定义随副本走（自包含）
       const base = n.kind === 'plugin' ? n.ref?.name : n.params?.name;
       if (base) spec.name = `${base}${t('common.copySuffix')}`;
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
@@ -1116,7 +1164,14 @@ const MAX_GUI_PORTS = 16; // 录音归因端口上限（录音应用的实际通
  *  连线/锚定/markConnected 语义不变（仍是逐声道按钮）。 */
 function portsHtml(node, dir) {
   const total = dir === 'in' ? inPorts(node) : outPorts(node);
-  if (total <= 0) return '';
+  // 乐器插件（ref.notes）与带 MIDI 入口的 Block：输入侧顶部多一个 MIDI 端口
+  const hasMidiIn = node.kind === 'plugin' ? !!node.ref?.notes : node.kind === 'block' && (node.block?.midiIns?.length || 0) > 0;
+  const midiPort = dir === 'in' && hasMidiIn ? `
+    <button class="port port-midi dir-in" data-port="${node.id}:in:m" data-node="${node.id}" data-dir="in" data-ch="0" data-midi="1"
+      title="${t('midi.portIn')}" aria-label="${esc(t('midi.portInAria', { node: nodeLabel(node) }))}">
+      <span class="pd"></span><span class="pl">♪</span>
+    </button>` : '';
+  if (total <= 0 && !midiPort) return '';
   const compact = total > 8;
   let html = '';
   for (let c = 0; c < total; c++) {
@@ -1126,8 +1181,13 @@ function portsHtml(node, dir) {
       <span class="pd"></span><span class="pl">${portLabel(total, c)}</span>
     </button>`;
   }
-  return `<div class="ports pr-${dir}${compact ? ' compact' : ''}" data-ports="${node.id}:${dir}">${html}</div>`;
+  return `<div class="ports pr-${dir}${compact ? ' compact' : ''}" data-ports="${node.id}:${dir}">${midiPort}${html}</div>`;
 }
+
+/** 音符名（C4=60）。 */
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const noteName = (n) => `${NOTE_NAMES[n % 12]}${Math.floor(n / 12) - 1}`;
+
 
 /** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
  *  设备与应用节点画布唯一，用 pin 控制常驻（未 pin 且无连线 → 一段时间自动隐藏）；
@@ -1242,6 +1302,99 @@ function sourceCardHtml(n, p) {
   </div>`;
   }
 
+  // 播放器：文件（原生选择器）+ 播放/停止 + 循环 + 出端口/音量/电平
+  if (n.kind === 'player') {
+    const on = !!n.params.on;
+    const file = n.params.file;
+    const base = file ? file.split('/').pop() : '';
+    return `
+  <div class="card kind-player ${muted ? 'muted' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    ${portsHtml(n, 'out')}
+    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('player'))}
+    <div class="card-controls">
+      <button class="btn sm ${on ? 'toggled' : ''}" data-action="player-play" data-node="${n.id}" ${file ? '' : 'disabled'}
+        title="${on ? t('player.stopTitle') : t('player.playTitle')}">${on ? ICON.stop : ICON.play} ${on ? t('player.stop') : t('player.play')}</button>
+      <button class="btn icon sm ${n.params.loop ? 'toggled' : ''}" data-action="player-loop" data-node="${n.id}"
+        title="${t('player.loopTitle')}" aria-pressed="${n.params.loop ? 'true' : 'false'}" aria-label="${t('player.loopTitle')}">${tiny(ICON.redo, 13)}</button>
+      <button class="btn icon sm ghost" data-action="player-file" data-node="${n.id}"
+        title="${t('player.pickTitle')}" aria-label="${t('player.pickTitle')}">${tiny(ICON.folder, 13)}</button>
+    </div>
+    <div class="player-file ${file ? '' : 'empty'}" title="${esc(file || '')}">${file ? esc(base) : t('player.noFile')}</div>
+    ${volRowHtml({
+      vol, muted, ariaName: nodeLabel(n), muteTitle: t('node.muteTitle'),
+      volAttrs: `data-action="vol" data-node="${n.id}"`,
+      muteAttrs: `data-action="mute" data-node="${n.id}"`,
+    })}
+    ${meterHtml(n, 2, t('node.levelOut'))}
+  </div>`;
+  }
+
+  // MIDI 设备/键盘：无音频端口，1 个 MIDI 输出端口（连乐器插件）。
+  // 键盘虚拟设备：弹奏开关 —— 开 = 电脑键盘变琴键（A..K 白键 / W..P 黑键，Z/X 换八度，Esc 退出）
+  if (n.kind === 'midi') {
+    const virtual = !!n.ref?.virtual;
+    const playing = state.playMode === n.id;
+    const online = virtual || (state.midiDevices || []).some((d) => String(d.id) === String(n.ref?.id));
+    return `
+  <div class="card kind-midi ${muted ? 'muted' : ''} ${playing ? 'midi-live' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    <div class="ports pr-out">
+      <button class="port port-midi dir-out" data-port="${n.id}:out:m" data-node="${n.id}" data-dir="out" data-ch="0" data-midi="1"
+        title="${t('midi.portOut')}" aria-label="${esc(t('midi.portOutAria', { node: nodeLabel(n) }))}">
+        <span class="pd"></span><span class="pl">♪</span>
+      </button>
+    </div>
+    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('midi'))}
+    ${virtual ? `
+    <div class="card-controls">
+      <button class="btn sm ${playing ? 'toggled' : ''}" data-action="midi-play" data-node="${n.id}"
+        title="${playing ? t('midi.stopTitle') : t('midi.playTitle')}" aria-pressed="${playing ? 'true' : 'false'}">
+        ${ICON.keyboard} ${playing ? t('midi.stop') : t('midi.play')}
+      </button>
+      ${playing ? `<span class="midi-oct" title="${t('midi.octTitle')}">C${state.playOctave}</span>` : ''}
+    </div>
+    ${playing ? `<div class="midi-hint">${t('midi.hint')}</div>` : ''}` : `
+    <div class="midi-meta ${online ? '' : 'off'}">${online ? t('midi.hwOnline') : t('midi.hwOffline')}</div>`}
+  </div>`;
+  }
+
+  // 步进音序器：16 步网格（单击开关步 / 按住上下拖改音高）+ 走带控制 + MIDI 出端口
+  if (n.kind === 'seq') {
+    const s = n.params;
+    const stepBtn = (st, i) => `
+      <button class="seq-step ${st.on ? 'on' : ''}" data-seqstep="${n.id}:${i}" data-i="${i}" data-note="${st.note}"
+        title="${t('seq.stepTitle', { n: i + 1, note: noteName(st.note) })}"
+        aria-label="${esc(t('seq.stepAria', { n: i + 1 }))}" aria-pressed="${st.on ? 'true' : 'false'}">${st.on ? noteName(st.note) : ''}</button>`;
+    return `
+  <div class="card kind-seq ${muted ? 'muted' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    <div class="ports pr-out">
+      <button class="port port-midi dir-out" data-port="${n.id}:out:m" data-node="${n.id}" data-dir="out" data-ch="0" data-midi="1"
+        title="${t('midi.portOut')}" aria-label="${esc(t('midi.portOutAria', { node: nodeLabel(n) }))}">
+        <span class="pd"></span><span class="pl">♪</span>
+      </button>
+    </div>
+    ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('seq'))}
+    <div class="seq-ctl">
+      <button class="btn sm ${s.playing ? 'toggled' : ''}" data-action="seq-play" data-node="${n.id}"
+        title="${s.playing ? t('seq.stopTitle') : t('seq.playTitle')}">${s.playing ? ICON.stop : ICON.play} ${s.playing ? t('seq.stop') : t('seq.play')}</button>
+      <input type="text" class="seq-bpm" inputmode="numeric" value="${s.bpm}" data-action="seq-bpm" data-node="${n.id}"
+        title="BPM（30–300）" aria-label="${t('seq.bpm')}" />
+      <select data-action="seq-division" data-node="${n.id}" aria-label="${t('seq.division')}">
+        ${[[1, '1/4'], [2, '1/8'], [4, '1/16']].map(([v, label]) => `<option value="${v}" ${v === s.division ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
+    </div>
+    <div class="seq-grid" data-seqgrid="${n.id}">
+      ${s.steps.map(stepBtn).join('')}
+    </div>
+    <div class="seq-ctl">
+      <span class="seq-gate">
+        <input type="range" min="5" max="100" value="${Math.round(s.gate * 100)}" data-action="seq-gate" data-node="${n.id}"
+          data-default="60" style="--fill:${Math.round(s.gate * 100)}%" aria-label="${t('seq.gate')}" />
+        <span class="sg-val">${Math.round(s.gate * 100)}%</span>
+      </span>
+    </div>
+  </div>`;
+  }
+
   // 信号发生器：播放开关（tone.start 端点启停）+ 频率（对数刻度）+ 幅度滑杆 + 出端口
   if (n.kind === 'tone') {
     const freq = n.params.freq ?? 440;
@@ -1310,6 +1463,25 @@ function devCtlHtml(hwId, scope, entry) {
 }
 
 function outputCardHtml(n) {
+  // MIDI 输出：wavway 虚拟源（其他 App 的 MIDI 输入列表可见）或硬件 destination。
+  // 只有一个 MIDI 输入端口（菱形），无音频端口/音量/电平。
+  if (n.kind === 'midiout') {
+    const pos = nodePos(selectedProfile(), n);
+    const virtual = !!n.ref?.virtual;
+    const online = virtual || (state.midiDests || []).some((d) => String(d.id) === String(n.ref?.id));
+    return `
+  <div class="card kind-midiout ${n.params.muted ? 'muted' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    <div class="ports pr-in">
+      <button class="port port-midi dir-in" data-port="${n.id}:in:m" data-node="${n.id}" data-dir="in" data-ch="0" data-midi="1"
+        title="${t('midi.portIn')}" aria-label="${esc(t('midi.portInAria', { node: nodeLabel(n) }))}">
+        <span class="pd"></span><span class="pl">♪</span>
+      </button>
+    </div>
+    ${nodeHeadHtml(n, kindIcon.midiout || kindIcon.midi, n.ref?.name || kindLabel('midiout'))}
+    <div class="midi-meta ${online ? '' : 'off'}">${virtual ? t('midiout.virtualMeta') : (online ? t('midi.hwOnline') : t('midi.hwOffline'))}</div>
+  </div>`;
+  }
+
   const p = selectedProfile();
   const pos = nodePos(p, n);
   // 系统设备控制：输出侧（双向设备已拆分，采集侧是独立的输入设备节点）
@@ -1405,6 +1577,13 @@ function procNodeHtml(n) {
           style="--fill:${(freqToSlider(n.params.freq ?? 1000) / FREQ_STEPS * 100).toFixed(0)}%" aria-label="${t('filter.freq')}" />
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
+  } else if (n.kind === 'block') {
+    // Block 实例：内嵌子图（v1 不透出内部参数；右键可解散回画布）
+    const d = n.block || {};
+    body = `
+      <div class="block-meta">
+        <span class="hint">${t('block.meta', { n: (d.nodes || []).length, i: (d.inputs || []).length, o: (d.outputs || []).length })}</span>
+      </div>`;
   } else if (n.kind === 'plugin') {
     // 第三方/系统插件（clap/au/lv2）：参数面板入口；音量=后增益（与滤波器同位）；通道数看端口端点，不放副标
     const meta = (state.plugins?.plugins || []).find((x) => (x.format || 'clap') === n.ref?.format && (x.path || '') === (n.ref?.path || '') && x.id === n.ref?.pluginId);
@@ -1412,6 +1591,10 @@ function procNodeHtml(n) {
       <div class="card-controls">
         <button class="btn sm" data-action="plug-params" data-node="${n.id}" aria-label="${t('plugin.paramsBtn')}">
           ${ICON.knobs} ${t('plugin.paramsBtn')}
+        </button>
+        <button class="btn sm ${state.pluginGui[n.id] ? 'toggled' : ''}" data-action="plug-native" data-node="${n.id}"
+          title="${t('plugin.nativeTip')}" aria-label="${t('plugin.nativeBtn')}" aria-pressed="${state.pluginGui[n.id] ? 'true' : 'false'}">
+          ${ICON.win} ${t('plugin.nativeBtn')}
         </button>
         ${meta ? '' : `<span class="pp-miss" title="${t('plugin.metaMissing')}">${ICON.warn}</span>`}
       </div>`;
@@ -1434,7 +1617,7 @@ function procNodeHtml(n) {
     ${nodeHeadHtml(n, icon, nodeLabel(n))}
     <div class="pnode-body">
       ${body}
-      ${n.kind !== 'recorder' && n.kind !== 'mixer' ? volRowHtml({
+      ${n.kind !== 'recorder' && n.kind !== 'mixer' && n.kind !== 'block' ? volRowHtml({
         vol, muted, ariaName: nodeLabel(n), muteTitle: t('node.muteTitle'),
         volAttrs: `data-action="vol" data-node="${n.id}"`,
         muteAttrs: `data-action="mute" data-node="${n.id}"`,
@@ -1565,6 +1748,16 @@ async function connectAll(profileId, from, to) {
 async function autoWire(profileId, node) {
   const p = state.profiles.find((x) => x.id === profileId);
   if (!p) return;
+  if (node.kind === 'midi' || node.kind === 'seq') {
+    // 画布上唯一的乐器插件 → 自动接 MIDI 线（多个乐器时让用户自己选）
+    const instruments = p.nodes.filter((n) => n.kind === 'plugin' && n.ref?.notes);
+    if (instruments.length === 1) {
+      await api('POST', `/api/profiles/${p.id}/edges`, {
+        from: { node: node.id, ch: 0 }, to: { node: instruments[0].id, ch: 0 }, midi: true,
+      }).catch(() => {}); // 已有同线等失败静默（自动接线是锦上添花）
+    }
+    return;
+  }
   if (node.type === 'source') {
     const targets = p.nodes.filter((n) => n.id !== node.id && inPorts(n) > 0);
     if (targets.length === 1) await connectAll(p.id, node, targets[0]);
@@ -1634,8 +1827,9 @@ function drawFlows() {
   // 绿线：用户创建的音频流（profile.edges）。点击 = 选中，双击 = 静音/恢复；悬停 = 操作浮层。
   // 流存在（上游 live 且未静音）= 实线 + 动画（有信号着色，0 数据灰）；无流 = 虚线。
   for (const edge of p.edges) {
-    const fromEl = portEl(edge.from.node, 'out', edge.from.ch);
-    const toEl = portEl(edge.to.node, 'in', edge.to.ch);
+    const isMidi = edge.midi === true;
+    const fromEl = isMidi ? $(`[data-port="${edge.from.node}:out:m"]`) : portEl(edge.from.node, 'out', edge.from.ch);
+    const toEl = isMidi ? $(`[data-port="${edge.to.node}:in:m"]`) : portEl(edge.to.node, 'in', edge.to.ch);
     if (!fromEl || !toEl) continue;
     const a = centerOf(fromEl, base);
     const b = centerOf(toEl, base);
@@ -1645,15 +1839,17 @@ function drawFlows() {
     // 源节点静音（含设备系统静音）= 0 数据流：连线同色变浅（实线/虚线、动画保持）
     const nodeMuted = isNodeMuted(fromNode);
     const label = (fromNode && toNode
-      ? t('flow.user', {
-          a: nodeLabel(fromNode), ch: portLabel(outPorts(fromNode), edge.from.ch),
-          b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
-        })
+      ? (isMidi
+        ? t('flow.midi', { a: nodeLabel(fromNode), b: nodeLabel(toNode) })
+        : t('flow.user', {
+            a: nodeLabel(fromNode), ch: portLabel(outPorts(fromNode), edge.from.ch),
+            b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
+          }))
       : t('flow.fallback')) + (edgeMuted || nodeMuted ? t('flow.mutedSuffix') : '');
     upsertFlow(edge.id, {
-      type: 'user', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
+      type: 'user', variant: isMidi ? 'midi' : '', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted: edgeMuted || nodeMuted,
-      stream: !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
+      stream: isMidi ? isActive(p) : !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
     alive.add(edge.id);
   }
@@ -1789,7 +1985,7 @@ function centerOf(el, base) {
 const edgePool = new Map(); // key -> { g, glow, path, hit }
 let poolSvg = null; // edgePool 当前挂载的 svg（renderMain 重建 svg 后整体失效）
 
-function upsertFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
+function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   if (poolSvg !== svg) { // svg 被重建（renderMain）→ 池内元素全部失效
@@ -1802,9 +1998,9 @@ function upsertFlow(key, { type, x1, y1, x2, y2, svg, label, from, to, edgeId = 
     const g = document.createElementNS(SVGNS, 'g');
     g.classList.add('flow-g');
     const glow = document.createElementNS(SVGNS, 'path');
-    glow.setAttribute('class', `flow-glow flow-${type}`);
+    glow.setAttribute('class', `flow-glow flow-${type}${variant ? ` flow-${variant}` : ''}`);
     const path = document.createElementNS(SVGNS, 'path');
-    path.setAttribute('class', `flow-path flow-${type}`);
+    path.setAttribute('class', `flow-path flow-${type}${variant ? ` flow-${variant}` : ''}`);
     const hit = document.createElementNS(SVGNS, 'path');
     hit.setAttribute('class', 'flow-hit');
     hit.setAttribute('tabindex', '0');
@@ -1867,6 +2063,11 @@ function markConnectedPorts() {
   if (!p) return;
   $$('.port').forEach((el) => el.classList.remove('connected'));
   for (const e of p.edges) {
+    if (e.midi) {
+      $(`[data-port="${e.from.node}:out:m"]`)?.classList.add('connected');
+      $(`[data-port="${e.to.node}:in:m"]`)?.classList.add('connected');
+      continue;
+    }
     portEl(e.from.node, 'out', e.from.ch)?.classList.add('connected');
     portEl(e.to.node, 'in', e.to.ch)?.classList.add('connected');
   }
@@ -1992,6 +2193,7 @@ let stickyPort = null;
 function compatibleTarget(fromEl, toEl) {
   if (!fromEl || !toEl || fromEl === toEl) return false;
   if (fromEl.dataset.node === toEl.dataset.node) return false;
+  if ((fromEl.dataset.midi === '1') !== (toEl.dataset.midi === '1')) return false; // MIDI 只连 MIDI
   return fromEl.dataset.dir !== toEl.dataset.dir;
 }
 
@@ -2036,21 +2238,27 @@ function cancelSticky() {
   $$('.port.can-conn').forEach((el) => el.classList.remove('can-conn'));
 }
 
-async function tryConnect(fromEl, toEl) {
+async function tryConnect(aEl, bEl) {
   const p = selectedProfile();
   if (!p) return;
+  // 方向归一：从输入端口起拖到输出端口同样成立（from 恒为 out 侧）
+  const [fromEl, toEl] = aEl.dataset.dir === 'out' ? [aEl, bEl] : [bEl, aEl];
+  const midi = fromEl.dataset.midi === '1';
   const from = { node: fromEl.dataset.node, ch: Number(fromEl.dataset.ch) };
   const to = { node: toEl.dataset.node, ch: Number(toEl.dataset.ch) };
   await doAction(async () => {
-    await api('POST', `/api/profiles/${p.id}/edges`, { from, to });
+    await api('POST', `/api/profiles/${p.id}/edges`, midi ? { from, to, midi: true } : { from, to });
     const fn = p.nodes.find((n) => n.id === from.node);
     const tn = p.nodes.find((n) => n.id === to.node);
-    toast(t('toast.connected', {
-      a: `<code>${esc(nodeLabel(fn))}·${portLabel(outPorts(fn), from.ch)}</code>`,
-      b: `<code>${esc(nodeLabel(tn))}·${portLabel(inPorts(tn), to.ch)}</code>`,
-    }));
+    toast(midi
+      ? t('toast.midiConnected', { a: `<code>${esc(nodeLabel(fn))}</code>`, b: `<code>${esc(nodeLabel(tn))}</code>` })
+      : t('toast.connected', {
+        a: `<code>${esc(nodeLabel(fn))}·${portLabel(outPorts(fn), from.ch)}</code>`,
+        b: `<code>${esc(nodeLabel(tn))}·${portLabel(inPorts(tn), to.ch)}</code>`,
+      }));
   });
 }
+
 
 document.addEventListener('pointerdown', (e) => {
   const port = e.target.closest?.('.port');
@@ -2089,10 +2297,75 @@ document.addEventListener('pointerup', (e) => {
   connectDrag = null;
 });
 
+/* ---------------- SEQ 步进交互：单击开关步 / 按住上下拖改音高（Elektron 手感） ---------------- */
+
+let seqDrag = null; // { el, nodeId, i, startY, note0, note, moved }
+
+document.addEventListener('pointerdown', (e) => {
+  const step = e.target.closest?.('.seq-step');
+  if (!step || e.button !== 0) return;
+  const [nodeId, i] = String(step.dataset.seqstep).split(':');
+  seqDrag = { el: step, nodeId, i: Number(i), startY: e.clientY, note0: Number(step.dataset.note) || 60, note: Number(step.dataset.note) || 60, moved: false };
+  e.preventDefault();
+  e.stopPropagation(); // 不进入节点拖拽/框选
+}, true);
+
+document.addEventListener('pointermove', (e) => {
+  if (!seqDrag) return;
+  const dy = seqDrag.startY - e.clientY;
+  if (!seqDrag.moved && Math.abs(dy) < 5) return;
+  seqDrag.moved = true;
+  seqDrag.el.classList.add('dragging');
+  // 每 6px 一个半音（⌥ 微调：每 12px）
+  const perSemi = e.altKey ? 12 : 6;
+  const note = Math.max(0, Math.min(127, seqDrag.note0 + Math.round(dy / perSemi)));
+  if (note !== seqDrag.note) {
+    seqDrag.note = note;
+    seqDrag.el.textContent = noteName(note);
+    seqDrag.el.dataset.note = String(note);
+    seqDrag.el.classList.add('on'); // 拖音高的步视觉即时置为开启（提交时落库）
+  }
+});
+
+document.addEventListener('pointerup', () => {
+  if (!seqDrag) return;
+  const drag = seqDrag;
+  seqDrag = null;
+  drag.el.classList.remove('dragging');
+  const p = selectedProfile();
+  const node = p?.nodes.find((n) => n.id === drag.nodeId);
+  if (!p || !node) return;
+  const st = node.params.steps?.[drag.i];
+  if (drag.moved) {
+    // 拖改音高：置开 + 新音高（本地乐观更新已在 move 中完成）
+    if (st) { st.on = true; st.note = drag.note; }
+    doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${drag.nodeId}`, { step: { i: drag.i, on: true, note: drag.note } }));
+  } else {
+    // 单击：开关翻转
+    const on = !(st?.on);
+    if (st) st.on = on;
+    drag.el.classList.toggle('on', on);
+    drag.el.textContent = on ? noteName(st?.note ?? 60) : '';
+    doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${drag.nodeId}`, { step: { i: drag.i, on } }));
+  }
+});
+
+/** 音序器播放位置高亮（meters 事件 __seq：~100ms 粒度）。 */
+function applySeqPositions(seqPos) {
+  if (!seqPos) return;
+  for (const [nodeId, info] of Object.entries(seqPos)) {
+    const grid = $(`[data-seqgrid="${nodeId}"]`);
+    if (!grid) continue;
+    const steps = grid.querySelectorAll('.seq-step');
+    steps.forEach((el, i) => el.classList.toggle('cur', !!info.playing && i === info.step));
+  }
+}
+
 /* ---------------- 节点拖拽（所有类型统一） ---------------- */
 
 let nodeDrag = null;
 let dragPointer = null; // 最近指针位置（边缘自动滚动循环用）
+let headClickConsumed = false; // header 单击已在 pointerup 处理 —— 紧随的合成 click 跳过卡片选中
 let edgeScrollRaf = 0;
 
 /** 拖拽靠近画布边缘时按帧自动滚动（指针停住也持续），滚动中节点跟随指针重新定位。 */
@@ -2187,7 +2460,11 @@ document.addEventListener('pointerup', async () => {
   dragPointer = null;
   if (edgeScrollRaf) { cancelAnimationFrame(edgeScrollRaf); edgeScrollRaf = 0; }
   if (!moved) {
-    // header 单击 = 选中节点（pointerdown 的 preventDefault 吞掉了 click 事件）；Shift = 加选
+    // header 单击 = 选中节点；Shift = 加选。preventDefault 并不吞 click（Chromium 实测
+    // 照发）—— 置一次性标记让紧随的合成 click 跳过卡片选中分支，否则 Shift 加选被
+    // pointerup 与 click 各 toggle 一次、双翻转抵消（head 上 Shift 加选永远失效）。
+    headClickConsumed = true;
+    setTimeout(() => { headClickConsumed = false; }, 0);
     if (shift) toggleSelection('nodes', nodeId);
     else setSelection({ nodes: new Set([nodeId]), edges: new Set() });
     return;
@@ -2362,6 +2639,30 @@ document.addEventListener('dblclick', (e) => {
   startRenameNode(p?.nodes.find((n) => n.id === host?.dataset.node));
 });
 
+/* ---------------- Block（v14）：多选存块 ---------------- */
+
+/** Block 内部允许的节点种类（与 model.BLOCK_INNER_KINDS 同源）。 */
+const BLOCK_SAVE_KINDS = ['mixer', 'filter', 'plugin', 'tone', 'player', 'seq'];
+
+/** 当前选中节点 → 命名 → 存入 Block 库（服务端推导端口）。 */
+async function saveSelectionAsBlock() {
+  const p = selectedProfile();
+  if (!p) return;
+  const ids = [...selection.nodes].filter((id) => p.nodes.some((n) => n.id === id));
+  if (!ids.length) return;
+  const bad = ids.map((id) => p.nodes.find((n) => n.id === id)).find((n) => !BLOCK_SAVE_KINDS.includes(n.kind));
+  if (bad) {
+    toast(t('block.saveInvalid', { err: esc(nodeLabel(bad)) }), { err: true });
+    return;
+  }
+  const name = await promptModal({ title: t('block.saveAs'), placeholder: t('block.namePh') });
+  if (!name) return;
+  await doAction(async () => {
+    const def = await api('POST', '/api/blocks', { profileId: p.id, nodeIds: ids, name });
+    toast(t('block.saved', { name: `<code>${esc(def.name)}</code>` }));
+  });
+}
+
 /* ---------------- 选择批操作：全选（⌘A）/ 静音切换（M） ---------------- */
 
 function selectAllCanvas() {
@@ -2372,7 +2673,7 @@ function selectAllCanvas() {
 
 /** M：静音/恢复所选（可静音节点 + 用户连线）。任一未静音 → 全部静音，否则全部恢复。
  *  设备类节点的静音是系统级开关，不纳入批量（防误伤系统设置），走节点按钮/右键菜单。 */
-const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin'];
+const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin', 'midi', 'midiout', 'player', 'seq', 'block'];
 async function toggleSelectionMute() {
   const p = selectedProfile();
   if (!p) return;
@@ -2478,6 +2779,7 @@ function openNodeMenu(e, card) {
     openContextMenu(e.clientX, e.clientY, [
       { icon: tiny(ICON.speakerOff, 13), label: t('ctx.mute') + ' / ' + t('ctx.unmute'), kbd: 'M', action: () => toggleSelectionMute() },
       { icon: tiny(ICON.plus, 13), label: t('ctx.dupSel'), kbd: '⌘D', action: () => duplicateSelection() },
+      selection.nodes.size > 0 && { icon: tiny(ICON.block, 13), label: t('block.saveAs'), action: () => saveSelectionAsBlock() },
       'sep',
       { icon: tiny(ICON.trash, 13), label: t('ctx.deleteSel', { n }), kbd: '⌫', danger: true, action: () => deleteSelection() },
     ]);
@@ -2502,9 +2804,24 @@ function openNodeMenu(e, card) {
       icon: tiny(ICON.knobs, 13), label: t('ctx.params'),
       action: () => { const b = $(`[data-action="plug-params"][data-node="${node.id}"]`); if (b) openPluginParamsPopover(node, b); },
     },
+    node.kind === 'plugin' && {
+      icon: tiny(ICON.win, 13),
+      label: t(state.pluginGui[node.id] ? 'ctx.pluginNativeClose' : 'ctx.pluginNative'),
+      action: () => togglePluginNative(node.id, p),
+    },
     node.kind === 'recorder' && {
       icon: tiny(ICON.folder, 13), label: t('ctx.recFiles'),
       action: () => { const b = $(`.pnode[data-node="${node.id}"] [data-action="rec-files"]`); if (b) openRecFilesPopover(b); },
+    },
+    BLOCK_SAVE_KINDS.includes(node.kind) && { icon: tiny(ICON.block, 13), label: t('block.saveAs'), action: () => saveSelectionAsBlock() },
+    node.kind === 'block' && {
+      icon: tiny(ICON.layout, 13), label: t('block.dissolve'),
+      action: async () => {
+        await doAction(async () => {
+          await api('POST', `/api/profiles/${p.id}/nodes/${node.id}/dissolve`, {});
+          toast(t('block.dissolved') + ' <kbd>⌘Z</kbd>');
+        });
+      },
     },
     pinnable && {
       icon: tiny(node.params?.pinned ? ICON.pinOff : ICON.pin, 13),
@@ -2949,6 +3266,109 @@ async function openAddPopover(selector, tab, at) {
   if (search) search.focus();
 }
 
+/* ---------------- 键盘弹奏模式（键盘 = MIDI 琴键，Ableton 音乐打字布局） ---------------- */
+
+// A 排白键 / W 排黑键（e.code：物理键位，与输入法/布局无关）；Z/X 换八度，Esc 退出
+const MUSICAL_KEYS = {
+  KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7,
+  KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11, KeyK: 12, KeyO: 13, KeyL: 14, KeyP: 15, Semicolon: 16,
+};
+const heldKeys = new Map(); // e.code -> midi note（keyup 关音；退出模式全关）
+
+function togglePlayMode(nodeId) {
+  if (state.playMode === nodeId) { exitPlayMode(); return; }
+  state.playMode = nodeId;
+  render();
+  toast(t('midi.playOnToast'));
+}
+
+function exitPlayMode() {
+  for (const [, note] of heldKeys) sendPlayKey(note, false); // 悬留音符全关（不留长音）
+  heldKeys.clear();
+  state.playMode = null;
+  render();
+}
+
+function sendPlayKey(note, on) {
+  const nodeId = state.playMode;
+  if (!nodeId) return;
+  api('POST', '/api/midi/keys', { nodeId, note, on, velocity: 100 }).catch(() => {}); // 弹奏热路径：不弹错误 toast
+}
+
+// 捕获阶段拦截：弹奏时无修饰键不进画布快捷键（Delete/M 误触是事故）；⌘/Ctrl 组合放行
+document.addEventListener('keydown', (e) => {
+  if (!state.playMode) return;
+  const t0 = e.target;
+  if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'Escape') { e.stopPropagation(); e.preventDefault(); exitPlayMode(); return; }
+  e.stopPropagation();
+  if (e.code === 'KeyZ' || e.code === 'KeyX') {
+    e.preventDefault();
+    if (!e.repeat) {
+      state.playOctave = Math.max(0, Math.min(7, state.playOctave + (e.code === 'KeyZ' ? -1 : 1)));
+      render();
+    }
+    return;
+  }
+  const off = MUSICAL_KEYS[e.code];
+  if (off === undefined) return;
+  e.preventDefault();
+  if (e.repeat || heldKeys.has(e.code)) return; // 系统连发不重触发（琴键语义：按住 = 持续）
+  const note = 12 * (state.playOctave + 1) + off; // C4=60 @ 八度 4
+  if (note > 127) return;
+  heldKeys.set(e.code, note);
+  sendPlayKey(note, true);
+}, true);
+
+document.addEventListener('keyup', (e) => {
+  if (!state.playMode) return;
+  const note = heldKeys.get(e.code);
+  if (note === undefined) return;
+  e.stopPropagation();
+  heldKeys.delete(e.code);
+  sendPlayKey(note, false);
+}, true);
+
+// 失焦兜底：切窗口时 keyup 可能丢 —— 悬留音符全部关掉（不退弹奏模式）
+window.addEventListener('blur', () => {
+  if (!state.playMode || !heldKeys.size) return;
+  for (const [, note] of heldKeys) sendPlayKey(note, false);
+  heldKeys.clear();
+});
+
+/** MIDI 硬件源列表拉取（打开 MIDI tab / 热插拔事件）。 */
+async function fetchMidiDevices() {
+  try {
+    const r = await api('GET', '/api/midi');
+    state.midiDevices = r.devices || [];
+    state.midiDests = r.destinations || [];
+  } catch { state.midiDevices = []; state.midiDests = []; }
+  if (popover?.kind === 'add') refreshPopoverBody();
+  render(); // 硬件 midi 卡片的在线/离线状态
+}
+
+/** 插件原生编辑器开关：POST /plugin-gui → 核进程弹/收独立原生窗口。乐观置位按钮，
+ *  失败回滚；窗口被用户直接关闭时核发 plugin-gui 事件（SSE ambient）复位。 */
+async function togglePluginNative(nodeId, p) {
+  if (!p || !nodeId) return;
+  const wantOpen = !state.pluginGui[nodeId];
+  await doAction(async () => {
+    try {
+      await api('POST', `/api/profiles/${p.id}/nodes/${nodeId}/plugin-gui`, { open: wantOpen });
+    } catch (err) {
+      // 核错误码 → 本地化提示（原文是给日志的英文码）
+      if (/no native ui/i.test(err.message)) throw new Error(t('plugin.noNativeUi'));
+      if (/no gui session/i.test(err.message)) throw new Error(t('plugin.noGuiSession'));
+      if (/not loaded/i.test(err.message)) throw new Error(t('plugin.notLoaded'));
+      throw err;
+    }
+    if (wantOpen) state.pluginGui[nodeId] = true;
+    else delete state.pluginGui[nodeId];
+    render();
+  });
+}
+
 /** 插件节点参数面板：每个参数一条滑杆（min..max，步进参数取整），
  *  当前值 = 节点 pluginParams 覆盖 ?? 扫描默认；去抖 PATCH。 */
 function openPluginParamsPopover(node, anchor) {
@@ -3047,6 +3467,7 @@ function renderPopover() {
     ['vcard', `${ICON.wave} ${t('add.tabVCard')}`],
     ['app', `${ICON.app} ${t('add.tabApp')}`],
     ['plugin', `${ICON.flow} ${t('add.tabPlugin')}`],
+    ['midi', `${ICON.piano} ${t('add.tabMidi')}`],
   ];
   el.innerHTML = `
     <div class="pop-head">
@@ -3096,14 +3517,17 @@ function addBodyHtml() {
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
       ['tone', ICON.wave, t('add.pluginToneDesc'), 'var(--kind-input)'],
-    ].filter(([, , desc]) => desc.toLowerCase().includes(q));
+      ['player', ICON.play, t('add.pluginPlayerDesc'), 'var(--kind-player)'],
+    ].filter(([k, , desc]) => `${kindLabel(k)} ${desc}`.toLowerCase().includes(q));
     // 第三方/系统插件（AU 系统组件 + CLAP/LV2 目录扫描；乐器无音频输入不可加）
     const scanned = state.plugins;
     const fmtOf = (x) => x.format || 'clap';
+    // 乐器（notes：合成器/采样器，无音频输入）随 MIDI 支持放行 —— 只有既无音频输入
+    // 又不收音符的异类才隐藏
     const usable = (scanned?.plugins || [])
-      .filter((x) => (x.inChannels ?? 0) > 0 && (x.outChannels ?? 0) > 0)
+      .filter((x) => ((x.inChannels ?? 0) > 0 || x.notes) && (x.outChannels ?? 0) > 0)
       .filter((x) => `${x.name} ${x.vendor} ${x.id}`.toLowerCase().includes(q));
-    const instruments = (scanned?.plugins || []).length - usable.length;
+    const instruments = (scanned?.plugins || []).filter((x) => !((x.inChannels ?? 0) > 0 || x.notes) || !((x.outChannels ?? 0) > 0)).length;
     const groupDefs = [
       ['au', t('add.auGroup'), t('add.auEmpty'), settings.pluginAu],
       ['clap', t('add.clapGroup'), t('add.clapEmpty'), settings.pluginClap],
@@ -3129,18 +3553,94 @@ function addBodyHtml() {
           <div class="pop-hint">${fmt === 'au' ? t('add.auDirHint') : t('add.clapDirHint')}</div></div>`;
       }
       return html + list.map((x) => popoverRow({
-        icon: ICON.knobs, tint: 'var(--kind-plugin)', name: x.name,
-        meta: `${x.vendor ? esc(x.vendor) + ' · ' : ''}${x.inChannels}→${x.outChannels} · ${t('add.clapParams', { n: (x.params || []).length })}`,
+        icon: x.notes && !(x.inChannels > 0) ? ICON.piano : ICON.knobs,
+        tint: x.notes && !(x.inChannels > 0) ? 'var(--kind-midi)' : 'var(--kind-plugin)', name: x.name,
+        meta: `${x.vendor ? esc(x.vendor) + ' · ' : ''}${x.notes && !(x.inChannels > 0) ? '♪' : x.inChannels}→${x.outChannels} · ${t('add.clapParams', { n: (x.params || []).length })}`,
         state: 'plus',
         data: { 'data-action': 'add-3p', 'data-format': fmt, 'data-path': esc(x.path || ''), 'data-id': esc(x.id) },
       })).join('');
     };
     const thirdHtml = groupDefs.map(groupHtml).join('');
+    // Block 库：多选存的子图（实例内嵌定义副本；行内可删/导出，底部导入入口）
+    const blocks = (state.blocks || []).filter((b) => b.name.toLowerCase().includes(q));
+    let blockHtml = '';
+    if (!q || blocks.length) {
+      blockHtml = `<div class="pop-group"><span>${t('block.group')}</span>
+        <button class="btn icon sm" data-action="block-import" title="${t('block.import')}" aria-label="${t('block.import')}">${tiny(ICON.upload, 13)}</button></div>`;
+      blockHtml += blocks.length
+        ? blocks.map((b) => popoverRow({
+          icon: ICON.block, tint: 'var(--kind-block)', name: b.name,
+          meta: t('block.rowMeta', { n: b.nodes, i: b.inputs, o: b.outputs }),
+          state: 'plus',
+          data: { 'data-action': 'add-block', 'data-id': esc(b.id) },
+          extra: `
+            <button class="btn icon sm ghost pi-extra pi-hover" data-action="block-export-row" data-id="${esc(b.id)}" data-name="${esc(b.name)}"
+              title="${t('block.export')}" aria-label="${t('block.export')}">${tiny(ICON.download, 13)}</button>
+            <button class="btn icon sm danger ghost pi-extra" data-action="block-del-row" data-id="${esc(b.id)}" data-name="${esc(b.name)}"
+              title="${t('block.deleteLib')}" aria-label="${t('block.deleteLib')}">${tiny(ICON.trash, 13)}</button>`,
+        })).join('')
+        : `<div class="pop-hint">${t('block.empty')}</div>`;
+    }
     return `${meta.length ? meta.map(([k, icon, desc, tint]) =>
       popoverRow({ icon, tint, name: kindLabel(k), meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('') : ''}
+      ${blockHtml}
       ${q && !usable.length ? '' : thirdHtml}
       ${instruments > 0 && !q ? `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>` : ''}
-      ${!meta.length && !thirdHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
+      ${!meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
+  }
+  // MIDI tab：键盘虚拟设备（恒可用）+ CoreMIDI 硬件源。连到乐器插件（合成器）的 MIDI 端口。
+  if (state.addTab === 'midi') {
+    const devs = (state.midiDevices || []).filter((x) => (x.name || '').toLowerCase().includes(q));
+    const nodeFor = (refId) => d.nodes.find((n) => n.kind === 'midi' && String(n.ref?.id) === String(refId));
+    const items = [];
+    const kb = nodeFor('keyboard');
+    if (!q || t('midi.keyboardName').toLowerCase().includes(q)) {
+      items.push(popoverRow({
+        icon: ICON.keyboard, tint: 'var(--kind-midi)', name: t('midi.keyboardName'), meta: t('midi.keyboardMeta'),
+        state: kb ? 'unpin' : 'plus',
+        data: kb ? { 'data-action': 'pin-row', 'data-ids': kb.id } : { 'data-action': 'add-midi', 'data-virtual': '1' },
+      }));
+    }
+    for (const dev of devs) {
+      const existing = nodeFor(dev.id);
+      items.push(popoverRow({
+        icon: ICON.piano, tint: 'var(--kind-midi)', name: dev.name, meta: t('midi.hwMeta'),
+        state: existing ? 'unpin' : 'plus',
+        data: existing
+          ? { 'data-action': 'pin-row', 'data-ids': existing.id }
+          : { 'data-action': 'add-midi', 'data-id': esc(String(dev.id)), 'data-name': esc(dev.name) },
+      }));
+    }
+    if (!devs.length && !q) items.push(`<div class="pop-hint">${t('midi.noHw')}</div>`);
+    // —— 步进音序器（MIDI 源：音频时钟驱动，可多个）——
+    if (!q || `${kindLabel('seq')} ${t('seq.rowMeta')}`.toLowerCase().includes(q)) {
+      items.push(popoverRow({
+        icon: ICON.seq, tint: 'var(--kind-seq)', name: kindLabel('seq'), meta: t('seq.rowMeta'),
+        state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': 'seq' },
+      }));
+    }
+    // —— MIDI 输出（画布 MIDI 线可以指向的对外出口）——
+    items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`);
+    const outFor = (refId) => d.nodes.find((n) => n.kind === 'midiout' && String(n.ref?.id) === String(refId));
+    const vOut = outFor('virtual');
+    if (!q || t('midiout.virtualName').toLowerCase().includes(q)) {
+      items.push(popoverRow({
+        icon: ICON.cast, tint: 'var(--kind-midi)', name: t('midiout.virtualName'), meta: t('midiout.virtualRowMeta'),
+        state: vOut ? 'unpin' : 'plus',
+        data: vOut ? { 'data-action': 'pin-row', 'data-ids': vOut.id } : { 'data-action': 'add-midiout', 'data-virtual': '1' },
+      }));
+    }
+    for (const dest of (state.midiDests || []).filter((x) => (x.name || '').toLowerCase().includes(q))) {
+      const existing = outFor(dest.id);
+      items.push(popoverRow({
+        icon: ICON.piano, tint: 'var(--kind-midi)', name: dest.name, meta: t('midiout.hwMeta'),
+        state: existing ? 'unpin' : 'plus',
+        data: existing
+          ? { 'data-action': 'pin-row', 'data-ids': existing.id }
+          : { 'data-action': 'add-midiout', 'data-id': esc(String(dest.id)), 'data-name': esc(dest.name) },
+      }));
+    }
+    return items.join('') || `<div class="pop-empty">${t('midi.noHw')}</div>`;
   }
   if (state.addTab === 'app') {
     const apps = [...state.apps]
@@ -3319,7 +3819,8 @@ const EARLY_ACTIONS = new Set([
   'reload-gui', 'set-theme', 'set-lang', 'ob-req', 'ob-settings', 'prf-new', 'prf-export',
   'prf-import', 'prf-select', 'prf-rename', 'template', 'add-tab', 'app-pick', 'pin-row',
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
-  'add-3p', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
+  'add-3p', 'add-midi', 'add-midiout', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
+  'add-block', 'block-del-row', 'block-export-row', 'block-import',
 ]);
 const ACTIONS = {
   'open-profiles': () => {
@@ -3449,6 +3950,7 @@ const ACTIONS = {
     const s = $('.pop-search', popover.el);
     if (s) s.value = '';
     renderPopover();
+    if (state.addTab === 'midi') fetchMidiDevices(); // 硬件源懒加载（到位后原地刷新列表）
   },
   'app-pick': async (el, p) => {
     if (!popover) return;
@@ -3592,6 +4094,65 @@ const ACTIONS = {
       await autoWire(p.id, node);
     });
   },
+  'add-block': async (el, p) => {
+    if (!p) return;
+    closePopover();
+    await doAction(async () => {
+      const idx = p.nodes.filter((n) => n.type === 'processor').length;
+      const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'block', blockId: el.dataset.id, pinned: true, x: spot.x, y: spot.y });
+      toast(t('block.added', { name: `<code>${esc(node.params?.name || '')}</code>` }));
+      await refreshProfiles();
+    });
+  },
+  'block-del-row': async (el, p, e) => {
+    e.stopPropagation();
+    const okDel = await confirmModal({ title: t('block.deleteLib'), body: esc(el.dataset.name || ''), confirmText: t('common.delete') });
+    if (!okDel) return;
+    await doAction(async () => {
+      await api('DELETE', `/api/blocks/${encodeURIComponent(el.dataset.id)}`);
+      await refreshProfiles();
+      refreshPopoverBody();
+    });
+  },
+  'block-export-row': async (el, p, e) => {
+    e.stopPropagation();
+    await doAction(async () => {
+      const res = await fetch(`/api/blocks/${encodeURIComponent(el.dataset.id)}/export`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `wavway-${(el.dataset.name || 'block').replace(/[^\p{L}\p{N}_-]+/gu, '_')}.wwblock`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    });
+  },
+  'block-import': (el, p, e) => {
+    e.stopPropagation();
+    let input = $('#blk-import-input');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'blk-import-input';
+      input.accept = '.wwblock,application/json,.json';
+      input.style.display = 'none';
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        await doAction(async () => {
+          const payload = JSON.parse(await file.text());
+          const def = await api('POST', '/api/blocks/import', { block: payload.block || payload });
+          toast(t('block.imported', { name: esc(def.name) }));
+          await refreshProfiles();
+          refreshPopoverBody();
+        });
+      });
+      document.body.appendChild(input);
+    }
+    input.click();
+  },
   'add-3p': async (el, p) => {
     closePopover();
     await doAction(async () => {
@@ -3601,10 +4162,12 @@ const ACTIONS = {
       if (!meta) throw new Error(t('add.clapUnavailable'));
       const idx = p.nodes.filter((n) => n.type === 'processor').length;
       const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
-      // 参数默认值取扫描元数据（插件工厂默认）
-      const defaults = Object.fromEntries((meta.params || []).map((pp) => [String(pp.id), pp.default]));
+      // 不播种参数默认值：插件实例化即出厂状态（与 DAW 一致）。旧实现把扫描元数据的全部
+      // default 灌回实例 —— Vital 等合成器的元数据 default 与真实 init 音色不符（部分参数
+      // 标 0），几百个参数整表下发直接把琴拍成静音。卡片滑杆显示仍回退扫描默认，
+      // 用户动过的参数才落 pluginParams（合并语义）。
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, {
-        kind: 'plugin', plugin: meta, pluginParams: defaults, pinned: true, x: spot.x, y: spot.y,
+        kind: 'plugin', plugin: meta, pinned: true, x: spot.x, y: spot.y,
       });
       toast(t('toast.addPlugin', { name: esc(meta.name) }));
       await refreshProfiles();
@@ -3624,6 +4187,62 @@ const ACTIONS = {
   'plug-params': (el, p) => {
     const node = p?.nodes.find((n) => n.id === el.dataset.node);
     if (node) openPluginParamsPopover(node, el);
+  },
+  // 插件原生界面开关：核进程弹独立原生窗口（插件自带 UI；AU 无自带时用系统通用面板）。
+  // 简易卡片与原生界面并存 —— 卡片滑杆照常可用；核错误码翻译成本地化提示。
+  'plug-native': (el, p) => togglePluginNative(el.dataset.node, p),
+  // MIDI 设备/键盘上画布（硬件源恒可重复打开列表；同 ref 唯一由引擎保证）
+  'add-midi': async (el, p) => {
+    if (el.dataset.state !== 'plus') return;
+    await doAction(async () => {
+      const cnt = p.nodes.filter((n) => n.kind === 'midi').length;
+      const spot = placeVisible(p, 36, 36 + cnt * 150);
+      const spec = el.dataset.virtual === '1'
+        ? { kind: 'midi', virtual: true, x: spot.x, y: spot.y }
+        : { kind: 'midi', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
+      toast(t('toast.addMidi', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midi.keyboardName') : el.dataset.name)}</code>` }));
+      await refreshProfiles();
+      await autoWire(p.id, node);
+      markPopoverAdded();
+    });
+  },
+  'add-midiout': async (el, p) => {
+    if (el.dataset.state !== 'plus') return;
+    await doAction(async () => {
+      const cnt = p.nodes.filter((n) => n.kind === 'midiout').length;
+      const spot = placeVisible(p, LANE_X.out, 36 + cnt * 150);
+      const spec = el.dataset.virtual === '1'
+        ? { kind: 'midiout', virtual: true, x: spot.x, y: spot.y }
+        : { kind: 'midiout', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
+      await api('POST', `/api/profiles/${p.id}/nodes`, spec);
+      toast(t('toast.addMidiOut', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midiout.virtualName') : el.dataset.name)}</code>` }));
+      await refreshProfiles();
+      markPopoverAdded();
+    });
+  },
+  // 键盘弹奏模式开关（键盘 MIDI 卡片）
+  'midi-play': (el) => togglePlayMode(el.dataset.node),
+  // 播放器：播放/停止（无文件时按钮 disabled 不达）
+  'player-play': async (el, p) => {
+    const node = p.nodes.find((x) => x.id === el.dataset.node);
+    if (!node) return;
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { on: !node.params.on }));
+  },
+  'player-loop': async (el, p) => {
+    const node = p.nodes.find((x) => x.id === el.dataset.node);
+    if (!node) return;
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { loop: !node.params.loop }));
+  },
+  // 播放器选文件：原生对话框（daemon osascript）→ PATCH file（自动改卡片标题）
+  'player-file': async (el, p) => {
+    const nodeId = el.dataset.node;
+    await doAction(async () => {
+      const res = await api('POST', '/api/player/pick', {});
+      if (!res || res.canceled || !res.path) return;
+      await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path });
+      toast(t('player.picked', { name: `<code>${esc(res.name)}</code>` }));
+    });
   },
   'open-add': async () => { await openAddPopover('[data-action="open-add"]'); },
   'toggle-active': async (el, p) => {
@@ -3727,6 +4346,11 @@ const ACTIONS = {
     // 信号发生器播放开关：翻转 params.on → 图重编译（tone.start/source.stop 端点启停）
     const node = p?.nodes.find((x) => x.id === el.dataset.node);
     if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { on: !node.params.on }));
+  },
+  'seq-play': async (el, p) => {
+    // 音序器走带开关：核内音频时钟驱动步进；停止时悬留音符全关（核侧扫尾）
+    const node = p?.nodes.find((x) => x.id === el.dataset.node);
+    if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { playing: !node.params.playing }));
   },
   'rec': async (el) => {
     const nodeId = el.dataset.node;
@@ -3838,9 +4462,10 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  // 节点选中（点击卡片非交互区，Shift = 加选/减选）；点击画布空白取消选中
+  // 节点选中（点击卡片非交互区，Shift = 加选/减选）；点击画布空白取消选中。
+  // headClickConsumed：header 上的单击已在节点拖拽的 pointerup 里处理过选中
   const card = e.target.closest?.('.card, .pnode');
-  if (card && !e.target.closest('button, input, select, [data-action], .port')) {
+  if (card && !headClickConsumed && !e.target.closest('button, input, select, [data-action], .port')) {
     if (e.shiftKey || e.metaKey) toggleSelection('nodes', card.dataset.node);
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
@@ -4015,6 +4640,14 @@ document.addEventListener('input', (e) => {
     if (val) val.textContent = `${v}%`;
     debouncedPatch(el, 160, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { amp: v / 100 } });
   }
+  if (el.dataset.action === 'seq-gate') {
+    const v = Number(el.value);
+    el.style.setProperty('--fill', `${v}%`);
+    const val = el.closest('.seq-gate')?.querySelector('.sg-val');
+    if (val) val.textContent = `${v}%`;
+    debouncedPatch(el, 140, (pid) => pid && { url: `/api/profiles/${pid}/nodes/${el.dataset.node}`, body: { gate: v / 100 } });
+    return;
+  }
 });
 
 /* ---- 数值精确输入：点击滑杆旁的数值 → 原位输入框（Enter/失焦提交，Esc 取消） ---- */
@@ -4141,6 +4774,16 @@ document.addEventListener('change', async (e) => {
   if (action === 'filter-type') {
     const node = p.nodes.find((n) => n.id === el.closest('.pnode')?.dataset.node);
     if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { filterType: el.value }));
+    return;
+  }
+  if (action === 'seq-division') {
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { division: Number(el.value) }));
+    return;
+  }
+  if (action === 'seq-bpm') {
+    const bpm = Math.round(Number(String(el.value).trim()));
+    if (!Number.isFinite(bpm)) { render(); return; } // 非法输入：回滚显示
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${el.dataset.node}`, { bpm: Math.min(300, Math.max(30, bpm)) }));
     return;
   }
 });
@@ -4377,6 +5020,11 @@ function connectSSE() {
     state.pending = 0; // 服务端回证：同步点熄灭
     applySnapshot(JSON.parse(ev.data));
     ensureSelection();
+    // 弹奏中的键盘 MIDI 节点被删（本端/他端）→ 退出弹奏模式（悬留音已随节点销毁）
+    if (state.playMode && !selectedProfile()?.nodes.some((n) => n.id === state.playMode)) {
+      heldKeys.clear();
+      state.playMode = null;
+    }
     render();
     api('GET', '/api/hardware').then((h) => { state.hardware = h; }).catch(() => {});
     api('GET', '/api/system-audio').then((s2) => { state.sysAudio = s2; }).catch(() => {});
@@ -4386,6 +5034,7 @@ function connectSSE() {
     state.levels = JSON.parse(ev.data);
     computeTargets();
     startMeters();
+    applySeqPositions(state.levels.__seq); // 音序器步进高亮（随播放跑）
   });
   // 偏好多端同步：其他客户端改动即时应用（本端 PUT 的回声幂等，不重渲染）
   es.addEventListener('preferences', (ev) => {
@@ -4396,7 +5045,21 @@ function connectSSE() {
     state.apps = JSON.parse(ev.data);
     onAmbientChange();
   });
-  es.addEventListener('ambient', () => {
+  es.addEventListener('ambient', (ev) => {
+    // 插件原生编辑器窗口状态（用户直接关窗/节点删除联动关窗）：即时复位按钮，不走 500ms 节流
+    try {
+      const info = JSON.parse(ev.data);
+      if (info?.kind === 'plugin-gui') {
+        if (info.open) state.pluginGui[info.key] = true;
+        else delete state.pluginGui[info.key];
+        render();
+        return;
+      }
+      if (info?.kind === 'midi-devices') {
+        fetchMidiDevices(); // MIDI 热插拔：列表 + 卡片在线状态刷新
+        return;
+      }
+    } catch { /* 瞬态：按普通环境事件处理 */ }
     onAmbientChange();
   });
   // TCC 权限变化推送（服务端监视 tccd 落库）→ 红点/chip/引导层即时自愈

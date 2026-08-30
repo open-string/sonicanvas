@@ -6,7 +6,9 @@
 //   · 扫描聚合 runPluginScan：CLAP/LV2 目录文件探测 + AU 系统组件枚举，全部经
 //     plugin-probe 子进程隔离（第三方插件崩溃只损失该条扫描结果）。
 
+import AppKit
 import AudioToolbox
+import CoreMIDI
 import Foundation
 
 
@@ -24,6 +26,325 @@ protocol GraphPluginInstance: AnyObject {
     func paramValue(_ id: UInt32) -> Double?
     /// 音频线程：交错缓冲 → 插件 → 交错（含后增益）。失败时实现内部直通并记错。
     func processBlock(inBuf: UnsafePointer<Float32>?, inCh: Int, outBuf: UnsafeMutablePointer<Float32>, outCh: Int, frames: Int, gain: Float32)
+    /// 主线程：创建插件原生编辑器视图（nil = 该插件/格式无原生界面，GUI 只用简易卡片）。
+    func createEditorView() -> NSView?
+    /// 主线程：编辑器窗口已关（视图已摘出层级）—— 按格式拆 gui 资源。
+    func destroyEditorView()
+    /// 原生界面里的参数编辑回流（id, plain 值）：控制面据此持久化到节点 pluginParams，
+    /// 简易卡片滑杆随之同步。目前 VST3 经 IComponentHandler 支持；CLAP/AU 的 GUI 编辑
+    /// 直接作用于实例内部（可听），暂不回流。
+    func setNativeParamEditSink(_ sink: ((UInt32, Double) -> Void)?)
+    /// 乐器能力：实例可接收音符（CLAP note-ports 有输入端口 / AU aumu·aumf）。
+    var acceptsNotes: Bool { get }
+    /// 任意线程（CoreMIDI 接收线程 / 控制线程）：原始 MIDI 三字节事件入队，
+    /// 音频线程随下一块递送（CLAP 事件 / AU MusicDeviceMIDIEvent）。
+    func queueNotes(_ events: [(status: UInt8, data1: UInt8, data2: UInt8)])
+}
+
+extension GraphPluginInstance {
+    func createEditorView() -> NSView? { nil }
+    func destroyEditorView() {}
+    func setNativeParamEditSink(_ sink: ((UInt32, Double) -> Void)?) {}
+    var acceptsNotes: Bool { false }
+    func queueNotes(_ events: [(status: UInt8, data1: UInt8, data2: UInt8)]) {}
+}
+
+/// 是否有图形会话（Aqua/WindowServer）：runCore 启动时探测。false = SSH/无头环境，
+/// plugin.gui.open 直接报错、reconcile 不往主队列投递（主线程未跑 NSApp，投了也不排空）。
+var pluginGuiAvailable = false
+
+// MARK: - 原生编辑器窗口管理（全部主线程；nodeKey → 独立 NSWindow）
+
+final class PluginGuiManager: NSObject, NSWindowDelegate {
+    static let shared = PluginGuiManager()
+    private var windows: [String: NSWindow] = [:]
+    private var instances: [String: GraphPluginInstance] = [:]
+    /// 窗口被用户/宿主关闭后回调（nodeKey）——CoreSession 据此发事件，GUI 按钮状态复位。
+    var onClosed: ((String) -> Void)?
+
+    /// 打开（已开则前置）。返回 false = 插件无原生界面。
+    func open(nodeKey: String, instance: GraphPluginInstance, paramSink: ((UInt32, Double) -> Void)?) -> Bool {
+        if let w = windows[nodeKey], instances[nodeKey] === instance {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return true
+        }
+        close(nodeKey: nodeKey) // 同键旧窗（实例已换代）先拆
+        guard let view = instance.createEditorView() else { return false }
+        let size = NSSize(width: max(280, view.frame.width), height: max(120, view.frame.height))
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                           styleMask: [.titled, .closable, .miniaturizable],
+                           backing: .buffered, defer: false)
+        win.title = instance.pluginName
+        win.isReleasedWhenClosed = false // delegate 里手工拆（close() 后还要摘 contentView）
+        win.contentView = view
+        win.delegate = self
+        win.center()
+        windows[nodeKey] = win
+        instances[nodeKey] = instance
+        instance.setNativeParamEditSink(paramSink)
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
+    func close(nodeKey: String) {
+        windows[nodeKey]?.close() // → windowWillClose 统一拆
+    }
+
+    /// 图调和后同步：节点已删/实例已换代（换插件）的窗口关掉。
+    func sync(active: [String: GraphPluginInstance]) {
+        for key in Array(windows.keys) where active[key] !== instances[key] {
+            close(nodeKey: key)
+        }
+    }
+
+    /// 插件请求的窗口尺寸变更（CLAP request_resize 等）：按实例定位窗口。
+    func requestResize(instance: AnyObject, width: Int, height: Int) {
+        guard let key = instances.first(where: { $0.value === instance })?.key,
+              let win = windows[key], width > 0, height > 0 else { return }
+        win.setContentSize(NSSize(width: width, height: height))
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow,
+              let key = windows.first(where: { $0.value === win })?.key else { return }
+        windows.removeValue(forKey: key)
+        let inst = instances.removeValue(forKey: key)
+        win.contentView = nil // 先摘视图再 destroy —— 插件拆自己的视图时不撞窗口层级
+        inst?.setNativeParamEditSink(nil)
+        inst?.destroyEditorView()
+        onClosed?(key)
+    }
+}
+
+/// 退役实例的所有权转移盒（reconcile → 主线程最终释放）。
+final class RetiredBox {
+    var items: [GraphPluginInstance]
+    init(_ items: [GraphPluginInstance]) { self.items = items }
+}
+
+// MARK: - MIDI 输入（CoreMIDI 硬件源 + 键盘虚拟源 → 乐器插件实例路由）
+
+/// mix.set 附带的 midi 路由表驱动：硬件源按 uniqueID 连 CoreMIDI 输入口，
+/// 事件在 CoreMIDI 接收线程解析（UMP MIDI-1.0）后按源分发到乐器实例的音符队列；
+/// 键盘虚拟源没有 CoreMIDI 端点 —— GUI 的按键经 RPC midi.note 走同一张路由表。
+/// MIDI 路由目的地：乐器实例之外，还可以是 wavway 虚拟 MIDI 源（其他 App 可见）
+/// 或硬件 MIDI 输出端口（外接合成器等）。
+enum MidiOutTarget {
+    case virtualSource // wavway 对外发布的虚拟 MIDI 源（DAW 在输入列表里看到「wavway」）
+    case destination(MIDIEndpointRef) // CoreMIDI destination（硬件/其他 App 的虚拟入口）
+}
+
+struct MidiRoute {
+    var instruments: [GraphPluginInstance] = []
+    var outs: [MidiOutTarget] = []
+    var isEmpty: Bool { instruments.isEmpty && outs.isEmpty }
+}
+
+final class MidiManager {
+    static let shared = MidiManager()
+    private let lock = NSLock() // 路由表：控制线程写（mix.set），CoreMIDI 接收线程读
+    private var client = MIDIClientRef()
+    private var inPort = MIDIPortRef()
+    private var outPort = MIDIPortRef() // 硬件 destination 发送口
+    private var virtualSrc = MIDIEndpointRef() // 懒创建（首个 virtual midiout 出现时）
+    private var virtualUID: Int32 = 0 // 自己的虚拟源 —— 输入设备列表里滤掉（防自环）
+    private var started = false
+    private var connected: Set<MIDIEndpointRef> = []
+    private var routesByUnique: [Int32: MidiRoute] = [:] // 硬件源 uniqueID → 路由
+    private var routesByNode: [String: MidiRoute] = [:] // midi 节点键 → 路由（键盘注入用）
+    var onDevicesChanged: (() -> Void)? // 热插拔 → 控制面 emit midi.devices
+
+    /// 控制线程；幂等。首次用到 MIDI（列设备/图里出现 midi 节点）才建 client。
+    func startIfNeeded() {
+        lock.lock(); defer { lock.unlock() }
+        guard !started else { return }
+        started = true
+        MIDIClientCreateWithBlock("wavway" as CFString, &client) { [weak self] notify in
+            switch notify.pointee.messageID {
+            case .msgObjectAdded, .msgObjectRemoved, .msgSetupChanged: self?.onDevicesChanged?()
+            default: break
+            }
+        }
+        MIDIInputPortCreateWithProtocol(client, "wavway-in" as CFString, ._1_0, &inPort) { [weak self] evtList, refCon in
+            self?.receive(evtList, refCon: refCon)
+        }
+        MIDIOutputPortCreate(client, "wavway-out" as CFString, &outPort)
+    }
+
+    /// 对外虚拟 MIDI 源（其他 App 的输入列表里出现「wavway」）。懒创建，进程生命周期存续。
+    private func ensureVirtualSource() {
+        guard virtualSrc == 0 else { return }
+        startIfNeeded()
+        if MIDISourceCreateWithProtocol(client, "wavway" as CFString, ._1_0, &virtualSrc) == noErr {
+            MIDIObjectGetIntegerProperty(virtualSrc, kMIDIPropertyUniqueID, &virtualUID)
+        }
+    }
+
+    /// 输入源枚举（uniqueID + 显示名）。滤掉自己的虚拟源 —— 接进来再发出去就是自环。
+    func devices() -> [[String: Any]] {
+        var out: [[String: Any]] = []
+        for i in 0..<MIDIGetNumberOfSources() {
+            let ep = MIDIGetSource(i)
+            var uid: Int32 = 0
+            MIDIObjectGetIntegerProperty(ep, kMIDIPropertyUniqueID, &uid)
+            if virtualUID != 0 && uid == virtualUID { continue }
+            var nameRef: Unmanaged<CFString>?
+            _ = MIDIObjectGetStringProperty(ep, kMIDIPropertyDisplayName, &nameRef)
+            let name = (nameRef?.takeRetainedValue() as String?) ?? "MIDI \(i + 1)"
+            out.append(["id": Int(uid), "name": name])
+        }
+        return out
+    }
+
+    /// 输出目的地枚举（外接合成器/其他 App 的虚拟入口）。
+    func destinations() -> [[String: Any]] {
+        var out: [[String: Any]] = []
+        for i in 0..<MIDIGetNumberOfDestinations() {
+            let ep = MIDIGetDestination(i)
+            var uid: Int32 = 0
+            MIDIObjectGetIntegerProperty(ep, kMIDIPropertyUniqueID, &uid)
+            var nameRef: Unmanaged<CFString>?
+            _ = MIDIObjectGetStringProperty(ep, kMIDIPropertyDisplayName, &nameRef)
+            let name = (nameRef?.takeRetainedValue() as String?) ?? "MIDI Out \(i + 1)"
+            out.append(["id": Int(uid), "name": name])
+        }
+        return out
+    }
+
+    /// mix.set 后整表替换 + 硬件源连接收敛（uniqueID → endpoint）。控制线程。
+    /// outs：目的地描述（"virtual" = wavway 虚拟源 / 数字串 = destination uniqueID）。
+    func sync(entries: [(nodeKey: String, midiId: String, targets: [GraphPluginInstance], outs: [String])]) {
+        if !entries.isEmpty { startIfNeeded() }
+        var byUnique: [Int32: MidiRoute] = [:]
+        var byNode: [String: MidiRoute] = [:]
+        var want: Set<MIDIEndpointRef> = []
+        for e in entries {
+            var route = MidiRoute(instruments: e.targets)
+            for o in e.outs {
+                if o == "virtual" {
+                    ensureVirtualSource()
+                    if virtualSrc != 0 { route.outs.append(.virtualSource) }
+                } else if let uid = Int32(o) {
+                    var obj = MIDIObjectRef()
+                    var type = MIDIObjectType.other
+                    if MIDIObjectFindByUniqueID(uid, &obj, &type) == noErr, type == .destination {
+                        route.outs.append(.destination(MIDIEndpointRef(obj)))
+                    } // 不在线：热插拔重同步后接通
+                }
+            }
+            byNode[e.nodeKey] = route
+            guard e.midiId != "keyboard", let uid = Int32(e.midiId) else { continue }
+            if var existing = byUnique[uid] {
+                existing.instruments.append(contentsOf: route.instruments)
+                existing.outs.append(contentsOf: route.outs)
+                byUnique[uid] = existing
+            } else {
+                byUnique[uid] = route
+            }
+            var obj = MIDIObjectRef()
+            var type = MIDIObjectType.other
+            if MIDIObjectFindByUniqueID(uid, &obj, &type) == noErr, type == .source {
+                want.insert(MIDIEndpointRef(obj))
+            } // 设备不在线：路由表保留，热插拔通知触发重同步后接通
+        }
+        lock.lock()
+        routesByUnique = byUnique
+        routesByNode = byNode
+        let toConnect = want.subtracting(connected)
+        let toDisconnect = connected.subtracting(want)
+        connected = want
+        let port = inPort
+        lock.unlock()
+        for ep in toDisconnect { MIDIPortDisconnectSource(port, ep) }
+        for ep in toConnect {
+            var uid: Int32 = 0
+            MIDIObjectGetIntegerProperty(ep, kMIDIPropertyUniqueID, &uid)
+            // refCon 打包 uniqueID（接收回调按它查路由；uniqueID 恒非 0）
+            MIDIPortConnectSource(port, ep, UnsafeMutableRawPointer(bitPattern: UInt(bitPattern: Int(uid))))
+        }
+    }
+
+    /// 出口描述解析（"virtual" / destination uniqueID 字符串 → MidiOutTarget）。
+    /// 控制线程（parseGraph 回填 SEQ 出口用）；设备不在线即丢弃（热插拔重同步后接通）。
+    func resolveOuts(_ outs: [String]) -> [MidiOutTarget] {
+        var resolved: [MidiOutTarget] = []
+        for o in outs {
+            if o == "virtual" {
+                ensureVirtualSource()
+                if virtualSrc != 0 { resolved.append(.virtualSource) }
+            } else if let uid = Int32(o) {
+                var obj = MIDIObjectRef()
+                var type = MIDIObjectType.other
+                if MIDIObjectFindByUniqueID(uid, &obj, &type) == noErr, type == .destination {
+                    resolved.append(.destination(MIDIEndpointRef(obj)))
+                }
+            }
+        }
+        return resolved
+    }
+
+    /// 单事件直发（SEQ 音频时钟驱动路径）：栈上 MIDIEventList、不取路由锁 ——
+    /// 音频线程可调（MIDISendEventList 为无等待投递）。
+    func sendDirect(_ outs: [MidiOutTarget], status: UInt8, data1: UInt8, data2: UInt8) {
+        guard !outs.isEmpty else { return }
+        send(outs, [(status, data1, data2)])
+    }
+
+    /// 键盘虚拟 MIDI 注入（RPC midi.note，控制线程）。false = 该节点无路由。
+    func note(nodeKey: String, status: UInt8, data1: UInt8, data2: UInt8) -> Bool {
+        lock.lock(); let route = routesByNode[nodeKey]; lock.unlock()
+        guard let route, !route.isEmpty else { return false }
+        for t in route.instruments { t.queueNotes([(status, data1, data2)]) }
+        send(route.outs, [(status, data1, data2)])
+        return true
+    }
+
+    /// CoreMIDI 接收线程：UMP MIDI-1.0 词（消息类型 0x2 = channel voice）→ 按源路由。
+    private func receive(_ evtList: UnsafePointer<MIDIEventList>, refCon: UnsafeMutableRawPointer?) {
+        let uid = Int32(truncatingIfNeeded: Int(bitPattern: refCon))
+        lock.lock(); let route = routesByUnique[uid]; lock.unlock()
+        guard let route, !route.isEmpty else { return }
+        var events: [(status: UInt8, data1: UInt8, data2: UInt8)] = []
+        for pkt in evtList.unsafeSequence() {
+            let wc = Int(pkt.pointee.wordCount)
+            withUnsafeBytes(of: pkt.pointee.words) { raw in
+                let words = raw.bindMemory(to: UInt32.self)
+                for wi in 0..<min(wc, words.count) {
+                    let w = words[wi]
+                    guard (w >> 28) & 0xF == 0x2 else { continue } // 只认 MIDI 1.0 channel voice
+                    let status = UInt8((w >> 16) & 0xFF)
+                    guard status >= 0x80, status < 0xF0 else { continue }
+                    events.append((status, UInt8((w >> 8) & 0x7F), UInt8(w & 0x7F)))
+                }
+            }
+        }
+        guard !events.isEmpty else { return }
+        for t in route.instruments { t.queueNotes(events) }
+        send(route.outs, events)
+    }
+
+    /// 向 MIDI 输出目的地转发（UMP MIDI-1.0 单词包）。接收线程/控制线程均可调。
+    private func send(_ outs: [MidiOutTarget], _ events: [(status: UInt8, data1: UInt8, data2: UInt8)]) {
+        guard !outs.isEmpty, !events.isEmpty else { return }
+        for ev in events {
+            var list = MIDIEventList()
+            var packet = MIDIEventListInit(&list, ._1_0)
+            let word: UInt32 = (0x2 << 28) | (UInt32(ev.status) << 16) | (UInt32(ev.data1) << 8) | UInt32(ev.data2)
+            packet = withUnsafePointer(to: word) { wp in
+                MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, packet, 0, 1, wp)
+            }
+            for o in outs {
+                switch o {
+                case .virtualSource:
+                    if virtualSrc != 0 { MIDIReceivedEventList(virtualSrc, &list) }
+                case .destination(let ep):
+                    MIDISendEventList(outPort, ep, &list)
+                }
+            }
+        }
+    }
 }
 
 /// 节点 JSON 里 plugin 字典 → 格式身份字符串（parseGraph 调用）。
@@ -65,10 +386,24 @@ final class PluginInstanceCache {
         if let old = byNode.removeValue(forKey: nodeKey) { retired.append((old, Date())) }
         lock.unlock()
 
-        guard let inst = makeInstance(format: format, path: path, pluginID: pluginID, log: { [weak self] msg in self?.log(msg) }) else { return nil }
+        guard let inst = makeInstanceRouted(format: format, path: path, pluginID: pluginID, log: { [weak self] msg in self?.log(msg) }) else { return nil }
         inst.queueParams(params)
         lock.lock(); byNode[nodeKey] = inst; createdCount += 1; lock.unlock()
         return inst
+    }
+
+    /// 实例创建的线程路由：有图形会话时挪到 AppKit 主线程。JUCE 系插件（CLAP/VST3 生态
+    /// 的大头，Surge/Vital 等）在首次实例化的线程上锁定其「消息线程」，之后 guiCreate
+    /// 必须从消息线程调用 —— 若实例建在控制线程、GUI 开在主线程，MessageManagerLock
+    /// 会与控制线程的 main.sync 互等（实测 Surge XT 死锁）。实例活在主线程 = 与 DAW
+    /// 宿主一致的架构。无图形会话（探测子进程/无头核）保持原地创建。
+    private func makeInstanceRouted(format: String, path: String, pluginID: String, log: @escaping (String) -> Void) -> GraphPluginInstance? {
+        if pluginGuiAvailable && !Thread.isMainThread {
+            var out: GraphPluginInstance?
+            DispatchQueue.main.sync { out = self.makeInstance(format: format, path: path, pluginID: pluginID, log: log) }
+            return out
+        }
+        return makeInstance(format: format, path: path, pluginID: pluginID, log: log)
     }
 
     /// 图重编译后：未在图中出现的节点键退役；过期实例拆除（音频线程宽限 1s）。
@@ -79,10 +414,32 @@ final class PluginInstanceCache {
             byNode.removeValue(forKey: k)
         }
         let now = Date()
+        var released: [GraphPluginInstance] = []
         retired.removeAll { entry in
-            now.timeIntervalSince(entry.at) > 1.0 // ARC：driveMix 不再持有时释放 → deinit 拆除
+            let expire = now.timeIntervalSince(entry.at) > 1.0 // driveMix 不再持有后的宽限
+            if expire { released.append(entry.inst) }
+            return expire
         }
+        let current = byNode // 值拷贝（快照给主线程；实例引用比较用）
         lock.unlock()
+        if pluginGuiAvailable {
+            // 原生编辑器窗口跟随图收敛：节点已删/换插件的窗口关掉。到期实例的最终释放
+            // 也移交主线程 —— 实例建在主线程（见 makeInstanceRouted），JUCE 系 destroy
+            // 也必须回消息线程。引用装盒转移（本地数组随即清空）：值捕获会留一份控制
+            // 线程副本，主线程闭包先跑完时最后引用反而落回控制线程。
+            let box = RetiredBox(released)
+            released.removeAll()
+            DispatchQueue.main.async {
+                PluginGuiManager.shared.sync(active: current)
+                box.items.removeAll() // 最后引用在主线程释放 → deinit/destroy 于消息线程执行
+            }
+        }
+    }
+
+    /// plugin.gui.open 查实例（控制线程）。
+    func instanceFor(nodeKey: String) -> GraphPluginInstance? {
+        lock.lock(); defer { lock.unlock() }
+        return byNode[nodeKey]
     }
 
     /// 供诊断：当前活跃实例摘要。
@@ -237,7 +594,7 @@ private func probeInSubprocess(args: [String]) -> [[String: Any]] {
 /// 实例化探测（参数表/端口）逐条经 plugin-probe 子进程隔离。
 private func scanAudioUnits() -> [[String: Any]] {
     var out: [[String: Any]] = []
-    for type in [kAudioUnitType_Effect, kAudioUnitType_MusicEffect] {
+    for type in [kAudioUnitType_Effect, kAudioUnitType_MusicEffect, kAudioUnitType_MusicDevice] {
         var query = AudioComponentDescription(
             componentType: type, componentSubType: 0, componentManufacturer: 0,
             componentFlags: 0, componentFlagsMask: 0)

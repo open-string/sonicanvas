@@ -11,6 +11,7 @@
 //     崩溃只损失扫描结果，不影响常驻核。
 // 许可：CLAP 头文件 MIT（Alexandre BIQUE 等），vendor 于 native/clap/。
 
+import AppKit
 import CLAP
 import Foundation
 
@@ -85,7 +86,11 @@ private let extParams: UnsafeMutablePointer<clap_host_params> = makeExt({
 private let extThreadCheck: UnsafeMutablePointer<clap_host_thread_check> = makeExt({
     var e = clap_host_thread_check()
     e.is_main_thread = { host in
-        guard let ctx = ctxFromHost(host), let mt = ctx.mainThread else { return Thread.isMainThread }
+        // 双主线程语义：实例化/参数走 stdin 控制线程（创建线程），原生编辑器走 AppKit
+        // 主线程（NSWindow 只能在这）。两者都按 CLAP main-thread 对待 —— 控制面单线程
+        // 且编辑器操作经主队列串行，插件侧可见的并发与单主线程宿主一致。
+        if Thread.isMainThread { return true }
+        guard let ctx = ctxFromHost(host), let mt = ctx.mainThread else { return false }
         return pthread_equal(mt, pthread_self()) != 0
     }
     e.is_audio_thread = { host in
@@ -102,20 +107,48 @@ private let extLatency: UnsafeMutablePointer<clap_host_latency> = makeExt({
     return e
 }())
 
+private let extHostGui: UnsafeMutablePointer<clap_host_gui> = makeExt({
+    var e = clap_host_gui()
+    e.resize_hints_changed = { _ in }
+    e.request_resize = { host, w, h in
+        // 插件请求改编辑器尺寸（JUCE 打开时常按真实内容尺寸来一发）：主线程改窗口
+        guard let inst = ctxFromHost(host)?.instance else { return false }
+        DispatchQueue.main.async { PluginGuiManager.shared.requestResize(instance: inst, width: Int(w), height: Int(h)) }
+        return true
+    }
+    e.request_show = { _ in false } // 显隐由 wavway 卡片按钮驱动，不受插件驱动
+    e.request_hide = { _ in false }
+    e.closed = { _, _ in } // 浮动窗模式未启用（恒嵌入）
+    return e
+}())
+
 // MARK: - 参数事件列表（in_events 的实体：宿主→插件的参数变更）
 
-/// 固定容量 param_value 事件存储；ctx 指回 box（C 回调取回实例）。
+/// 固定容量事件存储（64B 通用槽：param_value 40B / note 32B 都装得下，槽首恒为
+/// clap_event_header —— get 回调按 header 返回，插件按 type 消费）。
 /// 音频线程每拍排空 pending 队列写入，process() 消费后清零。
 final class ParamEventList {
-    let storage: UnsafeMutablePointer<clap_event_param_value>
+    static let slotSize = 64
+    let storage: UnsafeMutableRawPointer
     let capacity: Int
     var count = 0
     private var boxOpaque: UnsafeRawPointer?
 
     init(capacity: Int) {
         self.capacity = capacity
-        storage = UnsafeMutablePointer<clap_event_param_value>.allocate(capacity: capacity)
-        storage.initialize(repeating: clap_event_param_value(), count: capacity)
+        storage = UnsafeMutableRawPointer.allocate(byteCount: capacity * Self.slotSize, alignment: 8)
+        memset(storage, 0, capacity * Self.slotSize)
+    }
+
+    func slot(_ i: Int) -> UnsafeMutableRawPointer { storage + i * Self.slotSize }
+
+    /// 音频线程：追加一条事件（塞不下丢弃 —— 容量按拍清空，正常永远不满）。
+    func push<T>(_ event: T) {
+        guard count < capacity, MemoryLayout<T>.size <= Self.slotSize else { return }
+        withUnsafeBytes(of: event) { raw in
+            slot(count).copyMemory(from: raw.baseAddress!, byteCount: raw.count)
+        }
+        count += 1
     }
 
     /// 供 clap_input_events.ctx 使用（首次取用时创建 box；weak 回指避免环）。
@@ -127,7 +160,6 @@ final class ParamEventList {
     }
 
     deinit {
-        storage.deinitialize(count: capacity)
         storage.deallocate()
         if let op = boxOpaque {
             Unmanaged<ParamEventListBox>.fromOpaque(op).release()
@@ -256,6 +288,10 @@ final class ClapInstance: @unchecked Sendable {
     private var paramMeta: [UInt32: (min: Double, max: Double)] = [:]
     private var pendingParams: [(id: UInt32, value: Double)] = []
     private let paramLock = NSLock()
+    // 待递送音符（MIDI/键盘线程写，音频线程 swap 排空 —— 零稳态分配）
+    private var pendingNotes: [(status: UInt8, data1: UInt8, data2: UInt8)] = []
+    private var noteScratch: [(status: UInt8, data1: UInt8, data2: UInt8)] = []
+    let acceptsNotesFlag: Bool // clap.note-ports 有输入端口（合成器/采样器）
 
     // 音频线程 scratch（手工分配：每端口每声道平面缓冲 + 按端口的 clap_audio_buffer 数组）
     private let scratchIn: UnsafeMutablePointer<Float32>
@@ -268,6 +304,7 @@ final class ClapInstance: @unchecked Sendable {
     private var steadyTime: Int64 = 0
     var drivingNow = false // thread-check: is_audio_thread
     private var processingStarted = false
+    private var guiActive = false // 原生编辑器已 create（主线程读写）
     var lastError: String?
 
     init(lib: ClapLibrary, descriptor: UnsafePointer<clap_plugin_descriptor>, log: ((String) -> Void)? = nil) throws {
@@ -302,7 +339,8 @@ final class ClapInstance: @unchecked Sendable {
             case "clap.params": return UnsafeRawPointer(extParams)
             case "clap.thread-check": return UnsafeRawPointer(extThreadCheck)
             case "clap.latency": return UnsafeRawPointer(extLatency)
-            default: return nil // gui/timer/posix-fd/thread-pool 等可选扩展：宿主不提供
+            case "clap.gui": return UnsafeRawPointer(extHostGui)
+            default: return nil // timer/posix-fd/thread-pool 等可选扩展：宿主不提供
             }
         }
         hp.initialize(to: host)
@@ -363,6 +401,14 @@ final class ClapInstance: @unchecked Sendable {
         self.outChannels = outCh
         self.inPortChannels = inPortChans.isEmpty ? [2] : inPortChans
         self.outPortChannels = outPortChans.isEmpty ? [2] : outPortChans
+
+        // 乐器能力：note-ports 有输入端口（合成器/采样器 —— MIDI 连线可接入）
+        var notesIn = false
+        if let npRaw = p.pointee.get_extension(p, "clap.note-ports") {
+            let np = npRaw.assumingMemoryBound(to: clap_plugin_note_ports.self)
+            notesIn = np.pointee.count(p, true) > 0
+        }
+        self.acceptsNotesFlag = notesIn
 
         // 激活（48k 图采样率；[1, 8192] 帧区间覆盖 IOProc 与兜底线程）
         guard p.pointee.activate(p, 48000, 64, UInt32(kClapMaxFrames)) else {
@@ -432,7 +478,7 @@ final class ClapInstance: @unchecked Sendable {
         }
         iev.get = { list, index in
             guard let list, let pl = paramListFromCtx(list.pointee.ctx), Int(index) < pl.count else { return nil }
-            return UnsafeRawPointer(pl.storage + Int(index)).assumingMemoryBound(to: clap_event_header.self)
+            return UnsafeRawPointer(pl.slot(Int(index))).assumingMemoryBound(to: clap_event_header.self)
         }
         ie.initialize(to: iev)
         inEvents = ie
@@ -498,8 +544,7 @@ final class ClapInstance: @unchecked Sendable {
         let batch = pendingParams
         pendingParams.removeAll(keepingCapacity: true)
         paramLock.unlock()
-        var n = 0
-        for ev in batch where n < paramEvents.capacity {
+        for ev in batch {
             var e = clap_event_param_value()
             e.header.size = UInt32(MemoryLayout<clap_event_param_value>.size)
             e.header.time = 0
@@ -513,10 +558,48 @@ final class ClapInstance: @unchecked Sendable {
             e.channel = -1
             e.key = -1
             e.value = ev.value
-            paramEvents.storage[n] = e
-            n += 1
+            paramEvents.push(e)
         }
-        paramEvents.count = n
+    }
+
+    /// 音频线程：排空 pending 音符（键盘/硬件 MIDI）为 CLAP note 事件。双缓冲 swap ——
+    /// 弹奏是热路径，锁内取走再清空的 CoW 会让音频线程每拍 malloc。
+    private func drainNotes() {
+        paramLock.lock()
+        guard !pendingNotes.isEmpty else { paramLock.unlock(); return }
+        swap(&pendingNotes, &noteScratch)
+        paramLock.unlock()
+        for ev in noteScratch {
+            let kind = ev.status & 0xF0
+            if kind == 0x90 || kind == 0x80 {
+                // 音符开/关：CLAP note 事件（voice 语义比 raw MIDI 更好）
+                var e = clap_event_note()
+                e.header.size = UInt32(MemoryLayout<clap_event_note>.size)
+                e.header.time = 0
+                e.header.space_id = UInt16(CLAP_CORE_EVENT_SPACE_ID)
+                e.header.type = UInt16((kind == 0x90 && ev.data2 > 0) ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF)
+                e.header.flags = UInt32(CLAP_EVENT_IS_LIVE.rawValue)
+                e.note_id = -1
+                e.port_index = 0 // 主音符端口（-1 通配符部分插件不认）
+                e.channel = Int16(ev.status & 0x0F)
+                e.key = Int16(ev.data1)
+                e.velocity = Double(ev.data2) / 127.0
+                paramEvents.push(e)
+            } else {
+                // CC / 弯音 / 触后 / program change：raw MIDI 事件（Surge/Vital 等在
+                // note 端口收 CLAP_EVENT_MIDI —— 延音踏板、mod wheel、弯音全走这里）
+                var e = clap_event_midi()
+                e.header.size = UInt32(MemoryLayout<clap_event_midi>.size)
+                e.header.time = 0
+                e.header.space_id = UInt16(CLAP_CORE_EVENT_SPACE_ID)
+                e.header.type = UInt16(CLAP_EVENT_MIDI)
+                e.header.flags = UInt32(CLAP_EVENT_IS_LIVE.rawValue)
+                e.port_index = 0
+                e.data = (ev.status, ev.data1, ev.data2)
+                paramEvents.push(e)
+            }
+        }
+        noteScratch.removeAll(keepingCapacity: true)
     }
 
     /// 音频线程：交错缓冲 → 主端口平面 → plugin.process → 交错（含后增益）。
@@ -533,6 +616,7 @@ final class ClapInstance: @unchecked Sendable {
             processingStarted = p.pointee.start_processing(p) // [audio-thread]：首次进音频线程时调用
         }
         drainParams()
+        drainNotes()
         if getenv("WW_CLAP_DEBUG") != nil {
             FileHandle.standardError.write("[clap] processBlock frames=\(frames) in=\(inCh) out=\(outCh)\n".data(using: .utf8)!)
         }
@@ -602,7 +686,55 @@ final class ClapInstance: @unchecked Sendable {
 
 // MARK: - 实例缓存 / 扫描聚合：见 plugin_host.swift（多格式公共层）
 
-extension ClapInstance: GraphPluginInstance {}
+extension ClapInstance: GraphPluginInstance {
+    var acceptsNotes: Bool { acceptsNotesFlag }
+
+    /// MIDI/键盘/控制线程：音符事件入队（音频线程 drainNotes 递送）。
+    func queueNotes(_ events: [(status: UInt8, data1: UInt8, data2: UInt8)]) {
+        guard acceptsNotesFlag else { return }
+        paramLock.lock()
+        pendingNotes.append(contentsOf: events)
+        if pendingNotes.count > 512 { pendingNotes.removeFirst(pendingNotes.count - 512) } // 失控保护
+        paramLock.unlock()
+    }
+
+    private static let kCocoaApi: UnsafePointer<CChar> = UnsafePointer(stableCStr("cocoa")) // CLAP_WINDOW_API_COCOA
+
+    /// 主线程：clap.gui 扩展 → 嵌入式 Cocoa 视图。GUI 编辑直接作用于插件内部（可听），
+    /// 无需宿主转发；request_resize 经 extHostGui → PluginGuiManager 改窗口。
+    func createEditorView() -> NSView? {
+        guard let p = plugin, !guiActive,
+              let raw = p.pointee.get_extension(p, "clap.gui") else { return nil }
+        let gui = raw.assumingMemoryBound(to: clap_plugin_gui.self)
+        guard gui.pointee.is_api_supported(p, Self.kCocoaApi, false),
+              gui.pointee.create(p, Self.kCocoaApi, false) else { return nil }
+        var w: UInt32 = 0, h: UInt32 = 0
+        if !gui.pointee.get_size(p, &w, &h) || w == 0 || h == 0 { w = 480; h = 320 }
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: Int(w), height: Int(h)))
+        // clap_window{ api; union{cocoa=NSView*} } —— 匿名 union 的 Swift 导入名不稳定，按布局手拼（16B）
+        let winBuf = UnsafeMutableRawPointer.allocate(byteCount: 16, alignment: 8)
+        defer { winBuf.deallocate() }
+        winBuf.storeBytes(of: Self.kCocoaApi, as: UnsafePointer<CChar>.self)
+        (winBuf + 8).storeBytes(of: UnsafeMutableRawPointer(Unmanaged.passUnretained(view).toOpaque()),
+                                as: UnsafeMutableRawPointer?.self)
+        guard gui.pointee.set_parent(p, winBuf.assumingMemoryBound(to: clap_window.self)) else {
+            gui.pointee.destroy(p)
+            return nil
+        }
+        _ = gui.pointee.show(p)
+        guiActive = true
+        return view
+    }
+
+    func destroyEditorView() {
+        guard guiActive else { return }
+        guiActive = false
+        guard let p = plugin, let raw = p.pointee.get_extension(p, "clap.gui") else { return }
+        let gui = raw.assumingMemoryBound(to: clap_plugin_gui.self)
+        _ = gui.pointee.hide(p)
+        gui.pointee.destroy(p)
+    }
+}
 
 // MARK: - 扫描 / 探测（子进程执行）
 
@@ -635,6 +767,7 @@ enum ClapProbe {
                     entry["inChannels"] = inst.inChannels
                     entry["outChannels"] = inst.outChannels
                     entry["latency"] = inst.latency
+                    entry["notes"] = inst.acceptsNotesFlag // 乐器（note-ports 输入）：可接 MIDI 连线
                     if withParams {
                         entry["params"] = inst.paramSummary() ?? []
                     }

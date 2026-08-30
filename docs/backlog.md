@@ -52,6 +52,25 @@
   free），或落在渲染线程（driveMix 周期中间换图时整图在音频线程析构），拖滑杆 = 高频
   mix.set 正是卡顿窗口。验证：真核冒烟 75ms 间隔 40 次全图扫频换图，meters 中位 105ms、
   p95 与静置对照完全一致（211/208ms，watchLoop 固有节拍），mix.set RTT ≤2ms。
+- ~~VST3 枚举在本机全崩~~ **已修（v13.4）**：根因 = bundleEntry 实参按 macOS 契约应为
+  CFBundleRef，旧实现传了 char* 路径（DPF 忽略参数侥幸能跑，JUCE 解引用即 trap）。
+  修后 Surge/Vital/Krotos 枚举+探测全通。VST3 乐器（IEventList 音符递送）仍未实现 ——
+  乐器用 CLAP/AU；VST3 效果器可用。
+- **插件实例的线程架构（第五轮起）**：有图形会话时实例创建/最终释放路由到 AppKit 主线程
+  （`makeInstanceRouted` / reconcile 的 RetiredBox 移交）—— JUCE 系插件把「消息线程」锁定为
+  首次实例化线程，编辑器（guiCreate/MessageManagerLock）必须同线程，否则与控制线程的
+  main.sync 互等死锁（实测 Surge XT CLAP）。控制线程仍是唯一命令入口；插件的 main-thread
+  语义调用（init/activate/destroy/gui）全部落主线程，与 DAW 宿主一致。无头环境原地创建不变。
+- **v14（SEQ/Block）的 v2 留门**（设计定案见 docs/design-v14-blocks.md；其中「调制线」
+  一节经用户实测定案移除 —— 画布保持两种线：一切皆音频/MIDI；重启该方向时按设计稿
+  第 0/1 节重做即可，实现要点已验证可行）：
+  ①SEQ v2 = 全局 transport（多 SEQ 同步 + Ableton Link）、swing/概率/力度/多轨、CLAP
+  事件 time 字段的样本级偏移（链路现成，v1 事件落块边界）；②Block 宏参数（映射内部
+  参数到卡面旋钮，Bitwig macro —— Block 好用的关键，v2 最高优先）与双击进入子画布
+  原位编辑；③send/receive 无线总线与场景快照（纯编译器变换/配置层，便宜高杠杆）。
+  实现注记：SEQ 每步事件经 `queueNotes([(…)])` 有一次小数组字面量分配（音符级频率，
+  非每回调，与录音落盘同级摊销）；Block 电平别名 `chMax` 以内部节点声道数为准（Block
+  卡通道多于内部喂源时尾声道无读数，影响极小）。
 - ~~tap 巡检误报 stalled 反复重建 —— muteOriginal 周期性失效（原声断续漏出）~~ **已修（第四轮）**：
   watchLoop 的 `now` 是巡检开头一次性快照，逐源 HAL 查询期间采集回调仍在刷新
   `lastDataHostTime`；时间戳比快照新时 `now &- last` 无符号回绕 ≈ 2^64 ticks ÷ 24MHz =

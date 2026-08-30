@@ -28,6 +28,19 @@ async function pickAppBundleDialog() {
     throw err;
   }
 }
+
+/** 音频文件选择对话框（播放器节点）：public.audio 覆盖 CoreAudio 可解码的全部格式。 */
+async function pickAudioFileDialog() {
+  const script = 'POSIX path of (choose file of type {"public.audio"} with prompt "选择音频文件")';
+  try {
+    const { stdout } = await prun('osascript', ['-e', script], { timeout: 300_000 });
+    const path = stdout.trim();
+    return path || null;
+  } catch (err) {
+    if (/(-128|cancel|取消)/i.test(String(err.stderr || err.message))) return null; // 用户取消
+    throw err;
+  }
+}
 import { createPerms } from '../core/perms.js';
 import { checkBundledDriver, installBundledDriver } from '../core/driver.js';
 import { PluginCatalog } from '../core/plugins.js';
@@ -119,8 +132,56 @@ const ROUTES = [
   // 自动生命周期与服务端编排不入栈 —— 撤销的永远是用户自己的操作
   ['POST', /^\/api\/undo$/, (c) => ok(c.engine.undo())],
   ['POST', /^\/api\/redo$/, (c) => ok(c.engine.redo())],
-  ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => withUndo(c, () => c.engine.addNode(c.params[0], c.body), 201)],
+  ['POST', /^\/api\/profiles\/([^/]+)\/nodes$/, (c) => withUndo(c, () => {
+    // kind=block + blockId：从 Block 库实例化（内嵌定义副本 —— 删库不坏图）
+    if (c.body?.kind === 'block' && c.body.blockId && !c.body.block) {
+      const def = c.engine.getBlockDef(c.body.blockId);
+      if (!def) throw new Error(`block not found: ${c.body.blockId}`);
+      return c.engine.addNode(c.params[0], { ...c.body, block: def });
+    }
+    return c.engine.addNode(c.params[0], c.body);
+  }, 201)],
+  // ---- Block 库（v14）：画布多选存块 / 列表 / 删除 / 导入导出（.wwblock）/ 解散 ----
+  ['GET', /^\/api\/blocks$/, (c) => ok(c.engine.listBlocks())],
+  ['POST', /^\/api\/blocks$/, (c) => {
+    const { profileId, nodeIds, name } = c.body || {};
+    if (!profileId) throw new Error('profileId is required');
+    return ok(c.engine.saveBlockFromSelection(profileId, nodeIds, name), 201);
+  }],
+  ['DELETE', /^\/api\/blocks\/([^/]+)$/, (c) => ok(c.engine.removeBlock(c.params[0]))],
+  ['GET', /^\/api\/blocks\/([^/]+)\/export$/, (c) => {
+    const def = c.engine.getBlockDef(c.params[0]);
+    if (!def) throw new Error(`block not found: ${c.params[0]}`);
+    const payload = { app: 'wavway', kind: 'block', exportedAt: new Date().toISOString(), block: { name: def.name, nodes: def.nodes, edges: def.edges } };
+    return { status: 200, body: JSON.stringify(payload, null, 2), headers: { 'Content-Disposition': `attachment; filename="wavway-${slug(def.name)}.wwblock"` } };
+  }],
+  ['POST', /^\/api\/blocks\/import$/, (c) => ok(c.engine.importBlockDef((c.body || {}).block || c.body), 201)],
+  ['POST', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)\/dissolve$/, (c) => withUndo(c, () => c.engine.dissolveBlock(c.params[0], c.params[1]))],
   ['PATCH', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, (c) => withUndo(c, () => c.engine.updateNode(c.params[0], c.params[1], c.body))],
+  // MIDI 输入源列表（硬件 CoreMIDI sources；键盘虚拟设备恒可用由 GUI 侧渲染）
+  ['GET', /^\/api\/midi$/, async (c) => ok(c.hardware ? await c.hardware.midiList() : { devices: [] })],
+  // 键盘虚拟 MIDI 弹奏：{nodeId, note, on, velocity} → 核内按 midi 节点路由到乐器插件
+  ['POST', /^\/api\/midi\/keys$/, async (c) => {
+    const { nodeId, note, on = true, velocity = 100 } = c.body || {};
+    if (!nodeId) throw new Error('nodeId required');
+    const profile = c.engine.activeProfile();
+    const node = profile?.nodes.find((n) => n.id === nodeId);
+    if (!node || node.kind !== 'midi') throw new Error(`midi node not found in active profile: ${nodeId}`);
+    if (!c.hardware) throw new Error('audio core not available');
+    return ok(await c.hardware.midiNote(nodeId, { on: !!on, note: Number(note), velocity: Number(velocity) }));
+  }],
+  // 插件原生编辑器开关：{open:true|false} → 核进程弹/收独立原生窗口（卡片照常可用）。
+  // 核错误码（no native ui / no gui session / not loaded）原样透传，GUI 侧本地化。
+  ['POST', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)\/plugin-gui$/, async (c) => {
+    const profile = c.profile();
+    const id = safeDecode(c.params[1]);
+    const node = profile.nodes.find((n) => n.id === id);
+    if (!node) throw new Error(`node not found: ${id}`);
+    if (node.kind !== 'plugin') throw new Error('not a plugin node');
+    if (!c.hardware) throw new Error('audio core not available');
+    const open = !(c.body && c.body.open === false);
+    return ok(await c.hardware.pluginGui(node.id, open));
+  }],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)$/, async (c) => {
     await assertNodeDeletable(c);
     return withUndo(c, () => c.engine.removeNode(c.params[0], c.params[1]));
@@ -256,6 +317,17 @@ const ROUTES = [
       const path = await pickAppBundleDialog();
       if (!path) return ok({ canceled: true });
       return ok(await resolveAppBundle(path));
+    } finally {
+      appPickBusy = false;
+    }
+  }],
+  // 播放器节点音频文件选择（与应用选择共用单飞守卫 —— 同时最多一个系统对话框）
+  ['POST', /^\/api\/player\/pick$/, async () => {
+    if (appPickBusy) throw new Error('文件选择窗口已打开，请先完成或取消');
+    appPickBusy = true;
+    try {
+      const path = await pickAudioFileDialog();
+      return ok(path ? { path, name: path.split('/').pop() } : { canceled: true });
     } finally {
       appPickBusy = false;
     }

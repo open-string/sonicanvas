@@ -54,6 +54,8 @@ async function runFakeCore() {
   const sources = new Map(); // key -> params
   const outputs = new Map(); // key -> params
   const records = new Map(); // key -> {file, channels, startedAt}
+  const openGuis = new Set(); // 插件原生编辑器「已开窗」的节点键（plugin.gui.open/close）
+  const midiNotes = []; // midi.note 递送记录（graph.midi 路由命中才收）
   const mutedInputs = new Set(); // device.inputMute / device.control 维护的输入静音设备
   const devState = new Map(); // device.control 维护的音量/静音（`${id}:${scope}` -> {volume, mute}）
   let graph = { nodes: [], edges: [] };
@@ -161,6 +163,7 @@ async function runFakeCore() {
       }
       case 'tap.start':
       case 'capture.start':
+      case 'player.start':
       case 'tone.start':
         sources.set(params.key, params);
         emit({ event: 'log', data: { msg: `${method} ${params.key}` } });
@@ -219,6 +222,30 @@ async function runFakeCore() {
       }
       case 'core.perms':
         respond(id, { mic: 'notDetermined', audioCapture: 'notDetermined' });
+        break;
+      case 'midi.list':
+        respond(id, { devices: [{ id: 777001, name: 'Fake MIDI Keys' }], destinations: [{ id: 888001, name: 'Fake Synth Out' }] });
+        break;
+      case 'midi.note': {
+        // 与真核同语义：graph.midi 路由表按节点键查目标（乐器插件键）
+        const entry = (graph.midi || []).find((m) => m.key === params.key);
+        const delivered = !!(entry && ((entry.targets && entry.targets.length) || (entry.outs && entry.outs.length)));
+        if (delivered) midiNotes.push({ key: params.key, status: params.status, data1: params.data1, data2: params.data2 });
+        respond(id, { delivered });
+        break;
+      }
+      case 'plugin.gui.open':
+        // 假核视角：图里有该键的 plugin 节点 = 实例已加载 → 「窗口已开」；否则按真核报未加载
+        if (!(graph.nodes || []).some((n) => n.key === params.key && n.kind === 'plugin')) {
+          respond(id, null, 'plugin instance not loaded');
+        } else {
+          openGuis.add(params.key);
+          respond(id, { key: params.key, open: true });
+        }
+        break;
+      case 'plugin.gui.close':
+        if (openGuis.delete(params.key)) emit({ event: 'plugin.gui', data: { key: params.key, open: false } });
+        respond(id, { key: params.key, open: false });
         break;
       case 'record.start':
         records.set(params.key, { file: params.file, channels: params.channels || 2, startedAt: Date.now() });

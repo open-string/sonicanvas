@@ -47,6 +47,11 @@
   --kind-recorder: #f04e5e;
   --kind-plugin: #c084fc;
   --kind-output: #f5b64d;
+  --kind-midi: #22d3ee;
+  --flow-midi: #22d3ee;
+  --kind-player: #4ade80;
+  --kind-seq: #22d3ee;
+  --kind-block: #818cf8;
 
   /* meters & controls */
   --lvl-low: #3ddc84;
@@ -132,6 +137,11 @@ html[data-theme="light"] {
   --kind-recorder: #dc2626;
   --kind-plugin: #7c3aed;
   --kind-output: #d97706;
+  --kind-midi: #0891b2;
+  --flow-midi: #0891b2;
+  --kind-player: #16a34a;
+  --kind-seq: #0891b2;
+  --kind-block: #4f46e5;
 
   --lvl-low: #22c55e;
   --lvl-mid: #eab308;
@@ -428,6 +438,8 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .flow-g.line-muted .flow-path { opacity: 0.42; }
 .flow-glow.flow-user { stroke: var(--ok); }
 .flow-glow:is(.flow-vsys, .flow-live) { stroke: var(--flow-sys); }
+/* MIDI 连线：青色（音符流，非音频）——粗细/动画/静音语义与用户线一致 */
+.flow-path.flow-midi, .flow-glow.flow-midi { stroke: var(--flow-midi); }
 .flow-g { transition: opacity 140ms ease; }
 #flow-svg.flow-focus .flow-g:not(.hovered):not(.selected):not(:focus-within) { opacity: 0.22; }
 
@@ -479,10 +491,15 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .card.kind-application { --kind: var(--kind-application); }
 .card.kind-system { --kind: var(--kind-system); }
 .card.kind-device { --kind: var(--kind-output); }
+.card.kind-midi { --kind: var(--kind-midi); }
+.card.kind-player { --kind: var(--kind-player); }
+.card.kind-midiout { --kind: var(--kind-midi); }
+.card.kind-seq { --kind: var(--kind-seq); }
 .pnode.kind-mixer { --kind: var(--kind-mixer); }
 .pnode.kind-filter { --kind: var(--kind-filter); }
 .pnode.kind-recorder { --kind: var(--kind-recorder); }
 .pnode.kind-plugin { --kind: var(--kind-plugin); }
+.pnode.kind-block { --kind: var(--kind-block); }
 
 /* ================= 端口（每声道一个） ================= */
 
@@ -517,6 +534,45 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .ports.compact { display: grid; grid-template-columns: repeat(4, max-content); gap: 5px 7px; }
 .ports.compact .port { gap: 0; }
 .ports.compact .port .pl { display: none; }
+
+/* 播放器文件名行（超长省略；空态弱化） */
+.player-file { font-size: 11px; color: var(--text-2); font-family: var(--mono); margin-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-file.empty { color: var(--text-3); font-family: var(--font); }
+
+/* ---------- MIDI 端口（菱形，青色）与键盘弹奏 ---------- */
+.port-midi .pd { border-radius: 3px; transform: rotate(45deg); border-color: color-mix(in srgb, var(--kind-midi) 75%, var(--overlay)); }
+.port-midi:hover .pd { transform: rotate(45deg) scale(1.3); background: var(--kind-midi); }
+.port-midi.connected .pd { background: color-mix(in srgb, var(--kind-midi) 55%, var(--surface)); border-color: var(--kind-midi); }
+.port-midi .pl { color: var(--kind-midi); }
+.midi-hint { font-size: 10.5px; color: var(--text-3); font-family: var(--mono); line-height: 1.55; margin-top: 6px; }
+.midi-oct { font-family: var(--mono); font-size: 12.5px; color: var(--kind-midi); font-weight: 700; padding: 0 4px; }
+.midi-meta { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+.midi-meta.off { color: var(--kind-output); }
+.card.midi-live { border-color: var(--kind-midi); box-shadow: 0 0 0 3px color-mix(in srgb, var(--kind-midi) 22%, transparent); }
+
+
+/* ---------- 步进音序器（16 步网格，Elektron 手感） ---------- */
+.seq-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 7px; touch-action: none; }
+.seq-step {
+  height: 30px; border-radius: 5px; border: 1px solid var(--line);
+  background: var(--overlay); color: var(--text-3); cursor: pointer;
+  font-family: var(--mono); font-size: 9px; line-height: 1; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  transition: background var(--t-fast), border-color var(--t-fast), transform 80ms ease;
+  user-select: none; -webkit-user-select: none;
+}
+.seq-step:nth-child(4n + 1) { border-color: color-mix(in srgb, var(--text-3) 38%, var(--line)); } /* 每拍首步微加重 */
+.seq-step.on { background: color-mix(in srgb, var(--kind-seq) 40%, var(--surface)); border-color: var(--kind-seq); color: var(--text); font-weight: 600; }
+.seq-step.cur { box-shadow: 0 0 0 2px color-mix(in srgb, var(--kind-seq) 70%, transparent); }
+.seq-step.on.cur { background: var(--kind-seq); color: #04252b; }
+.seq-step.dragging { transform: scale(1.12); z-index: 2; }
+.seq-ctl { display: flex; align-items: center; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.seq-ctl select { padding: 2px 4px; font-size: 11px; }
+.seq-bpm { width: 44px; font-family: var(--mono); font-size: 11.5px; text-align: center; padding: 3px 2px; }
+.seq-gate { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 90px; }
+.seq-gate input[type='range'] { flex: 1; min-width: 56px; }
+.seq-gate .sg-val { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); min-width: 30px; text-align: right; }
+.card.kind-seq { width: 258px; }
 
 /* 节点搜索定位（⌘F） */
 .node-search {

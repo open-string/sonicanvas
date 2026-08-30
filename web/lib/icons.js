@@ -38,6 +38,11 @@ export const ICON = {
   fit: I('<path d="M8.5 3.5H5.5a2 2 0 0 0-2 2v3M15.5 3.5h3a2 2 0 0 1 2 2v3M8.5 20.5H5.5a2 2 0 0 1-2-2v-3M15.5 20.5h3a2 2 0 0 0 2-2v-3"/><rect x="8.7" y="9.2" width="6.6" height="5.6" rx="1.4"/>'),
   layout: I('<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'),
   keyboard: I('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M6 13.5h.01M17.9 13.5h.01M8.5 13.5h7" stroke-width="2.1"/>'),
+  win: I('<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="M3.5 9h17"/><path d="M6.3 6.8h.01M9 6.8h.01" stroke-width="2.3"/>'),
+  play: I('<path d="M8 5.2v13.6L19 12z" fill="currentColor" stroke="none"/>'),
+  piano: I('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 19.5v-15M15 19.5v-15"/><path d="M9 4.5v7.5M15 4.5v7.5" stroke-width="3"/>'),
+  seq: I('<rect x="3" y="4" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="4" width="4" height="4" rx="1"/><rect x="17" y="4" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="3" y="11" width="4" height="4" rx="1"/><rect x="10" y="11" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="17" y="11" width="4" height="4" rx="1"/><path d="M3.5 19.5h17" stroke-width="2.2"/>'),
+  block: I('<rect x="4" y="10.5" width="16" height="9" rx="2"/><path d="M8 10.5V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3.5"/><path d="M4 14.5h16"/>'),
 };
 
 export const kindIcon = {
@@ -45,10 +50,15 @@ export const kindIcon = {
   application: ICON.app,
   system: ICON.globe,
   tone: ICON.wave,
+  midi: ICON.piano,
+  player: ICON.play,
+  seq: ICON.seq,
+  midiout: ICON.cast,
   mixer: ICON.flow,
   filter: ICON.filter,
   recorder: ICON.rec,
   plugin: ICON.knobs,
+  block: ICON.block,
   device: ICON.speaker,
 };
 

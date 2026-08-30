@@ -1,5 +1,131 @@
 # 代码反馈（v10 · 画布交互轮）
 
+> **v14（画布即乐器：SEQ / 自定义 Block · 2026-08-30）**：按 `docs/design-v14-blocks.md`
+> 三步实施后，**用户实测定案：删除第三种「调制线」（LFO/包络跟随/橙色 mod 端口与
+> per-参数连线整体移除）—— 一切皆音频/MIDI**。画布世界观回到两种线。被移除的调制系统
+> 曾完整打通并通过真核 DSP 验证（LFO 颤音包络 14× 开关分层、EnvFollow ducking、自
+> ducking 环收敛不振荡）—— 若 v2 重启该方向，设计与实现要点在 design-v14-blocks.md
+> 第 0/1 节仍完整可循。最终落地两块：
+> - **SEQ**：16 步 ×{on,note}、BPM 30–300、1/4·1/8·1/16、门长 5–100%。时钟 = 音频时钟
+>   （driveMix 采样计数，不飘）；事件落块边界（≤10ms 抖动）。走带状态 `SeqState`
+>   **类引用**跨 mix.set 采纳（与 BiquadState 同款 —— 可变数组绝不跨线程拷贝）；
+>   mix.set 换图后 driveLock 屏障 + flushOrphanSeqs（删节点不留长音），停走/静音的
+>   note-off 扫尾在 driveMix 分支内。路由复用既有 MIDI 管线：targets（乐器实例引用）
+>   在 parseGraph 解析，驱动期零查表零锁；outs 直发 CoreMIDI（栈上 EventList）。
+>   播放位置随 meters 事件（`seq:{key:{step,playing}}`）→ GUI 步进高亮。
+>   GUI：Elektron 手感（单击开关步 / 按住上下拖改音高，⌥ 微调）。
+> - **Block**：多选右键「存为 Block…」（BLOCK_INNER_KINDS 白名单：mixer/filter/plugin/
+>   tone/player/seq；设备/应用/MIDI 设备全局资源禁入，v1 不嵌套）。端口
+>   `deriveBlockPorts` 两线推导（音频入=未被内部喂、音频出=未被内部消费、MIDI 入=
+>   内部乐器无内部喂线合并 1 口扇出）。实例**内嵌定义副本**（删库不坏图，导出 profile
+>   自带）；`expandBlocks` 编译前纯数据展开（`blockId/internalId` 命名空间）—— 核完全
+>   无感知，插件采纳/PDC/MIDI 免费复用；静音 Block 不展开。电平：编译记别名 →
+>   `_pushLevels` 按总线合并到 Block 卡。编辑 v1 = 解散回画布（新 id + 外部线按端口
+>   映射改接，⌘Z 可逆）；`.wwblock` 导入导出（端口重推导不信任外来端口表、重名加序号）。
+> - **存量缺陷顺手修**：node-head 上 Shift 加选永远失效 —— pointerdown 的 preventDefault
+>   并不吞 click（Chromium 实测照发），pointerup 与 click 各 toggle 一次双翻转抵消；
+>   置一次性 headClickConsumed 标记让合成 click 跳过卡片选中分支。
+> - 测试：dsp 12→13（SEQ→Apple DLS 真核出声/停走静音）、后端全量 156 绿（新增 SEQ
+>   参数/路由、Block 存/展开/解散/导入导出；LV2/VST3 未装的 3 项既有跳过）、GUI ALL
+>   PASS（SEQ 卡/Block 全流程断言）；真核冒烟：SEQ→DLS 录音有声、meters 中位 99ms
+>   （p95 101ms）无扰动、参数 PATCH RTT ≤5ms、干净关闭。
+
+> **v13.4（能力补全轮：播放器 / MIDI 补全 / 延迟补偿 / VST3 修活 · 2026-08-30）**：
+> 按「先打通技术能力」路线一次落四块：
+> - **VST3 枚举崩溃根因**（backlog 既有项）：macOS 契约是 `bundleEntry(CFBundleRef)`，
+>   旧实现传 char* 路径 —— DPF 忽略参数侥幸能跑，JUCE 系把它当 CFBundle 解引用整批
+>   SIGTRAP。修传真 CFBundle（bundle 生命周期随模块持有）。Surge/Vital/Krotos 三款
+>   VST3 枚举+实例化探测全通，VST3 效果器可用（乐器仍限 CLAP/AU）。
+> - **延迟补偿（PDC）**：parseGraph 拓扑序累计每节点延迟（插件上报 + 测试钩子
+>   testLatency），汇合点给「快」边挂延迟环对齐（状态跨 mix.set 按边身份采纳）；
+>   渲染循环读穿零分配。dsp 密闭测试：100Hz + 240 采样（π 相位）双路汇合 ——
+>   无补偿反相对消 rms≈0，补偿后同相叠加 ratio≈2×（实测 1.9+，12/12 绿）。
+> - **播放器节点**（kind player，源类）：AVAudioFile 喂饲线程 → ingest 复用 tap 的
+>   重采样/声道适配尾段 → ring。wav/mp3/m4a/flac 全支持；loop/播完 ended 事件回写
+>   on=false；原生文件选择对话框（/api/player/pick，public.audio）。
+>   **实测坑（macOS 26）**：AVAudioFile 恰好 EOF 处 read 直接抛 _GenericObjCError
+>   而非返回 0 帧；且 framePosition 回卷后再读、跨文件对象复用 buffer 都抛同错 ——
+>   EOF 判定按 framePosition>=length 从 catch 里识别，循环改重开文件+重建缓冲。
+>   冒烟：44.1k 单声道文件全链 rms=0.354 精确命中 amp/√2（重采样+声道复制在链上）。
+> - **MIDI 补全**：①CC/弯音/触后透传 —— CLAP 非音符消息转 CLAP_EVENT_MIDI 原始
+>   事件（延音踏板/mod wheel 可用；AU 本就全透传）；②MIDI 输出节点（kind midiout）——
+>   wavway **虚拟 MIDI 源**（MIDISourceCreateWithProtocol，其他 App/DAW 的输入列表
+>   看到「wavway」）+ 硬件 destination 发送（MIDISendEventList，UMP MIDI-1.0）；
+>   路由表 outs 与乐器 targets 并行，键盘/硬件源都可直通输出；自身虚拟源从输入
+>   列表滤掉防自环。冒烟：第二个核进程的 midi.list 看到「wavway」源。
+> - 测试：后端 149→152（播放器全链路 / midiout 虚拟端点 / 目的地列表）、dsp 11→12
+>   （PDC）、GUI ALL PASS；真核冒烟 9 项全过。
+
+> **v13.3（MIDI 支持 · 2026-08-30）**：MIDI 设备节点连乐器插件 + 电脑键盘虚拟 MIDI
+>（用户要求「midi 设备连接到支持的合成器乐器；没有设备时把键盘虚拟为 midi 设备」）：
+> - **图模型**：新 kind `midi`（source，无音频端口，1 个 MIDI 出端口）；连线带 `midi:true`
+>   标记（独立端口编号空间，from/to ch 恒 0）；乐器插件（扫描元数据 `notes`）放行
+>   inChannels=0 并落 `ref.notes` → 卡片出 ♪ 输入端口。校验：midi 线只能 midi→乐器，
+>   音频线不能从 midi 节点拉出；prune/导入导出/成环检测全部照顾 midi 语义。
+> - **核（CoreMIDI）**：MidiManager —— mix.set 附带 `graph.midi` 路由表（midi 节点 →
+>   乐器实例），硬件源按 uniqueID 连 MIDIInputPortCreateWithProtocol(MIDI 1.0)，UMP
+>   channel-voice 词在接收线程解析后按源分发；键盘虚拟源走 RPC `midi.note` 查同一张表。
+>   热插拔（msgObjectAdded/Removed）→ `midi.devices` 事件 → 重同步 + GUI 刷新；
+>   离线设备保留路由，插上自动接通。新 RPC：`midi.list` / `midi.note`。
+> - **音符递送**：CLAP —— 事件列表改 64B 通用槽（param 40B / note 32B 同列），
+>   note-ports 有输入端口的实例 `acceptsNotes`，pendingNotes 双缓冲 swap 在音频线程
+>   转 CLAP_EVENT_NOTE_ON/OFF（port 0，vel/127）；AU —— aumu（乐器，进扫描新增
+>   MusicDevice 类）/aumf 经 MusicDeviceMIDIEvent 在渲染线程块首递送；乐器（aumu）
+>   inCh=0：跳过 input scope 格式/回调（部分 AU 报 InvalidElement）。VST3/LV2 暂不递送。
+> - **GUI**：添加弹层第五页签「MIDI」（键盘虚拟设备恒可用 + 硬件源懒加载）；midi 卡片
+>   （青色，菱形 ♪ 端口）；乐器插件卡输入侧顶部 ♪ 端口；MIDI 连线青色（用户线语义：
+>   双击静音/右键/删除照常）；连线方向归一（从输入端口起拖也成立）。**键盘弹奏模式**：
+>   键盘 MIDI 卡「弹奏」开关 → Ableton 音乐打字布局（A 排白键 W 排黑键，e.code 物理键位
+>   不受输入法影响，Z/X 八度，Esc 退出），捕获阶段拦截无修饰键（Delete/M 不误触画布），
+>   keyup/失焦/退出模式悬留音符全关；octave 徽标 + 快捷键提示行。插件弹层放行乐器
+>   （♪ 徽标 + 青色图标）。
+> - 验证：真核端到端双格式 —— 键盘 MIDI 注入和弦 → **Surge XT（CLAP 合成器）真实出声**
+>   （meters 0→0.017→0，note off 正常衰减）、Apple DLSMusicDevice（aumu）同链路出声；
+>   未知路由键 delivered:false。后端 148→149（midi 列表/建线校验/graph.midi 路由/静音空
+>   路由/键盘注入全链路，假核 midi.list/midi.note）；GUI +2（MIDI 页签与键盘设备上画布）
+>   ALL PASS；plugin.test 乐器用例改断言放行语义。
+> - 已知边界：MIDI 只递送音符开/关（CC/pitch bend 后续）；VST3 乐器暂不支持（本机 VST3
+>   枚举本就全崩，见 backlog）；LV2 无音符递送。
+> - **实测修复（用户反馈「键盘 midi 用不了」）**：链路逐段排查 —— API 注入 delivered:true
+>   但 Vital 电平恒 0；同 daemon 建「无 pluginParams」对照节点即出声 → 根因是 add-3p
+>   把扫描元数据的全部参数默认值（Vital 903 个）灌回实例，而 Vital 的 CLAP default
+>   元数据与真实 init 音色不符（部分标 0），整表下发把琴拍成静音。修：添加插件不再播种
+>   默认值（实例化即出厂状态，与 DAW 一致；卡片滑杆显示回退扫描默认，动过的才落库）。
+>   存量坏节点需删除重加（已为用户原位重建：保位置保连线，验证 C4 电平 0.144 出声）。
+> - **实测修复 2（用户换 Surge XT 后仍无声）**：抓栈发现用户加的是 **AU 版** Surge（弹层 AU
+>   分组在前）——干净节点、delivered:true、AuInstance.processBlock 在跑，仍恒静音；
+>   独立复现（aumu:SgXT:VmbA）成立。根因：AU StreamFormat 的 ASBD 缺
+>   **kAudioFormatFlagIsNonInterleaved**（2 声道 + bytesPerFrame=4 只在非交错下自洽）——
+>   Apple 系 AU（AUBase）宽容按平面处理所以一直没暴露，JUCE 封装的第三方 AU 拒绝矛盾
+>   格式后保持自身缺省，AudioUnitRender 与平面 ABL 对不上 → 渲染恒静音（乐器无声、
+>   效果器等效直通）。修：补该标志（+失败时 WW_PLUGIN_DEBUG 日志）。验证：Surge XT AU
+>   乐器冒烟 0→0.0174→0 出声；Apple DLS 电平改前后一致（0.0066/0.0067）无回归；
+>   全套 149 + GUI 绿。附带修复所有 JUCE 系第三方 AU 效果器。
+
+> **v13.2（插件原生界面 + 触控板缩放 · 2026-08-30）**：
+> - **插件原生编辑器**（用户要求「点击进去展示插件原生设计的界面，可选卡片或原生，卡片功能保留」）：
+>   插件卡片新增「原生界面」按钮（+右键菜单项）→ `POST /nodes/:id/plugin-gui` →
+>   核 `plugin.gui.open/close` → 核进程独立 NSWindow 嵌插件自带视图。两种界面并存 ——
+>   卡片滑杆照常可用。格式覆盖：CLAP（clap.gui 扩展嵌入 + 宿主侧 request_resize）、
+>   AU（CocoaUI 自定义视图，无则 AUGenericView 通用面板 —— 所有 AU 都有原生界面）、
+>   VST3（createView + IPlugView attach + **IComponentHandler**：performEdit 回流
+>   processor 参数队列否则 GUI 拧了听不见，并经 plugin.param 事件 150ms 合并持久化到
+>   pluginParams —— 卡片滑杆同步）；LV2 无 Cocoa UI 生态，明确报「无原生界面」。
+> - **核进程架构**：runCore 的 stdin 命令循环挪后台线程，主线程跑 NSApp(.accessory)
+>   （无 Dock 图标）；无图形会话（SSH/CI）保持旧行为、open 明确报错。
+>   **实测坑：JUCE 系插件（Surge/Vital，CLAP/VST3 生态大头）把「消息线程」锁定为首次
+>   实例化线程** —— 实例建在控制线程时 guiCreate 的 MessageManagerLock 与控制线程的
+>   main.sync 互等死锁（sample 抓栈实锤）。修：有图形会话时实例创建/最终释放全部路由
+>   AppKit 主线程（与 DAW 宿主一致）。窗口关闭/节点删除/换插件联动（reconcile → 主线程
+>   sync 收敛窗口 + plugin.gui 事件 → SSE ambient → 按钮复位）。
+> - **触控板缩放降灵敏**：bindZoomWheel 旧实现每个 wheel 事件固定 ±10%（捏合每秒几十个
+>   小 delta 事件 → 一捏冲顶）；改 exp(-ΔY·0.0035) 比例步长（捏合平滑微步、单齿滚轮仍
+>   ±10%），setZoom 舍入 1%→0.1%（低倍率端 1% 舍入会整段吞掉乘法微步）。
+> - 验证：真核冒烟双格式（Apple AU AUBandpass + Surge XT Effects CLAP）：开窗/幂等重开/
+>   关窗事件回流/未加载报错/删节点自动关窗全过；后端 147→148（plugin-gui 全链路 +
+>   非插件节点/未知节点拒绝，假核 plugin.gui.open/close + 事件）；GUI ALL PASS。
+>   已知：本机三款 VST3 枚举 SIGTRAP 为既有问题（HEAD 复现，见 backlog）。
+
 > **v13.1（应用真实图标 · 2026-08-29）**：应用节点卡片左上角与添加弹层应用行显示真实 .app 图标
 >（用户要求「每个卡片左上角加应用图标」）：
 > - **数据链路**：核 `collectAudioProcesses` 补发 `bundle`（NSRunningApplication.bundleURL.path，

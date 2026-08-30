@@ -385,3 +385,248 @@ test('tone 信号发生器节点：播放开关端到端（tone.start 端点 →
   const profile = (await api('GET', `/api/profiles/${p.id}`));
   assert.equal(profile.edges.length, 1, '停止（off）不移除节点与连线 —— 静音待命');
 });
+
+test('插件原生界面：plugin-gui open/close 全链路 + 未加载/非插件节点报错', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Plugin GUI', active: true });
+  const plug = await api('POST', `/api/profiles/${p.id}/nodes`, {
+    kind: 'plugin', plugin: { format: 'clap', path: '/tmp/fake.clap', id: 'fake.gain' },
+  });
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
+  await new Promise((r) => setTimeout(r, 500)); // 等 mix.set 落图（假核以图内为准判「实例已加载」）
+
+  // open → 假核受理；close → 假核发 plugin.gui 事件（控制面转 SSE ambient，此处只验证 API 面）
+  const opened = await api('POST', `/api/profiles/${p.id}/nodes/${plug.id}/plugin-gui`, { open: true });
+  assert.equal(opened.open, true);
+  const closed = await api('POST', `/api/profiles/${p.id}/nodes/${plug.id}/plugin-gui`, { open: false });
+  assert.equal(closed.open, false);
+
+  // 非插件节点 → 明确拒绝
+  await assert.rejects(() => api('POST', `/api/profiles/${p.id}/nodes/${mix.id}/plugin-gui`, { open: true }), /not a plugin node/);
+  // 不存在的节点 → not found
+  await assert.rejects(() => api('POST', `/api/profiles/${p.id}/nodes/nd_nope/plugin-gui`, { open: true }), /node not found/);
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('MIDI：键盘虚拟设备 → 乐器插件全链路（列表/建线校验/graph.midi 路由/键盘注入）', async () => {
+  // 硬件源列表（假核提供一台）
+  const midi = await api('GET', '/api/midi');
+  assert.ok(midi.devices.some((d) => d.name === 'Fake MIDI Keys'), 'CoreMIDI 源列表');
+
+  const p = await api('POST', '/api/profiles', { name: 'MIDI Rig', active: true });
+  const kb = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'midi', virtual: true });
+  assert.equal(kb.ref.id, 'keyboard');
+  const synth = await api('POST', `/api/profiles/${p.id}/nodes`, {
+    kind: 'plugin', plugin: { format: 'clap', path: '/tmp/fake.clap', id: 'fake.synth', inChannels: 0, notes: true },
+  });
+  assert.equal(synth.inChannels, 0, '乐器插件：无音频输入端口');
+  assert.equal(synth.ref.notes, true);
+  const fx = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
+
+  // MIDI 连线校验：接入非乐器节点拒绝；接入乐器成功（midi 标记落库）
+  await assert.rejects(
+    () => api('POST', `/api/profiles/${p.id}/edges`, { from: { node: kb.id, ch: 0 }, to: { node: fx.id, ch: 0 }, midi: true }),
+    /不接收 MIDI/);
+  const edge = await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: kb.id, ch: 0 }, to: { node: synth.id, ch: 0 }, midi: true });
+  assert.equal(edge.midi, true);
+  // 普通音频线不能从 midi 节点拉出
+  await assert.rejects(
+    () => api('POST', `/api/profiles/${p.id}/edges`, { from: { node: kb.id, ch: 0 }, to: { node: fx.id, ch: 0 } }),
+    /MIDI|输出端口/);
+
+  await new Promise((r) => setTimeout(r, 500)); // 等 mix.set 带 graph.midi 落到假核
+
+  // 键盘注入：路由命中（合成器在 targets 里）
+  const hit = await api('POST', '/api/midi/keys', { nodeId: kb.id, note: 60, on: true, velocity: 96 });
+  assert.equal(hit.delivered, true, '音符送达乐器路由');
+  // 静音 midi 节点 = 空路由 → 注入不送达
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${kb.id}`, { muted: true });
+  await new Promise((r) => setTimeout(r, 400));
+  const miss = await api('POST', '/api/midi/keys', { nodeId: kb.id, note: 60, on: false });
+  assert.equal(miss.delivered, false, '静音后路由为空');
+  // 非 midi 节点 / 未知节点：明确报错
+  await assert.rejects(() => api('POST', '/api/midi/keys', { nodeId: fx.id, note: 60 }), /midi node not found/);
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('播放器节点：file+on → player.start 端点 → 电平流；播完/停止收敛', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Player', active: true });
+  const pl = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'player' });
+  assert.equal(pl.params.on, false);
+  const out = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: pl.id, ch: 0 }, to: { node: out.id, ch: 0 } });
+
+  // 无文件不可播放（引擎拒绝 on）
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${pl.id}`, { on: true });
+  let snap = await api('GET', `/api/profiles/${p.id}`);
+  assert.equal(snap.nodes.find((n) => n.id === pl.id).params.on, false, '无文件 on 被拒');
+
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${pl.id}`, { file: '/tmp/fake-song.mp3' });
+  snap = await api('GET', `/api/profiles/${p.id}`);
+  assert.equal(snap.nodes.find((n) => n.id === pl.id).ref.name, 'fake-song.mp3', '卡片标题跟随文件名');
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${pl.id}`, { on: true, loop: true });
+  await new Promise((r) => setTimeout(r, 700));
+  const tap = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tap.nodes[pl.id].out > 0.05, `播放中源电平 out=${tap.nodes[pl.id].out}`);
+  assert.ok(tap.nodes[out.id].in > 0.05, '下游收到流');
+
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${pl.id}`, { on: false });
+  await new Promise((r) => setTimeout(r, 600));
+  const tap2 = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.equal(tap2.nodes[pl.id].out, 0, '停止后静音');
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('SEQ：音序器节点（参数/单步 PATCH/MIDI 线/编译负载/目标路由）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Seq Rig', active: true });
+  const seq = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'seq', bpm: 140 });
+  assert.equal(seq.channels, 0, 'SEQ 无音频端口');
+  assert.equal(seq.params.steps.length, 16);
+  assert.equal(seq.params.bpm, 140);
+  const synth = await api('POST', `/api/profiles/${p.id}/nodes`, {
+    kind: 'plugin', plugin: { format: 'clap', path: '/tmp/fake.clap', id: 'fake.synth', inChannels: 0, notes: true },
+  });
+  const mo = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'midiout', virtual: true });
+
+  // MIDI 线：seq → 乐器 / seq → midiout；音频线从 seq 拉出被拒
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: seq.id, ch: 0 }, to: { node: synth.id, ch: 0 }, midi: true });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: seq.id, ch: 0 }, to: { node: mo.id, ch: 0 }, midi: true });
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
+  await assert.rejects(
+    () => api('POST', `/api/profiles/${p.id}/edges`, { from: { node: seq.id, ch: 0 }, to: { node: mix.id, ch: 0 } }),
+    /MIDI|输出端口/);
+
+  // 单步 PATCH + 走带参数
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { step: { i: 0, on: true, note: 64 } });
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { step: { i: 3, on: true } });
+  await assert.rejects(() => api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { step: { i: 16, on: true } }), /out of range/);
+  await assert.rejects(() => api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { division: 3 }), /division/);
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { playing: true, gate: 0.5, division: 2 });
+  const snap = (await api('GET', `/api/profiles/${p.id}`)).nodes.find((n) => n.id === seq.id);
+  assert.equal(snap.params.steps[0].note, 64);
+  assert.equal(snap.params.steps[3].on, true);
+  assert.equal(snap.params.playing, true);
+
+  // 编译负载：seq 节点带 steps/走带 + 目标（乐器键 + midiout 出口）
+  const { graph } = server.hardware.compileGraph();
+  const sq = graph.nodes.find((n) => n.key === seq.id);
+  assert.equal(sq.kind, 'seq');
+  assert.equal(sq.seq.playing, true);
+  assert.equal(sq.seq.bpm, 140);
+  assert.equal(sq.seq.division, 2);
+  assert.deepEqual(sq.seq.steps[0], [1, 64]);
+  assert.deepEqual(sq.seqTargets, [synth.id]);
+  assert.deepEqual(sq.seqOuts, ['virtual']);
+
+  // 静音 seq：playing 编译为 false + 路由清空
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${seq.id}`, { muted: true });
+  const sq2 = server.hardware.compileGraph().graph.nodes.find((n) => n.key === seq.id);
+  assert.equal(sq2.seq.playing, false);
+  assert.deepEqual(sq2.seqTargets, []);
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('Block：存块/端口推导/实例化/编译期展开/解散', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Block Rig', active: true });
+  // 内部子图：tone → filter（filter 出口未内部消费 → 音频出；tone 无入口 → 无音频入）
+  const tone = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'tone', on: true, x: 100, y: 100 });
+  const flt = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'filter', filterType: 'lowpass', x: 400, y: 100 });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: tone.id, ch: 0 }, to: { node: flt.id, ch: 0 } });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: tone.id, ch: 1 }, to: { node: flt.id, ch: 1 } });
+
+  // 设备节点不能入块
+  const dev = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' } });
+  await assert.rejects(
+    () => api('POST', '/api/blocks', { profileId: p.id, nodeIds: [tone.id, dev.id], name: 'Bad' }),
+    /不能进入 Block/);
+
+  // 存块：端口自动推导（音频入 0 —— tone 无入口、filter 入口被内部喂；音频出 = filter 2 声道）
+  const def = await api('POST', '/api/blocks', { profileId: p.id, nodeIds: [tone.id, flt.id], name: 'Tone LP' });
+  assert.equal(def.inputs.length, 0);
+  assert.equal(def.outputs.length, 2);
+  const list = await api('GET', '/api/blocks');
+  assert.ok(list.some((b) => b.id === def.id && b.name === 'Tone LP'));
+
+  // 实例化（blockId → 内嵌定义副本）：0 入 2 出的处理节点
+  const inst = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'block', blockId: def.id, x: 60, y: 400 });
+  assert.equal(inst.kind, 'block');
+  assert.equal(inst.inChannels, 0);
+  assert.equal(inst.channels, 2);
+  assert.ok(inst.block.nodes.length === 2, '定义内嵌（自包含）');
+  // 外部线：block 出口 → mixer
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: inst.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
+
+  // 编译期展开：核图里没有 block 节点，只有命名空间化的内部节点 + 改接的外部边
+  const { graph, needSources } = server.hardware.compileGraph();
+  assert.ok(!graph.nodes.some((n) => n.kind === 'block'), '核完全无感知');
+  const nsTone = graph.nodes.find((n) => n.key === `${inst.id}/${def.nodes[0].id}`);
+  const nsFlt = graph.nodes.find((n) => n.key === `${inst.id}/${def.nodes[1].id}`);
+  assert.ok(nsTone && nsTone.kind === 'source', '内部 tone 展开为源节点');
+  assert.ok(nsFlt && nsFlt.kind === 'filter', '内部 filter 展开');
+  assert.ok(needSources.has(nsTone.key), '内部 tone 端点按命名空间键启动');
+  assert.ok(graph.edges.some((e) => e.from.node === nsTone.key && e.to.node === nsFlt.key), '内部线');
+  assert.ok(graph.edges.some((e) => e.from.node === nsFlt.key && e.to.node === mix.id), '外部线按出口映射改接内部 filter');
+
+  // 静音 Block：不展开（内部端点全停、外部线落空）
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${inst.id}`, { muted: true });
+  const g2 = server.hardware.compileGraph().graph;
+  assert.ok(!g2.nodes.some((n) => n.key.startsWith(`${inst.id}/`)), '静音 Block 不展开');
+  await api('PATCH', `/api/profiles/${p.id}/nodes/${inst.id}`, { muted: false });
+
+  // 电平别名合并：内部出口节点的电平写到 Block 卡（真流经假核 meters 传播）
+  await new Promise((r) => setTimeout(r, 900));
+  const tap = await api('GET', `/api/audio/tap/${p.id}`);
+  assert.ok(tap.nodes[inst.id].out > 0.05, `Block 卡出口电平 = 内部 filter 电平（${tap.nodes[inst.id].out}）`);
+
+  // 删库不坏图（实例自包含）
+  await api('DELETE', `/api/blocks/${def.id}`);
+  const g3 = server.hardware.compileGraph().graph;
+  assert.ok(g3.nodes.some((n) => n.key.startsWith(`${inst.id}/`)), '删库后实例照常展开');
+
+  // 解散：内部节点回画布（新 id），外部线改接内部 filter
+  const dis = await api('POST', `/api/profiles/${p.id}/nodes/${inst.id}/dissolve`, {});
+  assert.equal(dis.nodes.length, 2);
+  const snap = await api('GET', `/api/profiles/${p.id}`);
+  assert.ok(!snap.nodes.some((n) => n.id === inst.id), 'Block 节点已移除');
+  const backTone = snap.nodes.filter((n) => n.kind === 'tone');
+  assert.equal(backTone.length, 2, '解散出第二个 tone（原 tone 仍在画布）');
+  const newFlt = snap.nodes.find((n) => n.kind === 'filter' && n.id !== flt.id);
+  assert.ok(snap.edges.some((e) => e.from.node === newFlt.id && e.to.node === mix.id), '外部线改接解散出的 filter');
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('Block：导出/导入（.wwblock 载荷；端口重推导 + 重名加序号）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'Block IO', active: false });
+  const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
+  const def = await api('POST', '/api/blocks', { profileId: p.id, nodeIds: [mix.id], name: 'IO Blk' });
+  assert.equal(def.inputs.length, 2, 'mixer 2 入');
+  assert.equal(def.outputs.length, 1, 'mixer 1 出');
+  const res = await fetch(`${base}/api/blocks/${def.id}/export`);
+  const payload = await res.json();
+  assert.equal(payload.kind, 'block');
+  assert.equal(payload.block.name, 'IO Blk');
+  const imported = await api('POST', '/api/blocks/import', { block: payload.block });
+  assert.equal(imported.name, 'IO Blk 2', '重名加序号');
+  assert.equal(imported.inputs.length, 2, '端口重推导');
+  // 非法内部 kind 拒绝
+  await assert.rejects(
+    () => api('POST', '/api/blocks/import', { block: { name: 'X', nodes: [{ id: 'a', kind: 'device' }], edges: [] } }),
+    /不允许/);
+  await api('DELETE', `/api/blocks/${def.id}`);
+  await api('DELETE', `/api/blocks/${imported.id}`);
+  await api('DELETE', `/api/profiles/${p.id}`);
+});
+
+test('MIDI 输出：键盘 → wavway 虚拟端点（graph.midi.outs 路由 + 注入送达）', async () => {
+  const p = await api('POST', '/api/profiles', { name: 'MIDI Out', active: true });
+  const kb = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'midi', virtual: true });
+  const mo = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'midiout', virtual: true });
+  assert.equal(mo.ref.id, 'virtual');
+  const midi = await api('GET', '/api/midi');
+  assert.ok(midi.destinations.some((d) => d.name === 'Fake Synth Out'), '目的地列表');
+  await api('POST', `/api/profiles/${p.id}/edges`, { from: { node: kb.id, ch: 0 }, to: { node: mo.id, ch: 0 }, midi: true });
+  await new Promise((r) => setTimeout(r, 500));
+  const hit = await api('POST', '/api/midi/keys', { nodeId: kb.id, note: 64, on: true });
+  assert.equal(hit.delivered, true, '仅接 midiout 也算送达（outs 路由）');
+  await api('DELETE', `/api/profiles/${p.id}`);
+});

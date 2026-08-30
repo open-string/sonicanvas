@@ -12,7 +12,9 @@
 //   · 通道配置：kAudioUnitProperty_SupportedNumChannels 里选最优（优先 2/2 立体声），
 //     StreamFormat 按选定通道数显式设置（Float32/48k/非交错）。
 
+import AppKit
 import AudioToolbox
+import CoreAudioKit
 import Foundation
 
 
@@ -39,6 +41,10 @@ final class AuInstance: @unchecked Sendable {
     private var paramMeta: [UInt32: (min: Double, max: Double)] = [:]
     private var paramValues: [UInt32: Double] = [:]
     private let paramLock = NSLock()
+    let acceptsNotesFlag: Bool // aumu（乐器）/ aumf（音乐效果）：可接收 MIDI 音符
+    // 待递送音符（MIDI/键盘线程写，音频线程 swap 排空后经 MusicDeviceMIDIEvent 递送）
+    private var pendingNotes: [(status: UInt8, data1: UInt8, data2: UInt8)] = []
+    private var noteScratch: [(status: UInt8, data1: UInt8, data2: UInt8)] = []
 
     // 渲染 scratch：非交错 AudioBufferList（in/out 各一）+ 平面存储
     private let ablInStorage: UnsafeMutableRawPointer // 回调侧输入列表（count = inChannels）
@@ -54,6 +60,8 @@ final class AuInstance: @unchecked Sendable {
         guard parts.count == 3 else { throw CoreError.plugin("AU 身份非法: \(auID)") }
         let type = fourCCValue(parts[0]), sub = fourCCValue(parts[1]), mfr = fourCCValue(parts[2])
         guard type != 0, sub != 0 else { throw CoreError.plugin("AU 4CC 非法: \(auID)") }
+        let isInstrument = parts[0] == "aumu" // 乐器：无音频输入总线，声音由 MIDI 驱动
+        self.acceptsNotesFlag = isInstrument || parts[0] == "aumf"
         // 必须与 acquire 里的 pluginIdentity(...) 逐字符一致，否则缓存命中恒 false、
         // 每次 mix.set（含调参去抖）都重建 AU 实例 —— 混响尾清零 + 可听爆音。
         self.identity = pluginIdentity(format: "au", path: "", pluginID: auID)
@@ -77,8 +85,9 @@ final class AuInstance: @unchecked Sendable {
         }
         self.unit = inst
 
-        // 通道配置：SupportedNumChannels 选最优（优先 2/2；-1 = 任意）
-        var inCh = 2, outCh = 2
+        // 通道配置：SupportedNumChannels 选最优（优先 2/2；-1 = 任意）。
+        // 乐器（aumu）无音频输入总线：inCh 恒 0，只挑输出通道（优先立体声）。
+        var inCh = isInstrument ? 0 : 2, outCh = 2
         var found = false
         var infoSize = UInt32(0)
         if AudioUnitGetPropertyInfo(inst, kAudioUnitProperty_SupportedNumChannels, kAudioUnitScope_Global, 0, &infoSize, nil) == noErr,
@@ -90,7 +99,11 @@ final class AuInstance: @unchecked Sendable {
                 for info in chans {
                     let ic = info.inChannels < 0 ? 2 : Int(info.inChannels)
                     let oc = info.outChannels < 0 ? 2 : Int(info.outChannels)
-                    if ic >= 1, oc >= 1, ic <= kAuMaxChannels, oc <= kAuMaxChannels {
+                    if isInstrument {
+                        guard oc >= 1, oc <= kAuMaxChannels else { continue }
+                        if oc == 2 { outCh = 2; found = true; break }
+                        if !found { outCh = oc; found = true }
+                    } else if ic >= 1, oc >= 1, ic <= kAuMaxChannels, oc <= kAuMaxChannels {
                         if ic == 2 && oc == 2 { inCh = 2; outCh = 2; found = true; break }
                         if !found || ic > inCh { inCh = ic; outCh = oc; found = true }
                     }
@@ -108,22 +121,32 @@ final class AuInstance: @unchecked Sendable {
         planeOut = UnsafeMutablePointer<Float32>.allocate(capacity: kAuMaxChannels * kAuMaxFrames)
         planeIn.initialize(repeating: 0, count: kAuMaxChannels * kAuMaxFrames)
         planeOut.initialize(repeating: 0, count: kAuMaxChannels * kAuMaxFrames)
-        AuInstance.configureABL(ablInStorage.assumingMemoryBound(to: AudioBufferList.self), channels: inCh, plane: planeIn)
+        AuInstance.configureABL(ablInStorage.assumingMemoryBound(to: AudioBufferList.self), channels: max(1, inCh), plane: planeIn)
         AuInstance.configureABL(ablOutStorage.assumingMemoryBound(to: AudioBufferList.self), channels: outCh, plane: planeOut)
-        for (scope, ch) in [(kAudioUnitScope_Input, inCh), (kAudioUnitScope_Output, outCh)] {
+        // 乐器无输入总线：input scope 的格式/回调都不能设（部分 AU 会报 kAudioUnitErr_InvalidElement）。
+        // 格式必须带 NonInterleaved：ABL 是每声道独立 buffer（平面），bytesPerFrame=4 只在
+        // 非交错语义下自洽。旧 ASBD 缺该标志 —— Apple 系 AU（AUBase）宽容地按平面处理，
+        // JUCE 封装的第三方 AU（Surge/Vital 等）拒绝矛盾格式后保持自身缺省，AudioUnitRender
+        // 与我们的平面 ABL 对不上 → 恒渲染静音（实测 Surge XT AU 乐器无声的根因）。
+        for (scope, ch) in (inCh > 0 ? [(kAudioUnitScope_Input, inCh), (kAudioUnitScope_Output, outCh)] : [(kAudioUnitScope_Output, outCh)]) {
             var asbd = AudioStreamBasicDescription(
                 mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
-                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
                 mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
                 mChannelsPerFrame: UInt32(ch), mBitsPerChannel: 32, mReserved: 0)
-            AudioUnitSetProperty(inst, kAudioUnitProperty_StreamFormat, scope, 0, &asbd, UInt32(MemoryLayout<AudioStreamBasicDescription>.size))
+            let st = AudioUnitSetProperty(inst, kAudioUnitProperty_StreamFormat, scope, 0, &asbd, UInt32(MemoryLayout<AudioStreamBasicDescription>.size))
+            if st != noErr, getenv("WW_PLUGIN_DEBUG") != nil {
+                FileHandle.standardError.write("[au] set format scope=\(scope) ch=\(ch) -> \(st)\n".data(using: .utf8)!)
+            }
         }
         var maxFrames = UInt32(kAuMaxFrames)
         AudioUnitSetProperty(inst, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames, UInt32(MemoryLayout<UInt32>.size))
 
         selfOpaque = UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque())
-        var cbStruct = AURenderCallbackStruct(inputProc: AuInstance.inputCallback, inputProcRefCon: UnsafeMutableRawPointer(mutating: selfOpaque))
-        AudioUnitSetProperty(inst, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cbStruct, UInt32(MemoryLayout<AURenderCallbackStruct>.size))
+        if inCh > 0 {
+            var cbStruct = AURenderCallbackStruct(inputProc: AuInstance.inputCallback, inputProcRefCon: UnsafeMutableRawPointer(mutating: selfOpaque))
+            AudioUnitSetProperty(inst, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cbStruct, UInt32(MemoryLayout<AURenderCallbackStruct>.size))
+        }
 
         guard AudioUnitInitialize(inst) == noErr else {
             AudioComponentInstanceDispose(inst)
@@ -208,6 +231,17 @@ final class AuInstance: @unchecked Sendable {
             bypassCopy(inBuf, inCh, outBuf, outCh, frames, gain)
             return
         }
+        // 音符递送（乐器/音乐效果）：swap 排空（弹奏热路径零稳态分配），offset 0 = 块首生效。
+        // MusicDeviceMIDIEvent 在渲染线程调用是合法姿势（AU 内部按 offsetFrame 调度）。
+        if acceptsNotesFlag {
+            paramLock.lock()
+            if !pendingNotes.isEmpty { swap(&pendingNotes, &noteScratch) }
+            paramLock.unlock()
+            if !noteScratch.isEmpty {
+                for ev in noteScratch { MusicDeviceMIDIEvent(inst, UInt32(ev.status), UInt32(ev.data1), UInt32(ev.data2), 0) }
+                noteScratch.removeAll(keepingCapacity: true)
+            }
+        }
         let outABL = ablOutStorage.assumingMemoryBound(to: AudioBufferList.self)
         let outList = UnsafeMutableAudioBufferListPointer(outABL)
         var offset = 0
@@ -270,7 +304,59 @@ final class AuInstance: @unchecked Sendable {
     }
 }
 
-extension AuInstance: GraphPluginInstance {}
+/// AUCocoaUIBase 的选择器声明（AudioUnit SDK 的 ObjC 协议未导入 Swift）：只为让
+/// AnyObject 动态派发认识 `uiViewForAudioUnit:withSize:` —— 不要求工厂类形式遵从本协议。
+@objc private protocol WWAUCocoaUIBase {
+    @objc(uiViewForAudioUnit:withSize:)
+    func uiView(forAudioUnit au: AudioUnit, withSize size: NSSize) -> NSView?
+}
+
+extension AuInstance: GraphPluginInstance {
+    var acceptsNotes: Bool { acceptsNotesFlag }
+
+    /// MIDI/键盘/控制线程：音符事件入队（音频线程 processBlock 首部递送）。
+    func queueNotes(_ events: [(status: UInt8, data1: UInt8, data2: UInt8)]) {
+        guard acceptsNotesFlag, unit != nil else { return }
+        paramLock.lock()
+        pendingNotes.append(contentsOf: events)
+        if pendingNotes.count > 512 { pendingNotes.removeFirst(pendingNotes.count - 512) } // 失控保护
+        paramLock.unlock()
+    }
+
+    /// 主线程：自定义 Cocoa 视图（kAudioUnitProperty_CocoaUI：bundle + 工厂类）优先，
+    /// 没有则回退 CoreAudioKit 通用参数面板（AUGenericView —— 所有 AU 都有原生界面）。
+    /// AU 参数线程安全（GUI 直接 AudioUnitSetParameter），无需宿主转发即可听。
+    func createEditorView() -> NSView? {
+        guard let unit else { return nil }
+        if let custom = Self.customCocoaView(unit: unit) { return custom }
+        let generic = AUGenericView(audioUnit: unit)
+        generic.showsExpertParameters = true
+        if generic.frame.width < 360 || generic.frame.height < 160 {
+            generic.setFrameSize(NSSize(width: max(420, generic.frame.width), height: max(240, generic.frame.height)))
+        }
+        return generic
+    }
+
+    private static func customCocoaView(unit: AudioUnit) -> NSView? {
+        var size: UInt32 = 0
+        var writable: DarwinBoolean = false
+        guard AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, &size, &writable) == noErr,
+              size >= UInt32(MemoryLayout<AudioUnitCocoaViewInfo>.size) else { return nil }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioUnitCocoaViewInfo>.alignment)
+        defer { raw.deallocate() }
+        var sz = size
+        guard AudioUnitGetProperty(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, raw, &sz) == noErr else { return nil }
+        // AudioUnitCocoaViewInfo{ CFURLRef bundle; CFStringRef classes[1] }（Copy 语义：取回即持有）
+        let bundleURL = raw.load(as: Unmanaged<CFURL>.self).takeRetainedValue() as URL
+        let className = raw.load(fromByteOffset: MemoryLayout<UnsafeRawPointer>.stride, as: Unmanaged<CFString>.self).takeRetainedValue() as String
+        guard let bundle = Bundle(url: bundleURL), bundle.load(),
+              let factoryClass = bundle.classNamed(className) as? NSObject.Type else { return nil }
+        let factory = factoryClass.init()
+        let sel = #selector(WWAUCocoaUIBase.uiView(forAudioUnit:withSize:))
+        guard factory.responds(to: sel) else { return nil }
+        return (factory as AnyObject).uiView?(forAudioUnit: unit, withSize: NSSize(width: 640, height: 400))
+    }
+}
 
 
 // MARK: - 探测（plugin-probe 子进程内执行）
@@ -300,6 +386,7 @@ enum AuProbe {
             "inChannels": inst.inChannels,
             "outChannels": inst.outChannels,
             "latency": inst.latency,
+            "notes": inst.acceptsNotesFlag, // 乐器/音乐效果：可接 MIDI 连线
         ]
         if withParams, let unit = inst.unit {
             let params = readParams(unit: unit)

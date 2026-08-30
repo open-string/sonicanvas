@@ -88,12 +88,15 @@ test('createNode(plugin)：端口来自插件元数据，ref 记 path+pluginId',
   assert.notEqual(n.id, n2.id);
 });
 
-test('createNode(plugin)：缺 format/path/id 与乐器（0 输入）被拒绝', () => {
+test('createNode(plugin)：缺 format/path/id 被拒绝；乐器（0 输入）随 MIDI 支持放行', () => {
   assert.throws(() => createNode({ kind: 'plugin' }), /format/);
   assert.throws(() => createNode({ kind: 'plugin', plugin: { path: '/x.clap' } }), /format/); // v4：format 必填
   assert.throws(() => createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, format: undefined } }), /format/);
   assert.throws(() => createNode({ kind: 'plugin', plugin: { format: 'clap', path: '/x.clap' } }), /plugin \{path/);
-  assert.throws(() => createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, inChannels: 0 } }), /乐器/);
+  // 乐器插件（合成器：无音频输入、收音符）：inChannels=0 + ref.notes（MIDI 端口凭据）
+  const inst = createNode({ kind: 'plugin', plugin: { ...FAKE_PLUGIN, inChannels: 0, notes: true } });
+  assert.equal(inst.inChannels, 0);
+  assert.equal(inst.ref.notes, true);
 });
 
 test('createNode(plugin)：AU 无需 path，ref 记格式身份；未知格式拒绝', () => {

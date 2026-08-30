@@ -251,7 +251,20 @@ await page.waitForTimeout(300);
 await page.click('.fab');
 await page.waitForTimeout(400);
 const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
-ok('[弹层] 四分类页签（物理设备/虚拟声卡/应用/插件）', tabs.length === 4 && tabs.join().includes('Physical') && tabs.join().includes('Virtual'), tabs.join('|'));
+ok('[弹层] 五分类页签（物理设备/虚拟声卡/应用/插件/MIDI）', tabs.length === 5 && tabs.join().includes('Physical') && tabs.join().includes('MIDI'), tabs.join('|'));
+
+/* ---- MIDI tab：键盘虚拟设备 + 假硬件源 + 上画布 ---- */
+await page.click('.seg [data-action="add-tab"][data-tab="midi"]');
+await page.waitForTimeout(500); // 硬件源懒加载（fetchMidiDevices → 原地刷新）
+const midiRows = (await page.locator('.pop-item .pi-name').allTextContents()).join(',');
+ok('[MIDI] 键盘虚拟设备 + 硬件源列表', midiRows.includes('Keyboard MIDI') && midiRows.includes('Fake MIDI Keys'), midiRows);
+await page.click('[data-action="add-midi"][data-virtual="1"]');
+await page.waitForTimeout(800);
+ok('[MIDI] 键盘 MIDI 节点上画布（MIDI 出端口 + 弹奏按钮）',
+  (await page.locator('.card.kind-midi').count()) === 1
+  && (await page.locator('.card.kind-midi .port-midi').count()) === 1
+  && (await page.locator('[data-action="midi-play"]').count()) === 1);
+
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(300);
 const pluginNames = await page.locator('.pop-item .pi-name').allTextContents();
@@ -270,7 +283,7 @@ const vst3Row = page.locator('[data-action="add-3p"][data-format="vst3"]');
 ok('[插件] VST3 插件行', (await vst3Row.count()) === 1 && (await vst3Row.innerText()).includes('Fake VST3 Reverb'));
 ok('[插件] LV2 空组提示', /No LV2 plugins found/.test((await page.locator('.pop-empty').allTextContents()).join(' ')));
 ok('[插件] 乐器（0 输入）被隐藏', !(await page.locator('[data-action="add-3p"]').allTextContents()).join('').includes('Synth'));
-ok('[插件] 乐器隐藏计数提示', /1 instrument/.test((await page.locator('.pop-hint').allTextContents()).join(' ')));
+ok('[插件] 隐藏计数提示（无输入且无 MIDI 的异类）', /1 plugins hidden/.test((await page.locator('.pop-hint').allTextContents()).join(' ')));
 await clapRow.click();
 await page.waitForTimeout(900);
 const plugCard = await page.locator('.pnode.kind-plugin').count();
@@ -1162,6 +1175,109 @@ await openWith({ lang: 'zh', theme: 'dark' });
   ok('[标题栏] 44px 统一高度', bar.h === '44px', bar.h);
   ok('[标题栏] brand 与右侧按钮同行（单行布局）', bar.overlap === true); // 44px 下不同高元素 top 天然有差 → 改判垂直区间重叠
   ok('[标题栏] 浏览器模式无红绿灯留位', bar.padL === '16px', bar.padL);
+}
+
+/* ---- v14 SEQ：音序器上画布 + 步进开关 + 走带控制 ---- */
+{
+  await page.click('.fab');
+  await page.waitForTimeout(300);
+  await page.click('.seg [data-action="add-tab"][data-tab="midi"]');
+  await page.waitForTimeout(500);
+  ok('[SEQ] MIDI tab 有音序器行', (await page.locator('.pop-item .pi-name').allTextContents()).join(',').includes('音序器'));
+  await page.click('[data-action="add-plugin"][data-kind="seq"]');
+  await page.waitForTimeout(700);
+  ok('[SEQ] 音序器卡片（16 步网格 + MIDI 出端口 + 走带控制）',
+    (await page.locator('.card.kind-seq').count()) === 1
+    && (await page.locator('.card.kind-seq .seq-step').count()) === 16
+    && (await page.locator('.card.kind-seq .port-midi[data-dir="out"]').count()) === 1
+    && (await page.locator('.card.kind-seq [data-action="seq-play"]').count()) === 1
+    && (await page.locator('.card.kind-seq .seq-bpm').count()) === 1);
+  // 单击步进开关 → PATCH 落库（step 合并语义）
+  await page.click('.card.kind-seq .seq-step[data-i="2"]');
+  await page.waitForTimeout(700);
+  const seqState = await page.evaluate(async () => {
+    const r = await fetch('/api/profiles').then((x) => x.json());
+    const p = r.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'seq'));
+    const n = p.nodes.find((x) => x.kind === 'seq');
+    return { on: n.params.steps[2].on, others: n.params.steps.filter((s) => s.on).length };
+  });
+  ok('[SEQ] 单击步进开关落库', seqState.on === true && seqState.others === 1, JSON.stringify(seqState));
+  ok('[SEQ] 步进视觉开启', (await page.locator('.card.kind-seq .seq-step.on').count()) === 1);
+  // 播放开关 PATCH
+  await page.click('.card.kind-seq [data-action="seq-play"]');
+  await page.waitForTimeout(700);
+  const playing = await page.evaluate(async () => {
+    const r = await fetch('/api/profiles').then((x) => x.json());
+    const p = r.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'seq'));
+    return p.nodes.find((x) => x.kind === 'seq').params.playing;
+  });
+  ok('[SEQ] 播放开关落库', playing === true);
+  await page.screenshot({ path: join(SHOT_DIR, 'seq-card.png') });
+}
+
+/* ---- v14 Block：多选存块 → 库 → 实例上画布 → 解散 ---- */
+{
+  // 素材：API 建两个无连线处理节点（mixer 2入1出 + filter 2入2出 → 块 4 入 / 3 出）
+  const blk = await page.evaluate(async () => {
+    const prof = (await fetch('/api/profiles').then((x) => x.json())).data;
+    const pid = prof.meta.activeProfileId || prof.profiles[0].id;
+    const mk = (body) => fetch(`/api/profiles/${pid}/nodes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json()).then((x) => x.data);
+    const a = await mk({ kind: 'mixer', name: 'BlkMix', x: 1400, y: 60 });
+    const b = await mk({ kind: 'filter', name: 'BlkFlt', filterType: 'lowpass', x: 1400, y: 340 });
+    return { a: a.id, b: b.id };
+  });
+  await page.waitForTimeout(700); // SSE 渲染
+  await page.click(`.pnode[data-node="${blk.a}"]`, { position: { x: 14, y: 16 } });
+  await page.waitForTimeout(150);
+  await page.click(`.pnode[data-node="${blk.b}"]`, { position: { x: 14, y: 16 }, modifiers: ['Shift'] });
+  await page.waitForTimeout(150);
+  await page.click(`.pnode[data-node="${blk.a}"]`, { position: { x: 14, y: 16 }, button: 'right' });
+  await page.waitForTimeout(300);
+  const menuItems = (await page.locator('.ctx-menu .cm-item').allTextContents()).join(',');
+  ok('[Block] 多选右键出「存为 Block…」', menuItems.includes('存为 Block'), menuItems);
+  await page.click('.ctx-menu .cm-item:has-text("存为 Block")');
+  await page.waitForTimeout(300);
+  ok('[Block] 命名弹窗', (await page.locator('#modal-layer .pm-input').count()) === 1);
+  await page.fill('#modal-layer .pm-input', 'My Chain');
+  await page.click('#modal-layer [data-m="ok"]');
+  await page.waitForTimeout(700);
+  // 库列表（添加弹层 · 处理 tab）
+  await page.click('.fab');
+  await page.waitForTimeout(300);
+  await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
+  await page.waitForTimeout(300);
+  const blockRow = page.locator('[data-action="add-block"]');
+  ok('[Block] 库分组出新块（含端口计数）', (await blockRow.count()) === 1 && (await blockRow.innerText()).includes('My Chain'),
+    await page.locator('.pop-group').allTextContents().then((x) => x.join('|')));
+  await blockRow.click();
+  await page.waitForTimeout(800);
+  const blockPorts = await page.evaluate(() => {
+    const el = document.querySelector('.pnode.kind-block');
+    return el && {
+      inPorts: el.querySelectorAll('.port.dir-in:not(.port-midi):not(.port-mod)').length,
+      outPorts: el.querySelectorAll('.port.dir-out:not(.port-midi):not(.port-mod)').length,
+    };
+  });
+  ok('[Block] 实例卡上画布（端口从定义推导：4 入 / 3 出）',
+    !!blockPorts && blockPorts.inPorts === 4 && blockPorts.outPorts === 3, JSON.stringify(blockPorts));
+  await page.screenshot({ path: join(SHOT_DIR, 'block-card.png') });
+  // 解散：右键 → 内部节点回画布（mixer 与 filter 各 +1）
+  const before = await page.evaluate(() => ({
+    mixers: document.querySelectorAll('.pnode.kind-mixer').length,
+    filters: document.querySelectorAll('.pnode.kind-filter').length,
+  }));
+  await page.click('.pnode.kind-block', { button: 'right' });
+  await page.waitForTimeout(300);
+  await page.click('.ctx-menu .cm-item:has-text("解散")');
+  await page.waitForTimeout(800);
+  const after = await page.evaluate(() => ({
+    blocks: document.querySelectorAll('.pnode.kind-block').length,
+    mixers: document.querySelectorAll('.pnode.kind-mixer').length,
+    filters: document.querySelectorAll('.pnode.kind-filter').length,
+  }));
+  ok('[Block] 解散回画布（块消失，内部节点 +1）',
+    after.blocks === 0 && after.mixers === before.mixers + 1 && after.filters === before.filters + 1,
+    JSON.stringify({ before, after }));
 }
 
 ok('[全局] 无页面 JS 错误', errors.length === 0, errors.slice(0, 3).join(' | '));

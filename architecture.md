@@ -182,6 +182,8 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | source | `tone` | 2 出 / 无入 | 信号发生器（常驻测试音）：`params {freq(20..20k 对数), amp(0..1), on}`；on=true 编译为 `tone.start` 端点 + source 节点（与临时注入同机制），off=空端点静音待命（接线保留）；freq/amp 变更经端点重启生效（toneChanged） |
 | processor | `recorder` | in 入 / 无出 | 录制输入总线为 WAV |
 | processor | `plugin` | inChannels 入 / channels 出 | `ref = {format:'clap'\|'au'\|'lv2', id, path?, pluginId, name, vendor}`（AU 身份=组件三元组无 path；format 缺省 clap 兼容存量）；`params.pluginParams {id→value}`（缺省=插件工厂默认）；同插件可多实例 |
+| source | `seq` | 无音频端口 / 1 个 MIDI 出 | 步进音序器（v14）：`params {steps: 16×{on,note}, bpm 30–300, division 1/2/4(每拍步数), gate 0.05–1, playing}`；音频时钟驱动，走既有 MIDI 路由 |
+| processor | `block` | 端口从定义推导 | 自定义 Block（v14）：`node.block` 内嵌子图定义副本（`{name,nodes,edges,inputs,outputs,midiIns}`）；编译期展开，核无感知；v1 不透出内部参数，编辑=解散重存 |
 | output | `device` | channels 入 | `ref` 指输出侧；音量/静音=系统输出控制 |
 | soundcard | `soundcard` | channels 入 + channels 出 | 虚拟双向设备合一节点：入=播放侧（output.start 扇出）/ 出=采集侧（capture.start 拉流）；`ref={id:hw_<slug>, name, uid?, virtual:true}`（wavway 管理的卡带稳定 uid）；音量=系统输出侧；两侧独立电平条；managed 卡卡上可改通道数/删设备 |
 
@@ -191,6 +193,9 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 - `params.origin: manual|auto`：auto 节点由 AutoLife 管理；用户在其上连线即「采纳」（engine.addEdge 置 `pinned`）。
 - 同 ref（设备 id / 应用名）在 profile 内**唯一**——多客户端并发不会重复建节点。
 - `edge.muted`：点击绿线静音；编译期跳过（等效音量归零），不参与环判定。
+- **两种线（v14 定案：一切皆音频/MIDI）**：音频（绿，端口→端口）/ MIDI（青，`edge.midi`，
+  MIDI 端口→MIDI 端口）。同一 edges 数组 + 标志位，连线交互/渲染/静音删除一条管线。
+  （设计稿曾有第三种「调制线」，实测后按用户定案移除 —— 见 docs/design-v14-blocks.md。）
 
 **不变量**：端口越界/自连/成环被 engine 拒绝；`inChannels` PATCH 自动 `pruneEdges`；mixer `channels` 恒 1（PATCH 被拒绝）。
 
@@ -229,19 +234,26 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 ### 3.4 执行图 `mix.set`（核内数据结构）
 
 ```
-nodes: [{ key, kind: source|mixer|filter|sink|recorder,
+nodes: [{ key, kind: source|mixer|filter|plugin|seq|sink|recorder,
           channels, inChannels, gain, muted, mono?,
           inputGains?: [Float],   // mixer：每输入端口音量（求和时应用）
           source?,                // source 节点拉取的核端流 key
           target?,                // sink 节点推送的核端输出 key（"hw:<id>"）
-          filter?{type,freq} }]
+          filter?{type,freq},
+          seq?{bpm,division,gate,playing,steps: [[on,note]…]},  // v14 音序器（SeqState 引用采纳）
+          seqTargets?: [nodeKey], seqOuts?: [id] }]   // SEQ 路由（parseGraph 解析为实例引用，驱动零查表）
 edges: [{ from:{node,ch}, to:{node,ch} }]
 ```
+Block 在 `compileGraph` 前经 `expandBlocks()` 纯数据展开（内部节点 `blockId/internalId`
+命名空间化、外部线按端口映射改接）—— 核对 Block 完全无感知；Block 卡电平 = 内部
+喂出口节点电平（编译记别名、`_pushLevels` 合并）。
 
 核侧 `MixNode`（含预算的 RBJ 系数/每声道 biquad 状态/inputGains）、`MixGraph`（DFS 拓扑序）。
 执行：主输出端点的 **IOProc 设备钟驱动** `driveMix(frames)`（无输出时 10ms 兜底线程）：
-连线求和（多线进同口=混音；mixer 额外**全部输入声道求和**到输出总线，按 inputGains 加权）→
-节点处理 → 终端扇出（硬件 ring / 录音累加）→ meters 累计。
+SEQ 步进（音频时钟；note-on/off 经乐器实例队列 + CoreMIDI 直发；停走/换图有 note-off
+扫尾）→ 连线求和（多线进同口=混音；mixer 额外**全部输入声道求和**到输出总线，按
+inputGains 加权）→ 节点处理（gain/biquad）→ 终端扇出（硬件 ring / 录音累加）→
+meters 累计（含 `seq:{step,playing}` 播放位置）。
 **应用输入连线（送音）已禁用**：macOS 无进程音频注入 API，喂录音应用只能经环回虚拟设备中转（与直连语义不符）——引擎拒绝指向应用节点的边并提示；遗留送音边在加载时清理。
 
 ### 3.5 REST 与 SSE（`server.js`，统一 `{ok,data}` 信封）
@@ -255,6 +267,8 @@ edges: [{ from:{node,ch}, to:{node,ch} }]
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
+| `GET/POST /api/blocks`、`DELETE /api/blocks/:id`、`GET /api/blocks/:id/export`、`POST /api/blocks/import`、`POST /api/profiles/:id/nodes/:nid/dissolve` | Block 库（v14）：POST=画布多选存块（`{profileId,nodeIds,name}`，端口自动推导）；实例化经 `POST …/nodes {kind:'block', blockId}`（内嵌定义副本）；export/import=`.wwblock` JSON（导入端口重推导+重名加序号）；dissolve=解散回画布（⌘Z 可逆）。库随 config.json 持久化（顶层 `blocks`），快照随 profiles SSE 下发 |
+| `GET /api/midi`、`POST /api/midi/keys` | MIDI 设备/目的地列表；键盘虚拟弹奏注入 |
 | `POST /api/undo`、`POST /api/redo`、SSE `recordings`（record start/stop 广播——前端零轮询：perms/recordings 全事件化） | 画布撤销/重做（⌘Z/⇧⌘Z）：engine 快照式命令栈 —— 用户图变更（节点/连线增删改·移动·参数，REST 路由层 withUndo 捕获）可逆；600ms 同 profile 合并（批删=一步）；AutoLife/服务端编排不入栈；变更失败自动回退快照不消耗历史 |
 | `GET/POST /api/vdevices`、`PATCH/DELETE /api/vdevices/:uid` | wavway 虚拟声卡 CRUD：创建（name+channels）成功后**自动把 soundcard 节点加到生效（或唯一）Profile 画布**；PATCH 通道数同步节点端口；DELETE 连带移除全部 Profile 内同 uid 节点 |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile）；环回收敛：已有 wavway 虚拟声卡优先 → 无卡但自研驱动在场自动创建「Wavway System Audio」2ch 专用卡（无需 BlackHole）→ 回退传统环回设备 |
@@ -505,5 +519,5 @@ body
 
 ## 8. 测试结构
 
-`npm test`（124 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`soundcard`（声卡合一节点：模型端口/归一化合并/编译双端点/vdevices CRUD+自动上画布/uid 解析 9 项）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
+`npm test`（159 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义/PDC/SEQ→Apple DLS 出声）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理/SEQ 参数与路由/Block 存块·展开·解散·导入导出）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`soundcard`（声卡合一节点：模型端口/归一化合并/编译双端点/vdevices CRUD+自动上画布/uid 解析 9 项）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
 `test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。
