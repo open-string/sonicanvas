@@ -81,6 +81,11 @@
 
 ## 四、用户视角迭代（2026-08-31，user-journey-iteration 分支）新增工程备注
 
+> 本轮同时闭环 kimi 清单：一1（CORS 通配移除 + Origin 同源校验）、一3（deviceMuted
+> 分行）、三1（路径穿越用例 + i18n 对称断言）、五4（插件 bypass 可视化）—— 详见
+> kimi-feedback.md 更新记录与 feedback.md v15。仍开放：一2（核换图拆除竞态，靠看门狗
+> 兜底）、二2（app.js 拆分）、四5（录音实时字节数需核侧 meters）。
+
 - **混音器 mono 总线的用户认知陷阱**：现设计为 N 入/1 出（per-input fader，单输出
   扇出到目标全部输入端口 —— `web/app.js` mixgain 注释）。立体声源经混音器后 L/R
   合并为 mono（用户实测：test.wav 双声道进 4ch 混音器，音箱只收到合并单声道）。

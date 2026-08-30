@@ -10,6 +10,20 @@
 > - `a938473` 菜单激活 Profile 画布跟随修复 + `__shellCommand` 无条件暴露（gui-test 可直接断言菜单命令）——壳↔网页桥的可测性改善。
 > - 其余条目（CORS、app.js 拆分、一次性 CLI、插件 bypass 等）对照新代码复核**全部仍然成立**，行号已同步。
 
+> **更新记录（user-journey-iteration 用户视角走查轮，2026-08-31）**：又闭环一批 ——
+> - **一1 CORS 全开**：✅ 通配 ACAO 移除 + 带 Origin 且 ≠ 本源一律 403（浏览器跨源必带
+>   Origin；curl/CLI 无 Origin、GUI 同源不受影响）。api.test +4（跨源 GET/POST 403、
+>   放行、ACAO 不再下发）。loopback token（LAN 场景）仍留待开放 LAN 时做。
+> - **一3 deviceMuted 单行**：✅ 声明/函数体分行。
+> - **三1 测试缺口**：✅ 静态文件路径穿越 3 用例（../../、%2e%2e、深层上跳）；✅ i18n
+>   zh/en 键对称 + app.js 用键可解析两条静态断言（package.json test 列表已含）。
+> - **五4 插件 bypass 可视化**：✅ mix.set warnings → audiocore 差分 emit plugin-status →
+>   SSE → toast + 节点「直通」徽标（恢复即清）；`GET /api/hardware` 带 pluginWarnings；
+>   makeInstance 失败原因落日志（setLogSink 此前无调用方已修）—— 详见 feedback.md v15。
+> - 顺带（走查轮新发现，非本清单条目）：sysroute 默认输出滞留环回卡兜底、⌘D 副本
+>   pluginId 双重前缀、computeLive player/seq 连线恒虚线、键入精确频率被刻度量化 ——
+>   全部修复并有回归，见 feedback.md v15。
+
 > **更新记录（uiux-simplify 分支复核，2026-08-30）**：UI/UX 章节多条已落地 ——
 > - **四1 连线图例**：✅ 帮助面板「连线语言」分组 + 空画布微型图例（样本线复用语义色/虚实）。
 > - **四2 事件日志视图**：✅ 服务端环形缓冲（核/AutoLife/驱动/录音/虚拟声卡/系统采集/插件扫描失败）+ SSE 实时推送 + 设置「关于」页「最近事件」分区（分类着色、实时追加）。
