@@ -394,3 +394,22 @@ test('最近录音：/api/record/files 列表（新→旧、仅 WAV）+ /api/rec
     assert.equal(r.status, 400, `应拒绝: ${bad.file}`);
   }
 });
+
+test('security: 跨源 Origin 被拒（403）、同源/无 Origin 放行 —— 恶意网页不可驱动本机 daemon', async () => {
+  // 跨源（浏览器恶意页必带 Origin）：读写全拒
+  const evil = await fetch(base + '/api/health', { headers: { Origin: 'http://evil.example' } });
+  assert.equal(evil.status, 403);
+  const evilPost = await fetch(base + '/api/record/start', {
+    method: 'POST', headers: { Origin: 'http://evil.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId: 'x' }),
+  });
+  assert.equal(evilPost.status, 403);
+  // 同源（GUI fetch 带 Origin == 本源）：放行
+  const same = await fetch(base + '/api/health', { headers: { Origin: base } });
+  assert.equal(same.status, 200);
+  // 无 Origin（curl/CLI/EventSource 直连）：放行
+  const plain = await fetch(base + '/api/health');
+  assert.equal(plain.status, 200);
+  // 通配 CORS 头不再下发（跨源读面关闭）
+  assert.equal(plain.headers.get('access-control-allow-origin'), null);
+});

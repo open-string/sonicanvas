@@ -722,9 +722,18 @@ export function createApiServer({ engine, webRoot, hardware, homeDir, perms, plu
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
 
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    // 防 Cross-Site 驱动（审计/kimi 一1）：浏览器跨源请求必带 Origin 且 ≠ 本源 → 拒绝。
+    // GUI 由本 daemon 同源伺服（Origin == 本源），curl/CLI 无 Origin —— 均不受影响；
+    // 恶意网页从此无法读设备/Profile 表，也无法经预检/简单请求驱动音量、录音、TCC 弹窗。
+    const origin = req.headers.origin;
+    if (origin) {
+      const host = req.headers.host || '';
+      if (origin !== `http://${host}` && origin !== `https://${host}`) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'cross-origin request rejected' }));
+        return;
+      }
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204).end();
       return;
