@@ -281,7 +281,7 @@ meters 累计（含 `seq:{step,playing}` 播放位置）。
 | `POST /api/log` `{level,message,stack?}` | GUI 轻量日志上报（fire-and-forget → daemon stdout/daemon.log） |
 | `GET /api/hardware`、`GET /api/health` | 核状态（captures 拆分 `pid`/`hwId` 字段）/健康 |
 
-SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `levels` / `apps` / `ambient` / `preferences`。
+SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `levels` / `apps` / `ambient` / `preferences` / `recordings` / `perms` / `event-log` / `source-error`（核侧源/输出端点启动失败 → GUI toast）/ `plugin-status`（插件加载失败降级直通/恢复 → toast + 节点「直通」徽标；`GET /api/hardware` 的 `pluginWarnings` 供晚启动页面补齐）。
 
 ### 3.6 GUI 状态（`web/app.js`）
 
