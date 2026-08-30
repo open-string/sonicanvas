@@ -167,6 +167,8 @@ Apps that play or record, the devices they touch, and the default output **appea
 | Move nodes | drag the header; arrow keys nudge 1 px (Shift = 10 px); multi-selections move together |
 | Duplicate | ⌘D (processors/plugins copy with their parameters) |
 | Find | ⌘F (filter by name → centers and selects) |
+| Command palette | ⌘K (every action, fuzzy-filtered) |
+| Focus mode | F (hide all chrome; F/Esc to exit) |
 | Undo / redo | ⌘Z / ⇧⌘Z |
 | Zoom | ⌘-scroll (anchored at the pointer) / ⌘+ ⌘− ⌘0 |
 | Navigate | minimap in the corner (appears when nodes leave the viewport) |
