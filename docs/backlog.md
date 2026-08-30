@@ -78,3 +78,22 @@
   误报 `source.stalled` → tap 拆建循环：拆除空窗内 mute 不存在（应用原声漏出，听感
   「断断续续地播放」），采集流同步断截（另一类偶发卡顿）。修为时钟差夹紧非负（回调比
   快照新 = 健康，idle=0）。真实 stall（聚合 master 失效）路径语义不变。
+
+## 四、用户视角迭代（2026-08-31，user-journey-iteration 分支）新增工程备注
+
+- **混音器 mono 总线的用户认知陷阱**：现设计为 N 入/1 出（per-input fader，单输出
+  扇出到目标全部输入端口 —— `web/app.js` mixgain 注释）。立体声源经混音器后 L/R
+  合并为 mono（用户实测：test.wav 双声道进 4ch 混音器，音箱只收到合并单声道）。
+  Loopback 等竞品的 mixer 为立体声总线。用户视角走查时被误认为 bug（连续两路
+  POST 出线一条 400「源端口越界」即由此来）。若保留 mono 设计，建议：卡片上加
+  「mono 总线」徽标/说明；若走向立体声总线，需评估 per-input fader 语义与
+  端口模型（1 出 → 2 出）的迁移。
+- **doctor 压垮在跑真核**：`wavway doctor` 对 live daemon 全速压测时，真核曾出现
+  连续 3 次 mix.set 超时 → 看门狗杀核重启（音频瞬断）。看门狗自愈符合设计，但
+  doctor 与日常使用并发时宜降速/隔离（独立 config 已做，音频核是共享的）。
+- **服务端事件文案 i18n**：pushEvent 文案（系统声音采集已开启/插件扫描失败…）
+  中文硬编码进事件列表（设置→关于 可见），英文 UI 下混杂显示。已有 backlog
+  条目覆盖服务端文案 i18n，此为补充实例。
+- **AU 参数单位元数据**（本轮已做）：au_host 扫描补 `unit`/`unitName`；GUI 按单位
+  格式化（ms/Hz/%/dB…）。CLAP/LV2/VST3 的原生单位元数据（VST3 ParameterInfo
+  unit、LV2 units 扩展）尚未接，现以参数名后缀启发式兜底。

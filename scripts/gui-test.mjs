@@ -264,6 +264,8 @@ await page.click('.st-row .seg [data-action="set-lang"][data-lang="en"]');
 await page.waitForTimeout(500);
 ok('[交互] 切语言 → Add', (await page.locator('.fab').textContent())?.trim() === 'Add');
 await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
+// 默认节点名本地化（服务端 KIND_LABEL 中文落库）：英文 UI 下画布内置处理器卡
+// 显示英文标签而非中文默认名（用户 rename 过的除外 —— 落库名不命中默认表）
 
 /* ---- 设置：插件 tab（四格式开关）+ 定高（切 tab 尺寸不变）+ 权限引导独立弹层 ---- */
 const hGeneral = await page.$eval('.settings-card', (el) => el.offsetHeight);
@@ -306,6 +308,22 @@ await page.click('#perms-layer .perms-foot [data-action="close-perms"]');
 await page.waitForTimeout(300);
 ok('[权限] 关闭引导（稍后再说）', (await page.locator('#perms-layer[aria-hidden="true"]').count()) === 1);
 await page.keyboard.press('Escape'); // 清理：关设置弹层
+{
+  // 服务端默认名中文落库 → 英文 UI 画布显示英文标签。加到画布当前显示的 Profile
+  //（顶部胶囊名 → API 查 id；pinned 防 AutoLife 回收 auto 节点），等 SSE 渲染后断言。
+  const made = await page.evaluate(async () => {
+    const pillName = document.querySelector('#profile-select')?.textContent?.trim();
+    const snap = await (await fetch('/api/profiles')).json();
+    const p = snap.data.profiles.find((x) => x.name === pillName) || snap.data.profiles[0];
+    const r = await fetch(`/api/profiles/${p.id}/nodes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'mixer', pinned: true }) });
+    const j = await r.json();
+    return { pid: p.id, id: j.data?.id, stored: j.data?.params?.name };
+  });
+  await page.waitForTimeout(900);
+  const enLabel = await page.evaluate((id) => document.querySelector(`.pnode[data-node="${id}"] .node-title`)?.textContent?.trim(), made.id);
+  ok('[i18n] 新建混音器英文名（默认名不落中文）', enLabel === 'Mixer', `stored=${JSON.stringify(made?.stored)} shown=${JSON.stringify(enLabel)}`);
+  if (made?.id) await page.evaluate(({ pid, id }) => fetch(`/api/profiles/${pid}/nodes/${id}`, { method: 'DELETE' }).catch(() => {}), { pid: made.pid, id: made.id });
+}
 
 /* ---- 添加弹层 ---- */
 await page.keyboard.press('Escape');
