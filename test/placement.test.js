@@ -36,9 +36,10 @@ test('placement: 整列被占 → 换列扫描（右侧新列）', () => {
   assert.ok(!all.some((o) => rectsOverlapGap({ x: s.x, y: s.y, w: 230, h: 200 }, o)), '落位不重叠');
 });
 
-test('placement: 尺寸估计 —— 处理器窄卡 / 应用高卡 / 混音器随输入口增长', () => {
-  assert.equal(estW({ type: 'processor' }), 216);
+test('placement: 尺寸估计 —— 宽度全类型统一 230 / 应用高卡 / 混音器随输入口增长', () => {
+  assert.equal(estW({ type: 'processor' }), 230);
   assert.equal(estW({ type: 'source' }), 230);
+  assert.equal(estW({ type: 'output', kind: 'device' }), 230);
   assert.equal(estH({ kind: 'application' }), 230);
   assert.equal(estH({ kind: 'mixer', inChannels: 4 }), 150 + 4 * 26);
   assert.equal(estH({ kind: 'recorder' }), 140);

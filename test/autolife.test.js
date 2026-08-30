@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/api/server.js';
+import { AutoLife } from '../src/core/autolife.js';
 
 /* 自动节点生命周期（服务端 AutoLife 裁决）：
  * fake 核的固定状态 —— FakeMusic 播放中（→ 默认输出 Fake Speakers）、
@@ -58,6 +59,26 @@ after(async () => {
 });
 
 const nodeOf = (p, pred) => p.nodes.find(pred);
+
+test('_runningInputs：auto 节点自身的计量 capture 不再把设备从 desired 排除（闪烁回归）', () => {
+  // 场景：内置麦克风被系统侧持续持有（runningInput=true）。AutoLife 加节点 → 核为该
+  // 节点开计量 capture（key=节点id）→ 修复前该 capture 被当成用户占用 → 节点被回收
+  // → capture 停 → 设备仍运行 → 再加 → 无限闪烁（实测 MacBook 内置麦克风）。
+  const profiles = new Map([
+    ['p1', { nodes: [{ id: 'nd_auto', kind: 'input', params: { pinned: false, origin: 'auto' } }] }],
+  ]);
+  const al = new AutoLife(
+    { profiles },
+    {
+      coreSources: new Map([['nd_auto', { method: 'capture.start', params: { key: 'nd_auto', hwId: 188 } }]]),
+      devices: [{ id: 188, name: 'MacBook Pro Microphone', inputs: 1, outputs: 0, runningInput: true }],
+    },
+  );
+  assert.deepEqual(al._runningInputs().map((x) => x.id), ['hw_macbook_pro_microphone_in']);
+  // 对照：用户路由的 capture（key 不是任何 auto 节点 id）仍把设备排除 —— 不回退原语义
+  al.core.coreSources.set('cli-capture', { method: 'capture.start', params: { key: 'cli-capture', hwId: 188 } });
+  assert.deepEqual(al._runningInputs().map((x) => x.id), []);
+});
 
 test('生效 Profile 自动出现：播放应用 + 默认输出 + 录音应用 + 录音来源声卡', async () => {
   const p = await api('POST', '/api/profiles', { name: 'Life', active: true });

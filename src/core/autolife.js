@@ -76,11 +76,23 @@ export class AutoLife {
   }
 
   /** 正在被外部进程使用的物理输入设备（running 且非本核采集、非环回/自建聚合）。
-   *  这些设备有真实音频流（即使无录音归因），应上画布且不因未采纳/停用而消失。 */
+   *  这些设备有真实音频流（即使无录音归因），应上画布且不因未采纳/停用而消失。
+   *  本核 capture 里属于「Auto 管理的未固定输入节点」的要排除在 captured 之外：
+   *  那类 capture 是核为本节点开计量端点的结果，不是用户占用——若照算，会出现
+   *  「设备运行 → 加节点 → 核捕获 → 排除 → 移除 → 捕获停 → 设备仍运行 → 再加」
+   *  的无限闪烁（实测 MacBook 内置麦克风被系统侧持续持有时）。 */
   _runningInputs() {
+    const autoInputIds = new Set();
+    for (const profile of this.engine.profiles.values()) {
+      for (const n of profile.nodes) {
+        if (n.kind === 'input' && !n.params?.pinned) autoInputIds.add(n.id);
+      }
+    }
     const captured = new Set();
     for (const s of (this.core.coreSources?.values() || [])) {
-      if (s.method === 'capture.start') captured.add(Number(s.params?.hwId));
+      if (s.method === 'capture.start' && !autoInputIds.has(String(s.params?.key || ''))) {
+        captured.add(Number(s.params?.hwId));
+      }
     }
     const out = [];
     for (const d of (this.core.devices || [])) {

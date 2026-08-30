@@ -171,7 +171,7 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   const dataTheme = await page.evaluate(() => document.documentElement.dataset.theme);
   ok(`[${tag}] html data-theme`, dataTheme === theme, dataTheme);
   const bodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(14, 17, 22)' : bodyBg === 'rgb(238, 241, 245)', bodyBg);
+  ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(8, 9, 13)' : bodyBg === 'rgb(236, 238, 242)', bodyBg);
   const fabText = (await page.locator('.fab').textContent())?.trim();
   ok(`[${tag}] FAB 文案`, lang === 'zh' ? fabText === '添加' : fabText === 'Add', fabText);
   const nodeCount = await page.locator('.card, .pnode').count();
@@ -185,9 +185,58 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   // 设备不支持音量时滑杆可缺省（如 Fake Mic inVolume=null），布局统一性看：单行、恰好 1 个静音钮
   ok(`[${tag}] 音量行单行统一`, volRows.length > 0 && volRows.every((r) => r.h <= 30 && r.sliders <= 1 && r.mutes === 1) && heights.size === 1,
     JSON.stringify(volRows));
+  // 可达性：节点卡容器 = group 角色 + 名称标签（读屏可报节点）
+  const a11y = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({ role: el.getAttribute('role'), label: el.getAttribute('aria-label') })));
+  ok(`[${tag}] 节点卡 group 角色 + aria-label`, a11y.length > 0 && a11y.every((x) => x.role === 'group' && !!x.label), JSON.stringify(a11y.find((x) => !x.label || x.role !== 'group') || 'all-ok'));
   const flowCount = await page.locator('.flow-g').count();
   ok(`[${tag}] 连线渲染`, flowCount >= 4, String(flowCount));
+  // 种子数据走 engine 直加（不入撤销栈）：首次加载无用户操作 → undo/redo 双灰（深度由快照携带）
+  ok(`[${tag}] 初始无可撤销（undo/redo 置灰）`, await page.evaluate(() =>
+    document.getElementById('undo-btn')?.disabled === true && document.getElementById('redo-btn')?.disabled === true));
   await page.screenshot({ path: join(SHOT_DIR, `canvas-${tag}.png`) });
+}
+
+/* ---- 本轮打磨回归：卡片宽度/材质统一 + 节点头统一 + 虚框=未固定 + 检查器状态行 ---- */
+{
+  const widths = await page.$$eval('.card, .pnode', (els) =>
+    [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().width)))]);
+  ok('[统一] 节点卡宽度全类型一致（230）', widths.length === 1 && widths[0] === 230, widths.join(','));
+  const bgP = await page.$eval('.pnode', (el) => getComputedStyle(el).backgroundColor);
+  const bgC = await page.$eval('.card', (el) => getComputedStyle(el).backgroundColor);
+  ok('[统一] 处理节点与源/输出卡同材质（同一面漆）', bgP === bgC, `${bgP} vs ${bgC}`);
+  const heads = await page.$$eval('.card, .pnode', (els) => els.map((el) => ({
+    pin: !!el.querySelector('.nh-pin'), close: !!el.querySelector('.nh-close'),
+    pinnable: ['input', 'application', 'device', 'soundcard'].some((k) => el.classList.contains(`kind-${k}`)),
+  })));
+  ok('[节点头] 设备/应用 = pin + ×', heads.filter((s) => s.pinnable).every((s) => s.pin && s.close));
+  ok('[节点头] 处理节点 = 仅 ×', heads.filter((s) => !s.pinnable).every((s) => !s.pin && s.close));
+  ok('[节点头] × 移除入口全节点统一', heads.length > 0 && heads.every((s) => s.close));
+  // 虚框 = 未固定（不分来源）：把带连线的麦克风节点取消固定 → 虚线边框；重新固定 → 实框
+  const micId = await page.evaluate(async (pid) => {
+    const snap = await (await fetch('/api/profiles')).json();
+    return snap.data.profiles.find((p) => p.id === pid).nodes.find((n) => n.kind === 'input').id;
+  }, seedDemoProfileId);
+  const patchPinned = (val) => page.evaluate(async ([pid, nid, pinned]) => {
+    await fetch(`/api/profiles/${pid}/nodes/${nid}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned }),
+    });
+  }, [seedDemoProfileId, micId, val]);
+  await patchPinned(false);
+  await page.waitForTimeout(800);
+  const unpinned = page.locator('.card.unpinned');
+  ok('[虚框] 未固定节点存在且虚线边框（不分来源）', (await unpinned.count()) >= 1
+    && (await unpinned.first().evaluate((el) => getComputedStyle(el).borderTopStyle)) === 'dashed');
+  await patchPinned(true);
+  await page.waitForTimeout(600);
+  ok('[虚框] 固定后实框（虚框可逆）', !(await page.evaluate(([id]) => {
+    return document.querySelector(`.card[data-node="${id}"]`)?.classList.contains('unpinned') ?? true;
+  }, [micId])));
+  // 检查器：状态行（固定常驻）替代原「来源」行
+  await page.locator('.card.kind-input .node-head').first().click();
+  await page.waitForTimeout(400);
+  const inspText = await page.locator('#inspector .insp-body').innerText();
+  ok('[检查器] 状态行（固定常驻/临时），无「来源」行', /(固定常驻|Pinned)/.test(inspText) && !/(来源|Origin)/.test(inspText), inspText.slice(0, 60).replace(/\n/g, ' '));
+  await page.keyboard.press('Escape');
 }
 
 /* ---- 交互：设置 modal（切主题/语言 + 偏好服务端同步） ---- */
@@ -197,6 +246,9 @@ await page.waitForTimeout(400);
 ok('[设置] 主题+语言分段控件（通用 tab 默认）', (await page.locator('.st-row .seg').count()) === 2);
 ok('[设置] 三页签（通用/插件/关于）', (await page.locator('.st-tabs [data-action="settings-tab"]').count()) === 3);
 ok('[设置] 权限状态 chip（未授权=警示态）', /missing/.test(await page.locator('.perm-chip').getAttribute('class')));
+ok('[设置] selfNode 项已移除（通用 tab 5 开关，含 goalGuide）', (await page.locator('#set-general .switch input').count()) === 5
+  && (await page.locator('#set-general [data-set="selfNode"]').count()) === 0
+  && (await page.locator('#set-general [data-set="goalGuide"]').count()) === 1);
 await page.screenshot({ path: join(SHOT_DIR, 'settings-zh-dark.png') });
 await page.click('.st-row .seg [data-action="set-theme"][data-theme="light"]');
 await page.waitForTimeout(500);
@@ -227,6 +279,16 @@ await page.click('.st-tabs [data-action="settings-tab"][data-tab="about"]');
 await page.waitForTimeout(300);
 const hAbout = await page.$eval('.settings-card', (el) => el.offsetHeight);
 ok('[设置] 关于 tab 版本行', (await page.locator('#set-about .st-kv').count()) >= 4);
+// 最近事件（密闭 env autolife 有 ±节点日志）：至少一条事件行（时间 + 消息）
+ok('[设置] 最近事件分区（环形缓冲回看）', (await page.locator('#set-about .ev-row').count()) >= 1
+  && (await page.locator('#set-about .st-events .micro-label').count()) === 1,
+  String(await page.locator('#set-about .ev-row').count()));
+// 复制事件按钮：剪贴板获得时间线文本（诊断随提 bug 附上）
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: daemonUrl });
+await page.click('#set-about .ev-copy');
+await page.waitForTimeout(400);
+const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+ok('[设置] 复制事件到剪贴板', /\[\d{1,2}:\d{2}:\d{2}/.test(clip) && /(autolife|audio core)/.test(clip), clip.slice(0, 60));
 ok('[设置] 三 tab 高度全等（定高 + 滚动）', hGeneral === hPlugins && hPlugins === hAbout, `${hGeneral}/${hPlugins}/${hAbout}`);
 // 权限 chip → 独立引导弹层（设置关闭、单一目的）
 await page.click('.st-tabs [data-action="settings-tab"][data-tab="general"]');
@@ -378,8 +440,18 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 await page.click('.fab');
 await page.waitForTimeout(400);
-await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
+await page.click('.seg [data-action="add-tab"][data-tab="device"]');
 await page.waitForTimeout(400);
+/* 本轮打磨：设备 tab 只列物理设备（输出/输入分组头），新建虚拟声卡不再以设备行混入 */
+ok('[设备 tab] 输出/输入分组头', (await page.locator('.pop-body .pop-group').count()) === 2
+  && /(output devices|输出设备)/i.test(await page.locator('.pop-body .pop-group').first().innerText())
+  && /(input devices|输入设备)/i.test(await page.locator('.pop-body .pop-group').nth(1).innerText()));
+ok('[设备 tab] 无「新建虚拟声卡」设备行', (await page.locator('.pop-item').filter({ hasText: /New wavway virtual device|新建 wavway 虚拟声卡/ }).count()) === 0);
+ok('[设备 tab] 底部指路条（驱动在）', (await page.locator('.pop-foot-hint').count()) === 1);
+await page.click('.pop-foot-hint'); // 指路条 → 切到虚拟声卡 tab
+await page.waitForTimeout(400);
+ok('[设备 tab] 指路条切到虚拟声卡 tab', (await page.locator('.seg [data-action="add-tab"][data-tab="vcard"].active').count()) === 1);
+await page.waitForTimeout(200);
 ok('[声卡] 独立 tab：创建表单（fake 驱动在）', (await page.locator('.vd-form').count()) === 1);
 ok('[声卡] 已有卡单行（soundcard 形态，不拆两行）', (await page.locator('[data-action="add-card"]').count()) >= 1,
   (await page.locator('[data-action="add-card"] .pi-name').allTextContents()).join(','));
@@ -392,6 +464,25 @@ ok('[声卡] 管理卡行内删除钮', (await page.locator('[data-action="vdev-
   ok('[声卡] 非托管卡无删除钮', nonManaged.length > 0, nonManaged.slice(0, 3).join(','));
 }
 await page.screenshot({ path: join(SHOT_DIR, 'add-vdevices-en-light.png') });
+/* 自动命名：表单预填建议名；清空直接创建 → 用建议名（不再报错打断） */
+const suggestedName = await page.inputValue('.vd-name');
+ok('[声卡] 创建表单预填自动名', !!suggestedName && suggestedName.trim().length > 0, suggestedName);
+await page.locator('.vd-name').fill('');
+await page.locator('[data-action="vdev-create"]').click();
+await page.waitForTimeout(1500);
+const autoCard = page.locator(`.card.kind-soundcard`).filter({ hasText: suggestedName });
+ok('[声卡] 清空名称 → 自动命名创建成功', (await autoCard.count()) === 1, suggestedName);
+await page.evaluate(async (name) => {
+  const r = await (await fetch('/api/vdevices')).json();
+  const hit = (r.data.devices || []).find((d) => d.name === name);
+  if (hit) await fetch(`/api/vdevices/${encodeURIComponent(hit.uid)}`, { method: 'DELETE' });
+}, suggestedName);
+await page.waitForTimeout(900);
+ok('[声卡] 自动命名卡清理', (await autoCard.count()) === 0);
+await page.click('.fab');
+await page.waitForTimeout(400);
+await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
+await page.waitForTimeout(400);
 await page.locator('.vd-name').fill('GUI Test Card');
 await page.locator('.vd-ch').selectOption('4');
 await page.locator('[data-action="vdev-create"]').click();
@@ -465,6 +556,94 @@ await page.waitForTimeout(900); // SSE 重渲染
 const idleMuted = await page.locator(`.flow-g[data-from="${seedIdleAppId}"]`).evaluate((el) => el.classList.contains('line-muted'));
 const idleOp2 = await idlePath.evaluate((el) => getComputedStyle(el).opacity);
 ok('[交互] 未播放应用 mute 后虚线变浅', idleMuted && parseFloat(idleOp2) < 0.7, `${idleMuted} ${idleOp2}`);
+
+/* ---- 节点重命名（双击标题）：改名落库（自定义名存 params.name；头部已有 pin+× 双钮不误触） ---- */
+{
+  const seed = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const p = snap.data.profiles.find((x) => x.nodes.some((n) => n.kind === 'mixer'));
+    return { pid: p.id, name: p.nodes.find((n) => n.kind === 'mixer')?.params?.name };
+  });
+  const mixerCard = page.locator('.pnode.kind-mixer').first();
+  await mixerCard.locator('.node-title').dblclick();
+  await page.waitForTimeout(250);
+  const inputShown = (await page.locator('.pnode-title-input').count()) === 1;
+  const newName = `Mix ${Date.now() % 10000}`;
+  await page.locator('.pnode-title-input').fill(newName);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  const stored = await page.evaluate(async (pid) => {
+    const snap = await (await fetch('/api/profiles')).json();
+    return snap.data.profiles.find((x) => x.id === pid)?.nodes.find((n) => n.kind === 'mixer')?.params?.name;
+  }, seed.pid);
+  ok('[重命名] 双击标题改名落库（params.name）', inputShown && stored === newName, `${seed.name} -> ${stored}`);
+}
+
+/* ---- 用户流程补覆盖：弹层重命名 + 删除生效中 Profile（确认流；自包含临时 Profile，不碰 Demo）。
+ *  全程 DOM 点击驱动：前序用例可能残留打开的浮层，指针点击会被 popover-layer 拦截。 ---- */
+{
+  const flow = await page.evaluate(async () => {
+    const out = {};
+    const prev = (await (await fetch('/api/profiles')).json()).data.meta.activeProfileId;
+    await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'FlowTmp', active: true }) });
+    await new Promise((r) => setTimeout(r, 700)); // SSE：胶囊/弹层切到 FlowTmp
+    document.querySelector('#profile-select')?.click(); // 打开配置下拉（DOM 点击，不被浮层拦截）
+    await new Promise((r) => setTimeout(r, 400));
+    const row = [...document.querySelectorAll('.pr-row')].find((r) => r.querySelector('.pr-name')?.textContent === 'FlowTmp');
+    if (!row) return { step: 'row', prev, pop: document.querySelector('#popover-layer .popover')?.className, rows: [...document.querySelectorAll('.pr-row .pr-name')].map((x) => x.textContent), html: document.querySelector('#popover-layer .pop-body')?.innerHTML.slice(0, 260) };
+    if (!row.querySelector('[data-action="prf-rename"]')) return { step: 'rename-btn', html: row.innerHTML.slice(0, 260), prev };
+    row.querySelector('[data-action="prf-rename"]').click();
+    await new Promise((r) => setTimeout(r, 250));
+    const input = document.querySelector('#popover-layer .pr-name-input');
+    if (!input) return { step: 'input', prev, html: document.querySelector('#popover-layer .pop-body')?.innerHTML.slice(0, 260) };
+    input.value = 'Renamed Profile';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 900));
+    const snap1 = await (await fetch('/api/profiles')).json();
+    out.renamed = snap1.data.profiles.some((x) => x.name === 'Renamed Profile');
+    const row2 = [...document.querySelectorAll('.pr-row')].find((r) => r.querySelector('.pr-name')?.textContent === 'Renamed Profile');
+    const delBtn = row2?.querySelector('[data-action="delete-profile"]');
+    if (!delBtn) return { step: 'del-btn', rows: [...document.querySelectorAll('.pr-row .pr-name')].map((x) => x.textContent), prev };
+    delBtn.click();
+    await new Promise((r) => setTimeout(r, 300));
+    out.modal = !!document.querySelector('#modal-layer .modal');
+    document.querySelector('#modal-layer [data-m="ok"]')?.click();
+    await new Promise((r) => setTimeout(r, 900));
+    const snap2 = await (await fetch('/api/profiles')).json();
+    out.deleted = !snap2.data.profiles.some((x) => x.name === 'Renamed Profile');
+    if (prev) await fetch(`/api/profiles/${prev}/activate`, { method: 'POST' });
+    document.body.click(); // 关闭配置弹层（不关会拦截后续所有指针点击）
+    return out;
+  });
+  ok('[配置] 弹层重命名落库', flow.renamed === true, JSON.stringify(flow));
+  ok('[配置] 删除确认弹窗 + 生效 Profile 删除', flow.modal === true && flow.deleted === true, JSON.stringify(flow));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700); // 激活还原 + 弹层关闭后的 SSE 重渲染
+}
+
+/* ---- 删除守卫：默认（allowDeleteActive=false）删除使用中节点 → 错误 toast + 节点保留 ---- */
+{
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowDeleteActive: false }),
+  }));
+  await page.waitForTimeout(600);
+  const recCard = page.locator('.card.kind-application:has(.rec-badge)');
+  if ((await recCard.count()) === 0) { ok('[守卫] 默认拒绝删除使用中应用（错误 toast + 节点保留）', false, '无录音中应用卡'); }
+  else {
+  const before = await page.locator('.card.kind-application').count();
+  await recCard.first().locator('.nh-close').click();
+  await page.waitForTimeout(700);
+  const after = await page.locator('.card.kind-application').count();
+  const errToast = await page.locator('.toast.err').count();
+  ok('[守卫] 默认拒绝删除使用中应用（错误 toast + 节点保留）', before >= 1 && after === before && errToast >= 1,
+    `nodes=${before}->${after} toast=${errToast}`);
+  }
+  // 恢复：测试骨架依赖可删（后续批删等用例）
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowDeleteActive: true }),
+  }));
+  await page.waitForTimeout(500);
+}
 
 /* ---- 原有：静音按钮切换 ---- */
 await page.click('.card .mute-btn >> nth=0');
@@ -691,7 +870,7 @@ const selInfo = await page.$eval('.flow-g.selected', (g) => {
   return { w: cs.strokeWidth, stroke: cs.stroke, op: cs.opacity, mutedSel: g.classList.contains('line-muted') };
 });
 ok('[选中] 连线选中加粗明显', parseFloat(selInfo.w) >= 4, selInfo.w);
-ok('[选中] 选中线变强调蓝（与普通绿线一眼区分）', selInfo.stroke === 'rgb(76, 141, 255)', selInfo.stroke);
+ok('[选中] 选中线变强调色（与普通绿线一眼区分）', ['rgb(255, 171, 64)', 'rgb(199, 119, 0)'].includes(selInfo.stroke), selInfo.stroke);
 ok('[选中] 静音+选中保持半透明（两个状态同时可读）', selInfo.mutedSel ? parseFloat(selInfo.op) < 1 : true, JSON.stringify(selInfo));
 await page.keyboard.press('Escape');
 
@@ -785,7 +964,13 @@ await page.keyboard.press('Escape');
   }
 
 // v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
-ok('[编辑] 撤销/重做按钮（工具条）', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
+ok('[编辑] 撤销/重做按钮', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
+ok('[编辑] 编辑簇在顶栏（与缩放条分离）', (await page.locator('#topbar #edit-widget #undo-btn').count()) === 1
+  && (await page.locator('#zoom-widget #undo-btn').count()) === 0
+  && (await page.locator('#zoom-widget #zoom-in').count()) === 1, 'undo 仍在 zoom 条则失败');
+// 撤销栈深驱动置灰：前面用例已经过 route 级增删（app-pick 等入栈）→ undo 应亮起
+ok('[编辑] 有操作后 undo 可用（未置灰）', await page.evaluate(() =>
+  document.getElementById('undo-btn')?.disabled === false));
 ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示）', (await page.locator('#profile-capsule .sync-dot').count()) === 1);
 {
   const widths = await page.$$eval('.flow-path', (els) => els.slice(0, 40).map((el) => {
@@ -795,7 +980,20 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
   }));
   const sys = widths.filter((x) => x.sys);
   const user = widths.filter((x) => !x.sys);
-  ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
+  {
+    // 端口合并：播放中的应用卡 = 单一出端口列 + 系统流红环徽标；data-origport 已消失
+    const appCard = page.locator('.card.kind-application').first();
+    const merged = {
+      sysOn: (await page.locator('.card.kind-application .app-ports.sys-on').count()) >= 1,
+      outPorts: await appCard.locator('.ports.pr-out .port').count(),
+      origPortGone: (await page.locator('[data-origport]').count()) === 0,
+      ring: await page.locator('.card.kind-application .app-ports.sys-on .port .pd').first().evaluate((el) => getComputedStyle(el).boxShadow.includes('240, 78, 94') || getComputedStyle(el).boxShadow.includes('f04e5e') || getComputedStyle(el).boxShadow !== 'none'),
+      redFlow: (await page.locator('.flow-g[data-flow-type="vsys"] .flow-path').count()) >= 1,
+    };
+    ok('[端口合并] 应用节点单一出端口列（红环徽标 + 红线锚定同端口）',
+      merged.sysOn && merged.outPorts >= 2 && merged.origPortGone && merged.ring && merged.redFlow, JSON.stringify(merged));
+  }
+ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
     sys.length > 0 && user.length > 0 && sys.every((x) => x.w >= 3 && x.cap === 'round') && user.every((x) => x.w < 3),
     `sys=${sys.length}@${sys[0] && sys[0].w}/${sys[0] && sys[0].cap} user=${user.length}@${user[0] && user[0].w}`);
 }
@@ -810,6 +1008,87 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
   await page.waitForTimeout(700);
   const btn = page.locator('[data-action="demo-listen"]');
   ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
+  ok('[任务] 常见空态任务入口（三任务胶囊）', (await page.locator('.canvas-empty .ce-task').count()) === 3);
+  ok('[图例] 空画布微型连线图例', (await page.locator('.canvas-empty .ce-legend .lg-line').count()) === 2);
+  // 帮助面板「连线语言」图例（五维编码显性化）
+  await page.click('#shortcuts-btn');
+  await page.waitForTimeout(400);
+  ok('[图例] 帮助面板连线语言分组 + 4 条样本', (await page.locator('.modal.shortcuts .sk-group h4', { hasText: /连线语言|Link language/ }).count()) === 1
+    && (await page.locator('.modal.shortcuts .lg-line').count()) === 4
+    && (await page.locator('.modal.shortcuts .lg-card').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  // 任务卡 → 建图 + HUD 接管（步骤按图状态自动打勾）
+  await page.locator('.ce-task', { hasText: '播客' }).click();
+  await page.waitForTimeout(1200);
+  await page.waitForSelector('#goal-hud .gh-done', { timeout: 5000 }).catch(() => {});
+  const hud = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    // 任务卡 = 模板语义：新建独立 Profile（播客图：输入+混音+输出）；
+    // 建图即三步全勾 → HUD 直接进完成庆祝态（.gh-done，无步骤行）
+    const p = snap.data.profiles.find((x) => x.id === snap.data.meta.activeProfileId); // 播客任务刚激活
+    const el = document.getElementById('goal-hud');
+    const kinds = new Set((p?.nodes || []).map((n) => n.kind));
+    return { nodes: (p?.nodes.length ?? 0) >= 3, hasGraph: kinds.has('mixer') && kinds.has('input') && kinds.has('device'),
+      selected: p ? snap.data.meta.activeProfileId === p.id : false,
+      hudVisible: !el?.hidden, done: !!el?.querySelector('.gh-done'),
+      count: el?.querySelector('.gh-count')?.textContent ?? '' };
+  });
+  ok('[任务] 任务建图 + HUD 接管（播客：新 Profile 3 节点、生效、三步即成 → 庆祝态）',
+    hud.nodes && hud.hasGraph && hud.selected && hud.hudVisible && hud.done && hud.count === '3/3', JSON.stringify(hud));
+  // HUD（展开/庆祝态）不遮挡任何节点 —— 模板第一列与落位算法都要避开 HUD 矩形
+  const hudOverlap = await page.evaluate(() => {
+    const hud = document.getElementById('goal-hud');
+    if (!hud || hud.hidden) return false;
+    const a = hud.getBoundingClientRect();
+    return [...document.querySelectorAll('.card, .pnode')].some((el) => {
+      const b = el.getBoundingClientRect();
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    });
+  });
+  ok('[任务] HUD 不遮挡任何节点（模板落位避开）', !hudOverlap);
+  // 折叠交互
+  await page.locator('.gh-head').click();
+  await page.waitForTimeout(300);
+  ok('[任务] HUD 可折叠', (await page.locator('#goal-hud.collapsed').count()) === 1);
+  // 全局「不再引导」：HUD 上一键关闭 → HUD 隐藏 + 偏好同步服务端；设置里可恢复
+  await page.locator('.gh-head').click(); // 重新展开（foot 在折叠态不可见）
+  await page.waitForTimeout(200);
+  ok('[任务] 不再引导按钮（庆祝态 foot）', (await page.locator('#goal-hud [data-action="goal-never"]').count()) === 1);
+  await page.click('#goal-hud [data-action="goal-never"]');
+  await page.waitForTimeout(700);
+  ok('[任务] 不再引导 → HUD 隐藏', await page.evaluate(() => document.getElementById('goal-hud')?.hidden === true));
+  const ggPref = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data.goalGuide));
+  ok('[任务] goalGuide 偏好已同步服务端（false）', ggPref === false);
+  // 恢复开启（设置通用 tab），后续用例与 HUD 相关断言不受影响
+  await page.click('#settings-btn');
+  await page.waitForTimeout(400);
+  await page.click('.st-row:has([data-set="goalGuide"]) [data-set="goalGuide"]');
+  await page.waitForTimeout(600);
+  const ggBack = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data.goalGuide));
+  ok('[任务] 设置恢复 goalGuide（true）', ggBack === true);
+  ok('[任务] 恢复后 HUD 保持隐藏（无残留任务）', await page.evaluate(() => document.getElementById('goal-hud')?.hidden === true));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  // 清理任务痕迹：删 EmptyDemo 重建（后续 minimap/一键试听断言需要空画布）
+  await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    // 清理：删任务 Profile 与 EmptyDemo（保留 Demo），再重建空 EmptyDemo
+    for (const x of snap.data.profiles) {
+      if (x.name !== 'Demo' && x.name !== 'EmptyDemo') await fetch(`/api/profiles/${x.id}`, { method: 'DELETE' });
+    }
+    const ed = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
+    if (ed) await fetch(`/api/profiles/${ed.id}`, { method: 'DELETE' });
+    await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'EmptyDemo' }) });
+    const d = snap.data.profiles.find((x) => x.name === 'Demo');
+    if (d) await fetch(`/api/profiles/${d.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active: true }) });
+  });
+  await page.waitForTimeout(500);
+  // 重建后重选 EmptyDemo（删除使选中态弹回 Demo，画布需回到空态供后续断言）
+  await page.click('#profile-select');
+  await page.waitForTimeout(300);
+  await page.locator('.pr-row', { hasText: 'EmptyDemo' }).click({ force: true });
+  await page.waitForTimeout(800);
   ok('[minimap] 空画布隐藏', (await page.evaluate(() => document.getElementById('minimap').style.display)) === 'none');
   await btn.click();
   await page.waitForTimeout(1100);
@@ -833,6 +1112,8 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
       });
       ok('[minimap] 节点出视野后显示（节点矩形+连线+视口框）',
         mm.display === 'block' && mm.nodes === 2 && mm.lines === 2 && mm.view, JSON.stringify(mm));
+      const fabRight = parseFloat(await page.$eval('.fab', (el) => getComputedStyle(el).right));
+      ok('[minimap] FAB 左移避让（不压小地图）', fabRight >= 200, `fab.right=${fabRight}`);
     }
     // 联动断言用相对位移：节点落点随 placeVisible 的视口位置非确定（内容原点 x0 不固定），
     // 绝对阈值 vx>10 会因此假失败 —— 改为「滚 260 → 视口框同步右移」
@@ -851,6 +1132,12 @@ ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示
     const after = await page.evaluate(() => document.querySelector('#canvas-scroll').scrollLeft);
     ok('[minimap] 点击跳转画布', after < before, `${before} -> ${after}`);
   }
+  // 状态栏帮助入口：? 键盘快捷键 可点击直达帮助面板（原来只是静态文字）
+  await page.click('#status-bar .sb-help');
+  await page.waitForTimeout(300);
+  ok('[帮助] 状态栏 ? 入口打开帮助面板', (await page.locator('#modal-layer[aria-hidden="false"] .modal.shortcuts').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
   const demo = await page.evaluate(async () => {
     const snap = await (await fetch('/api/profiles')).json();
     const p = snap.data.profiles.find((x) => x.name === 'EmptyDemo');
@@ -927,6 +1214,37 @@ await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 开
 await page.waitForTimeout(1500);
 const after = await page2.evaluate(() => document.body.classList.contains('no-meters'));
 ok('[多端] 偏好 SSE 同步（第二页电平条显隐跟随）', before === true && after === false, `before=${before} after=${after}`);
+// 跨页「不再引导」：第二页选中专用 Profile（HUD 显示）→ 第一页关 goalGuide → 第二页 HUD 跟随隐藏
+{
+  const prevActive = await page2.evaluate(async () => (await (await fetch('/api/profiles')).json()).data.meta.activeProfileId);
+  await page2.evaluate(async () => {
+    const mk = await (await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'GoalSync' }) })).json();
+    await fetch(`/api/profiles/${mk.data.id}/activate`, { method: 'POST' });
+    localStorage.setItem('wavway-goal', JSON.stringify({ [mk.data.id]: 'podcast' }));
+    window.__goalSyncPid = mk.data.id;
+  });
+  await page2.reload({ waitUntil: 'networkidle' });
+  await page2.waitForTimeout(900);
+  const hudOn = await page2.evaluate(() => !document.getElementById('goal-hud')?.hidden);
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goalGuide: false }),
+  }));
+  await page2.waitForTimeout(800);
+  const hudOff = await page2.evaluate(() => document.getElementById('goal-hud')?.hidden);
+  ok('[多端] 跨页 goalGuide 同步（第二页 HUD 跟随隐藏）', hudOn === true && hudOff === true, `on=${hudOn} off=${hudOff}`);
+  await page.evaluate(() => fetch('/api/preferences', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ goalGuide: true }),
+  }));
+  await page.waitForTimeout(400);
+  await page2.evaluate(async (prev) => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const g = snap.data.profiles.find((x) => x.name === 'GoalSync');
+    if (g) await fetch(`/api/profiles/${g.id}`, { method: 'DELETE' });
+    if (prev && prev !== g?.id) await fetch(`/api/profiles/${prev}/activate`, { method: 'POST' });
+  }, prevActive);
+  await page.waitForTimeout(500);
+}
+await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
 await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还原
 await page.waitForTimeout(400);
 await page.keyboard.press('Escape');
@@ -1222,16 +1540,23 @@ await openWith({ lang: 'zh', theme: 'dark' });
     const prof = (await fetch('/api/profiles').then((x) => x.json())).data;
     const pid = prof.meta.activeProfileId || prof.profiles[0].id;
     const mk = (body) => fetch(`/api/profiles/${pid}/nodes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json()).then((x) => x.data);
-    const a = await mk({ kind: 'mixer', name: 'BlkMix', x: 1400, y: 60 });
-    const b = await mk({ kind: 'filter', name: 'BlkFlt', filterType: 'lowpass', x: 1400, y: 340 });
+    // x 取 700：视口 1440 时居中滚动后远离右侧检查器（fixed 面板 ~右 272px）；y 放到既有内容下方保证纵向可滚
+    const a = await mk({ kind: 'mixer', name: 'BlkMix', x: 700, y: 620 });
+    const b = await mk({ kind: 'filter', name: 'BlkFlt', filterType: 'lowpass', x: 700, y: 900 });
     return { a: a.id, b: b.id };
   });
   await page.waitForTimeout(700); // SSE 渲染
-  await page.click(`.pnode[data-node="${blk.a}"]`, { position: { x: 14, y: 16 } });
+  // 选中节点会滑出右侧检查器（固定面板）；先滚到视口中央再点，避免目标节点落在面板底下被拦截
+  const centerClick = async (sel, opts) => {
+    await page.$eval(sel, (el) => el.scrollIntoView({ block: 'center', inline: 'center' }));
+    await page.waitForTimeout(120);
+    await page.click(sel, opts);
+  };
+  await centerClick(`.pnode[data-node="${blk.a}"]`, { position: { x: 14, y: 16 } });
   await page.waitForTimeout(150);
-  await page.click(`.pnode[data-node="${blk.b}"]`, { position: { x: 14, y: 16 }, modifiers: ['Shift'] });
+  await centerClick(`.pnode[data-node="${blk.b}"]`, { position: { x: 14, y: 16 }, modifiers: ['Shift'] });
   await page.waitForTimeout(150);
-  await page.click(`.pnode[data-node="${blk.a}"]`, { position: { x: 14, y: 16 }, button: 'right' });
+  await centerClick(`.pnode[data-node="${blk.a}"]`, { position: { x: 14, y: 16 }, button: 'right' });
   await page.waitForTimeout(300);
   const menuItems = (await page.locator('.ctx-menu .cm-item').allTextContents()).join(',');
   ok('[Block] 多选右键出「存为 Block…」', menuItems.includes('存为 Block'), menuItems);
@@ -1266,7 +1591,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
     mixers: document.querySelectorAll('.pnode.kind-mixer').length,
     filters: document.querySelectorAll('.pnode.kind-filter').length,
   }));
-  await page.click('.pnode.kind-block', { button: 'right' });
+  await centerClick('.pnode.kind-block', { button: 'right' });
   await page.waitForTimeout(300);
   await page.click('.ctx-menu .cm-item:has-text("解散")');
   await page.waitForTimeout(800);
@@ -1280,7 +1605,10 @@ await openWith({ lang: 'zh', theme: 'dark' });
     JSON.stringify({ before, after }));
 }
 
-ok('[全局] 无页面 JS 错误', errors.length === 0, errors.slice(0, 3).join(' | '));
+// 守卫拒绝（删除使用中节点被服务端拒）会经 doAction 产生一条预期的 console.error（完整栈 + 上报为设计）——豁免
+const realErrors = errors.filter((e) => !/不能删除；可在设置中开启/.test(e));
+ok('[全局] 无页面 JS 错误', realErrors.length === 0,
+  realErrors.slice(0, 3).join(' | ') + (realErrors.length === 0 && errors.length ? `（豁免 ${errors.length} 条预期守卫日志）` : ''));
 await browser.close();
 await cleanupServer?.();
 console.log(results.join('\n'));

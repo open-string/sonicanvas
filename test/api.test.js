@@ -239,7 +239,7 @@ test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽�
   assert.equal(initial.status, 200);
   assert.equal(initial.json.ok, true);
   // 默认值与 GUI localStorage 默认一致（否则服务端空值会反向覆盖客户端）
-  assert.deepEqual(initial.json.data, { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, allowDeleteActive: false,
+  assert.deepEqual(initial.json.data, { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, goalGuide: true, allowDeleteActive: false,
     pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true });
 
   // SSE：PUT 偏好应广播 preferences 事件（多端同步）
@@ -273,7 +273,7 @@ test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽�
 
   const put = await api('PUT', '/api/preferences', { meters: true, selfNode: true, evil: 'hack', lang: 'en' });
   assert.equal(put.status, 200);
-  assert.deepEqual(put.json.data, { flowAnim: true, meters: true, selfNode: true, autoOnboard: true, allowDeleteActive: false,
+  assert.deepEqual(put.json.data, { flowAnim: true, meters: true, selfNode: true, autoOnboard: true, goalGuide: true, allowDeleteActive: false,
     pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true });
 
   const deadline = Date.now() + 5000;
@@ -289,6 +289,16 @@ test('用户偏好：GET/PUT /api/preferences（布尔白名单 + 未知键忽�
 
   // 持久化：引擎 snapshot.meta携带（写盘由 debounce 完成，此处验证内存态）
   assert.equal(server.engine.getPreferences().selfNode, true);
+});
+
+test('最近事件：GET /api/events/log 环形缓冲（形状；无核环境可为空）', async () => {
+  const res = await api('GET', '/api/events/log');
+  assert.equal(res.status, 200);
+  assert.ok(Array.isArray(res.json.data.events), 'events 为数组');
+  for (const e of res.json.data.events) {
+    assert.equal(typeof e.at, 'number');
+    assert.equal(typeof e.msg, 'string');
+  }
 });
 
 test('GUI 日志上报：POST /api/log 恒 ok（fire-and-forget 端点）', async () => {

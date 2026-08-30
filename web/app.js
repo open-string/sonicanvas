@@ -33,6 +33,9 @@ const state = {
   selectedId: null,
   connected: false,
   bootFailed: false, // loadAll 失败 → 失败页驻留（连上后由 SSE hello 清除）
+  undoDepth: 0, // 撤销/重做栈深（服务端快照携带）—— 按钮置灰依据
+  redoDepth: 0,
+  eventLog: [], // 最近事件（环形缓冲，服务端推 SSE event-log；设置「关于」页回看）
   hardware: null,
   sysAudio: null,
   recordings: [],
@@ -55,7 +58,7 @@ const SETTINGS_KEY = 'wavway-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, selfNode: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, goalGuide: true, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -65,8 +68,9 @@ function saveSettings() {
 
 /* ---------------- 偏好服务端同步（多端一致；localStorage 作离线缓存） ---------------- */
 
-/** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
+/** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。
+ *  selfNode 已退出设置（wavway 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
@@ -77,6 +81,7 @@ function applyServerPrefs(prefs) {
   if (changed) {
     saveSettings();
     if (settings.meters) startMeters();
+    if (!settings.goalGuide) clearAllGoals(); // 其他端关闭了引导：本地任务一并遗忘
     render();
     updateSettingsDom(); // 弹层开着时同步刷新开关状态（局部，不重建卡片）
   }
@@ -126,17 +131,20 @@ function applyLang() {
   const fitBtn = $('#zoom-fit'), arrBtn = $('#arrange-btn');
   if (fitBtn) { fitBtn.innerHTML = tiny(ICON.fit, 13); fitBtn.title = t('canvas.fit'); fitBtn.setAttribute('aria-label', t('canvas.fit')); }
   if (arrBtn) { arrBtn.innerHTML = tiny(ICON.layout, 13); arrBtn.title = t('canvas.arrange'); arrBtn.setAttribute('aria-label', t('canvas.arrange')); }
+  const kb = $('#shortcuts-btn');
+  if (kb) { kb.innerHTML = ICON.keyboard; kb.title = t('shortcuts.title'); kb.setAttribute('aria-label', t('shortcuts.title')); }
 }
 
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
 const animOn = () => settings.flowAnim && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** wavway 自身进程（node / ww-audio / Wavway 壳）在 HAL 的应用条目 —— 默认不显示。 */
+/** wavway 自身进程（node / ww-audio / Wavway 壳）在 HAL 的应用条目 —— 恒不显示
+ *  （它们是 wavway 的引擎室，不是用户路由的一部分；原设置项随本轮简化移除）。
+ *  服务端 AutoLife 同步推 selfNode:false 对齐。 */
 const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
 const isSelfApp = (name) => !!(name && SELF_APP_RE.test(String(name).trim()));
-/** 画布可见节点（设置关闭时滤掉 wavway 自身的应用节点；连线因端口缺失自动跳过）。 */
+/** 画布可见节点（恒滤掉 wavway 自身的应用节点；连线因端口缺失自动跳过）。 */
 function visibleNodes(p) {
-  if (settings.selfNode) return p.nodes;
   return p.nodes.filter((n) => !(n.kind === 'application' && isSelfApp(n.ref?.name)));
 }
 
@@ -325,7 +333,7 @@ async function loadAll() {
   api('GET', '/api/plugins')
     .then((r) => { state.plugins = r; render(); })
     .catch(() => {});
-  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, vdevices] = await Promise.all([
+  const [snap, physical, apps, hardware, sysAudio, recs, perms, health, vdevices, eventLog] = await Promise.all([
     api('GET', '/api/profiles'),
     api('GET', '/api/physical'),
     api('GET', '/api/apps'),
@@ -335,8 +343,10 @@ async function loadAll() {
     api('GET', '/api/permissions').catch(() => null),
     api('GET', '/api/health').catch(() => null),
     api('GET', '/api/vdevices').catch(() => null),
+    api('GET', '/api/events/log').catch(() => null),
   ]);
   applySnapshot(snap);
+  state.eventLog = eventLog?.events || [];
   state.physical = physical;
   state.apps = apps;
   state.hardware = hardware;
@@ -353,6 +363,28 @@ function applySnapshot(snap) {
   state.profiles = snap?.profiles || [];
   state.activeId = snap?.meta?.activeProfileId ?? null;
   state.blocks = snap?.blocks || []; // Block 库随 profiles 快照下发（engine.snapshot 携带）
+  // 撤销栈深（SSE profiles / GET profiles 附带）→ undo/redo 按钮置灰跟随
+  if (snap && Number.isInteger(snap.undoDepth)) {
+    state.undoDepth = snap.undoDepth;
+    state.redoDepth = snap.redoDepth ?? 0;
+    updateEditButtons();
+  }
+}
+
+/** undo/redo 按钮：栈空 = 无可撤销/重做 → 置灰（视觉可供性，键盘 ⌘Z 不受影响）。 */
+function updateEditButtons() {
+  const ub = $('#undo-btn'), rb = $('#redo-btn');
+  if (ub) ub.disabled = !(state.undoDepth > 0);
+  if (rb) rb.disabled = !(state.redoDepth > 0);
+}
+
+/** undo/redo 响应携带的最新栈深回填（SSE profiles 回证也会带，这里先行一步）。 */
+function applyUndoDepths(r) {
+  if (r && Number.isInteger(r.undoDepth)) {
+    state.undoDepth = r.undoDepth;
+    state.redoDepth = r.redoDepth ?? 0;
+    updateEditButtons();
+  }
 }
 
 function ensureSelection() {
@@ -430,9 +462,32 @@ function nodeRects(p, excludeIds = []) {
 
 /** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列（web/lib/place.js）。 */
 
+/** 引导 HUD 的矩形（field 坐标）：展开且可见时作为落位障碍 —— 新增节点不再落到 HUD 底下。
+ *  HUD 是 viewport 固定件，换算需扣掉滚动容器偏移并除以缩放（zoom 原点在内容 0,0）。 */
+function hudFieldRect() {
+  const hud = $('#goal-hud');
+  const sc = $('#canvas-scroll');
+  if (!hud || hud.hidden || hudCollapsed || !sc) return null;
+  const r = hud.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const sr = sc.getBoundingClientRect();
+  return {
+    x: (r.left - sr.left + sc.scrollLeft) / canvasZoom,
+    y: (r.top - sr.top + sc.scrollTop) / canvasZoom,
+    w: r.width / canvasZoom, h: r.height / canvasZoom,
+  };
+}
+
+/** 落位障碍 = 既有节点（+ 展开中的 HUD）。 */
+function placeObstacles(p, selfId = null) {
+  const hud = hudFieldRect();
+  const rects = nodeRects(p, selfId ? [selfId] : []);
+  return hud ? [...rects, { id: '__hud__', ...hud }] : rects;
+}
+
 /** 新增节点的落点：期望位置被占则自动找空位（不覆盖既有节点）。 */
 function placeFree(p, x, y, selfId = null) {
-  return findFreeSpot(x, y, nodeRects(p, selfId ? [selfId] : []), { w: 230, h: 200 });
+  return findFreeSpot(x, y, placeObstacles(p, selfId), { w: 230, h: 200 });
 }
 
 /** 优先落在画布当前可视区内（列按距视口中心由近及远扫描，新节点落在用户视野中央而非边缘）；
@@ -447,7 +502,7 @@ function placeVisible(p, laneX, laneY, selfId = null) {
   const field = $('#field');
   const size = { w: 230, h: 200 };
   if (sc && field) {
-    const others = nodeRects(p, selfId ? [selfId] : []);
+    const others = placeObstacles(p, selfId);
     const vx = Math.max(0, sc.scrollLeft / canvasZoom);
     const vy = Math.max(0, sc.scrollTop / canvasZoom);
     const vw = Math.min(sc.clientWidth / canvasZoom, field.scrollWidth - vx);
@@ -534,6 +589,8 @@ function render() {
   }
   pendingRender = false;
   renderTopbar();
+  renderStatusBar();
+  renderGoalHud();
   renderMain();
   applyZoomDom(); // renderMain 重建 #field 会清掉 transform
   afterRender();
@@ -568,6 +625,7 @@ function applySelection(extra) {
   $$('.card, .pnode').forEach((el) => el.classList.toggle('selected', nodes.has(el.dataset.node)));
   $$('.flow-g').forEach((g) =>
     g.classList.toggle('selected', g.dataset.flowType === 'user' && edges.has(g.dataset.edgeId)));
+  renderInspector();
 }
 
 const hasSelection = () => selection.nodes.size > 0 || selection.edges.size > 0;
@@ -666,7 +724,7 @@ async function handleShellCommand(cmd) {
   }
   if (cmd.startsWith('pref:')) {
     const key = cmd.slice('pref:'.length);
-    if (['meters', 'flowAnim', 'selfNode'].includes(key)) await togglePref(key);
+    if (['meters', 'flowAnim'].includes(key)) await togglePref(key);
     return;
   }
   switch (cmd) {
@@ -700,7 +758,6 @@ async function togglePref(key) {
   saveSettings();
   pushPreference(key, settings[key]);
   if (key === 'meters' && settings.meters) startMeters();
-  if (key === 'selfNode') render();
   renderTopbar(); // 推送新状态回菜单（打勾跟随）
 }
 
@@ -712,7 +769,7 @@ function pushUiState() {
     cmd: 'uiState',
     selectedId: state.selectedId,
     profiles: (state.profiles || []).map((p) => ({ id: p.id, name: p.name, active: isActive(p) })),
-    prefs: { meters: !!settings.meters, flowAnim: !!settings.flowAnim, selfNode: !!settings.selfNode },
+    prefs: { meters: !!settings.meters, flowAnim: !!settings.flowAnim },
   });
 }
 
@@ -825,7 +882,7 @@ function updateMinimap() {
   const p = selectedProfile();
   const sc = $('#canvas-scroll');
   const nodes = p ? visibleNodes(p) : [];
-  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; return; }
+  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; document.body.classList.remove('mm-visible'); return; }
   // 视口（field 坐标）
   const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
   const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
@@ -844,8 +901,9 @@ function updateMinimap() {
     && x1 <= vx + vw + MINIMAP_VIS_MARGIN && y1 <= vy + vh + MINIMAP_VIS_MARGIN;
   if (strictlyOutside) mm._show = true;
   else if (insideWithMargin) mm._show = false;
-  if (!mm._show) { mm.style.display = 'none'; return; }
+  if (!mm._show) { mm.style.display = 'none'; document.body.classList.remove('mm-visible'); return; }
   mm.style.display = 'block';
+  document.body.classList.add('mm-visible'); // FAB 避让（同角叠加，见 CSS body.mm-visible .fab）
   mm.setAttribute('width', MINIMAP_W);
   mm.setAttribute('height', MINIMAP_H);
   x0 -= MINIMAP_PAD; y0 -= MINIMAP_PAD; x1 += MINIMAP_PAD; y1 += MINIMAP_PAD;
@@ -1146,12 +1204,19 @@ function renderMain() {
 
 function canvasEmptyHtml() {
   const hasOut = (state.physical.outputs || []).some((x) => !x.virtual);
+  const task = (id, icon) => `<button class="ce-task" data-action="template" data-t="${id}">${icon}<span>${t(`tpl.${id}.name`)}</span></button>`;
   return `
   <div class="canvas-empty">
     <b>${t('canvas.emptyTitle')}</b><br/>
     ${t('canvas.emptyBody')}<br/>
     <button class="btn sm primary" data-action="demo-listen">${ICON.wave} ${t('canvas.demoListen')}</button>
+    <div class="ce-tasks">
+      ${task('app', ICON.app)}
+      ${task('sys', ICON.cast)}
+      ${task('podcast', ICON.mic)}
+    </div>
     <div class="ce-hint">${hasOut ? t('canvas.demoHint') : t('canvas.demoNoOut')}</div>
+    <div class="ce-legend"><span class="lg-line lg-user"></span>${t('legend.userShort')}<span class="lg-line lg-sys"></span>${t('legend.sysShort')}</div>
   </div>`;
 }
 
@@ -1190,21 +1255,20 @@ const noteName = (n) => `${NOTE_NAMES[n % 12]}${Math.floor(n / 12) - 1}`;
 
 
 /** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
- *  设备与应用节点画布唯一，用 pin 控制常驻（未 pin 且无连线 → 一段时间自动隐藏）；
- *  插件节点可多个同类，用 × 手动删除。 */
+ *  一种头一个故事：固定（图钉）= 常驻画布；× = 从画布移除 —— 设备/应用/处理节点全部一致。
+ *  设备与应用画布唯一（固定与否决定是否随活动自动隐藏）；插件节点可多个同类，× 直接删除。 */
 function nodeHeadHtml(node, icon, title, badge = '') {
   const pinnable = node.kind === 'input' || node.kind === 'application' || node.kind === 'device' || node.kind === 'soundcard';
-  let action;
+  let action = '';
   if (pinnable) {
     const pinned = !!node.params?.pinned;
-    action = `
+    action += `
     <button class="btn icon ghost nh-pin ${pinned ? 'pinned' : ''}" data-action="toggle-pin" data-node="${node.id}"
       aria-label="${pinned ? t('node.unpin') : t('node.pin')}" title="${pinned ? t('node.pinOn') : t('node.pinOff')}">${tiny(pinned ? ICON.pin : ICON.pinOff, 13)}</button>`;
-  } else {
-    action = `
-    <button class="btn icon danger ghost nh-close" data-action="rm-node" data-node="${node.id}"
-      aria-label="${t('node.remove')}" title="${t('node.remove')}">${tiny(ICON.x, 12)}</button>`;
   }
+  action += `
+    <button class="btn icon ghost nh-close" data-action="rm-node" data-node="${node.id}"
+      aria-label="${t('node.remove')}" title="${t('node.remove')}">${tiny(ICON.x, 12)}</button>`;
   // 应用节点：通用图形上叠真实应用图标（加载成功才显示，失败回退 —— 见 appIconImg）
   const iconInner = node.kind === 'application' ? icon + appIconImg(node.ref?.name) : icon;
   return `
@@ -1260,45 +1324,38 @@ function sourceCardHtml(n, p) {
   const inputEntry = n.kind === 'input' ? (state.physical.inputs || []).find((x) => x.id === n.ref?.id) : null;
   const devCtl = inputEntry ? devCtlHtml(inputEntry.hwId, 'input', inputEntry) : '';
 
-  // 应用节点：上下两层 —— 上层 = 默认输出（系统默认流，开关 + 专属端口），
-  // 下层 = wavway 连线（音量/静音只管路由副本，不关联默认输出）
+  // 应用节点（端口合并版）：单一出端口列同时承载 绿=wavway 路由流 与 红=默认输出系统流
+  //（播放且默认输出开 → 端口带红环徽标，红线锚定同一端口；无系统流则无徽标）。
+  // 默认输出开关降为纤细一行（不再占用独立端口列），录音端口仍居左（输入方向）。
   if (app) {
     const origOn = n.ref.muteOriginal !== true;
     const playing = !!appInfo?.playing;
-    // 录音中的应用：输入端口 = 实际录音声道（系统录音链路琥珀线的锚点，不可手动连线）
+    const sysFlow = playing && origOn;
+    // 录音中的应用：输入端口 = 实际录音声道（系统录音链路红线的锚点，不可手动连线）
     const recInfo = appInfo?.recording ? ((appInfo.inputDeviceInfo || [])[0] ?? null) : null;
     const recCh = Math.min(recInfo?.channels || 2, MAX_GUI_PORTS);
     const recPorts = recInfo ? `<div class="ports pr-in">${Array.from({ length: Math.max(1, recCh) }, (_, ch) => `
       <span class="port orig rec dir-in" data-recport="${n.id}:${ch}" title="${t('app.recPort', { n: ch + 1 })}">
         <span class="pd"></span><span class="pl">${ch + 1}</span>
       </span>`).join('')}</div>` : '';
-    // 默认输出端口：播放中显示（开=琥珀 / 关=灰）；无播放 = 无系统流 → 端口与连线隐藏。
-    // 自动连线到输出设备，不支持手动连接。
-    const origPorts = playing ? `<div class="ports pr-out">${[0, 1].map((ch) => `
-      <span class="port orig dir-out ${origOn ? '' : 'off'}" data-origport="${n.id}:${ch}"
-        title="${t('app.origPort', { side: t(ch === 0 ? 'side.L' : 'side.R') })}">
-        <span class="pd"></span><span class="pl">${ch === 0 ? 'L' : 'R'}</span>
-      </span>`).join('')}</div>` : '';
     return `
-  <div class="card kind-application two-layer ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-application ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+    <div class="app-ports ${sysFlow ? 'sys-on' : playing ? 'sys-off' : ''}" title="${sysFlow ? t('app.sysFlowOn') : ''}">
+      ${portsHtml(n, 'out')}
+    </div>
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('application'), recBadge)}
+    ${recPorts}
     <div class="app-orig-row">
       <span class="ao-label">${t('app.origLabel')}</span>
       <button class="btn icon sm mute-btn ${origOn ? '' : 'toggled'}" data-action="orig" data-node="${n.id}"
         title="${origOn ? t('app.origOn') : t('app.origOff')}" aria-label="${t('app.origLabel')}：${origOn ? t('common.on') : t('common.off')}">${origOn ? ICON.speaker : ICON.speakerOff}</button>
-      ${origPorts}
     </div>
-    <div class="layer-divider" title="${t('app.divider')}"></div>
-    <div class="app-taps-layer">
-      ${recPorts}
-      ${portsHtml(n, 'out')}
-      ${volRowHtml({
-        vol, muted, ariaName: n.ref?.name, muteTitle: t('app.muteTitle'),
-        volAttrs: `data-action="vol" data-node="${n.id}"`,
-        muteAttrs: `data-action="mute" data-node="${n.id}"`,
-      })}
-      ${meterHtml(n, 2, t('node.levelOut'))}
-    </div>
+    ${volRowHtml({
+      vol, muted, ariaName: n.ref?.name, muteTitle: t('app.muteTitle'),
+      volAttrs: `data-action="vol" data-node="${n.id}"`,
+      muteAttrs: `data-action="mute" data-node="${n.id}"`,
+    })}
+    ${meterHtml(n, 2, t('node.levelOut'))}
   </div>`;
   }
 
@@ -1401,7 +1458,7 @@ function sourceCardHtml(n, p) {
     const amp = n.params.amp ?? 0.85;
     const on = !!n.params.on;
     return `
-  <div class="card kind-tone ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-tone ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel('tone'))}
     <div class="card-controls">
@@ -1426,7 +1483,7 @@ function sourceCardHtml(n, p) {
   }
 
   return `
-  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, n.ref?.name || kindLabel(n.kind))}
     ${inputEntry ? devCtl : volRowHtml({
@@ -1488,7 +1545,7 @@ function outputCardHtml(n) {
   const outEntry = (state.physical.outputs || []).find((x) => x.id === n.ref?.id);
   const outCtl = devCtlHtml(outEntry?.hwId, 'output', outEntry);
   return `
-  <div class="card kind-device has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-device has-in-ports ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.speaker, (n.ref?.name || kindLabel('device')).replace(/ \((Input|Output)\)$/, ''))}
     ${outCtl}
@@ -1515,7 +1572,7 @@ function soundcardCardHtml(n) {
         </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
       </label>
       <button class="btn icon sm danger ghost" data-action="vdev-del" data-uid="${esc(n.ref.uid)}" data-node="${n.id}"
-        title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.x, 12)}</button>
+        title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>
     </div>` : '';
   const meterSide = (kind, title) => `
     <div class="sc-meter" aria-label="${title}">
@@ -1524,7 +1581,7 @@ function soundcardCardHtml(n) {
       <span class="dm"><i data-meter="nd-${n.id}-${kind}-R"></i></span>
     </div>`;
   return `
-  <div class="card kind-soundcard has-in-ports ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
+  <div class="card kind-soundcard has-in-ports ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}">
     ${portsHtml(n, 'in')}
     ${nodeHeadHtml(n, ICON.wave, n.ref?.name || kindLabel('soundcard'))}
     ${chCtl}
@@ -1548,7 +1605,7 @@ function procNodeHtml(n) {
     body = `
       <div class="card-controls">
         <label class="hint sc-ch">
-          <select data-action="proc-inchannels" style="padding:2px 4px;font-size:11px" aria-label="${t('mixer.inputs')}">
+          <select data-action="proc-inchannels" aria-label="${t('mixer.inputs')}">
             ${chans.map((c) => `<option value="${c}" ${c === n.inChannels ? 'selected' : ''}>${c}</option>`).join('')}
           </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
         </label>
@@ -1602,7 +1659,8 @@ function procNodeHtml(n) {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
     body = `
       <div class="card-controls">
-        <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}">
+        <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}"
+          aria-label="${rec ? t('rec.stopAria') : t('rec.button')}" ${rec ? 'aria-live="polite"' : ''}>
           ${rec ? `${ICON.stop}<span class="rec-time" data-rec-time>${recTimeText(rec.ms)}</span>` : `${ICON.rec} ${t('rec.button')}`}
         </button>
         ${rec ? `<span class="rec-state">${t('rec.recording')}</span>` : ''}
@@ -1611,7 +1669,7 @@ function procNodeHtml(n) {
   }
   const meterBars = n.kind === 'mixer' ? 1 : 2;
   return `
-  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isAutoNode(n) ? 'auto-node' : ''}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
+  <div class="pnode kind-${n.kind} ${muted ? 'muted' : ''} ${isTransient(n) ? 'unpinned' : ''}" role="group" aria-label="${esc(nodeLabel(n))}" style="left:${pos.x}px;top:${pos.y}px" data-node="${n.id}" data-proc>
     ${portsHtml(n, 'in')}
     ${portsHtml(n, 'out')}
     ${nodeHeadHtml(n, icon, nodeLabel(n))}
@@ -1640,30 +1698,35 @@ const sliderToFreq = (v) => {
   return f < 100 ? Math.round(f * 10) / 10 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
 };
 
-/** 自动节点（服务端 AutoLife 管理，活动停止自动移除；用户连线即采纳=实线边框）。 */
-const isAutoNode = (n) => n.params?.origin === 'auto' && !n.params?.pinned;
+/** 未固定（临时）节点：虚框显示，活动停止自动隐藏 —— 手动与自动来源一致（AutoLife 回收
+ *  不分来源，视觉也应一个维度一个表达：固定 = 实框常驻，未固定 = 虚框临时）。
+ *  tone/system 是非活动驱动的常驻源（不参与回收），不标虚框；处理节点不参与固定。 */
+const isTransient = (n) => !n.params?.pinned
+  && (n.kind === 'input' || n.kind === 'application' || n.kind === 'device' || n.kind === 'soundcard');
 
 /* ---------------- 空状态 / 模板 ---------------- */
 
 function emptyStateHtml() {
-  const tpl = (id, icon, tint, nameKey, descKey, flowKey) => `
+  /* 任务启动页（Guided 层）：新手想到的是任务不是节点图；每张任务卡带步骤预览，
+   * 点击建图并由 HUD 接管引导；空白画布降级为次入口。 */
+  const card = (id, icon, tint, nameKey, descKey, steps) => `
   <div class="template-card" data-action="template" data-t="${id}" role="button" tabindex="0">
     <span class="t-icon" style="color:${tint}">${icon}</span>
     <span class="t-name">${t(nameKey)}</span>
     <span class="t-desc">${t(descKey)}</span>
-    <span class="t-flow">${t(flowKey)}</span>
+    <span class="t-steps">${steps.map((sk, i) => `<span class="t-step${i === 0 ? ' current-hint' : ''}"><i>${i + 1}</i>${t(sk)}</span>`).join('')}</span>
   </div>`;
   return `
   <div class="empty">
-    <div style="display:flex;justify-content:center">${ICON.wave.replace('<svg', '<svg width="44" height="44" style="color:var(--accent);opacity:.9"')}</div>
-    <div class="big">${t('empty.title')}</div>
-    <div class="sub">${t('empty.sub')}</div>
+    <span class="hero-badge">${tiny(ICON.wave, 12)} ${t('empty.badge')}</span>
+    <div class="big">${t('empty.heroTitle')}</div>
+    <div class="sub">${t('empty.heroSub')}</div>
     <div class="template-grid">
-      ${tpl('blank', ICON.plus, 'var(--text-2)', 'tpl.blank.name', 'tpl.blank.desc', 'tpl.blank.flow')}
-      ${tpl('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', 'tpl.podcast.flow')}
-      ${tpl('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', 'tpl.app.flow')}
-      ${tpl('sys', ICON.globe, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', 'tpl.sys.flow')}
+      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
+      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', ['goal.obsCard.s1', 'goal.obsCard.s2'])}
+      ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
     </div>
+    <div class="blank-entry">${t('empty.blankLead')}<button data-action="template" data-t="blank">${t('tpl.blank.name')} →</button></div>
   </div>`;
 }
 
@@ -1684,10 +1747,12 @@ async function applyTemplate(id) {
       const spk = state.physical.outputs.find((x) => !x.virtual) || state.physical.outputs[0];
       if (!mic0 || !spk) throw new Error(t('toast.noPhysical'));
       // 新 Profile 内累积占位（POST 返回的 p 是快照，不随 addNode 更新）
+      // 第一列起点在 HUD 下方（HUD 常驻左上 ~56..220，任务模板必挂 HUD）——
+      // 否则用户点完任务卡，第一步的麦克风节点正好被引导 HUD 盖住
       const placed = [];
       const spot = (x, y, w, h) => { const s = findFreeSpot(x, y, placed, { w, h }); placed.push({ x: s.x, y: s.y, w, h }); return s; };
-      const s1 = spot(36, 36, 230, 170);
-      const s2 = spot(390, 36, 216, 260);
+      const s1 = spot(36, 240, 230, 170);
+      const s2 = spot(390, 36, 230, 260);
       const s3 = spot(780, 36, 230, 170);
       const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: mic0.id, name: mic0.name }, pinned: true, volume: 0.85, x: s1.x, y: s1.y });
       const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer', name: t('tpl.podcast.mixerName'), pinned: true, x: s2.x, y: s2.y });
@@ -1695,15 +1760,17 @@ async function applyTemplate(id) {
       await connectAll(p.id, src, mix);
       await connectAll(p.id, mix, out);
       await api('PATCH', `/api/profiles/${p.id}`, { active: true });
+      setGoal(p.id, 'podcast');
       toast(t('toast.podcastReady'));
       return;
     }
     if (id === 'app') {
       const p = await api('POST', '/api/profiles', { name: t('tpl.app.name'), active: true }); // 新建即切换为生效配置
       state.selectedId = p.id;
-      const rs = findFreeSpot(390, 36, [], { w: 216, h: 150 });
+      const rs = findFreeSpot(390, 36, [], { w: 230, h: 150 });
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
       state.addTab = 'app';
+      setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
       render();
       await openAddPopover('[data-action="open-add"]', 'app');
@@ -1714,6 +1781,7 @@ async function applyTemplate(id) {
       state.selectedId = p.id;
       try {
         await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
+        setGoal(p.id, 'obs-card');
         toast(t('toast.sysReady'));
       } catch (err) {
         toast(t('toast.sysFail', { err: esc(err.message) }), { err: true });
@@ -1884,10 +1952,18 @@ function drawFlows() {
     for (const tNode of targets) {
       const chans = Math.min(2, inPorts(tNode));
       for (let ch = 0; ch < chans; ch++) {
-        const fromEl = $(`[data-origport="${n.id}:${ch}"]`);
+        // 端口合并：系统流锚定应用的同一出端口；端口缺失（未渲染等）兜底卡片右缘
+        const fromEl = portEl(n.id, 'out', ch);
         const toEl = portEl(tNode.id, 'in', ch);
-        if (!fromEl || !toEl) continue;
-        const a = centerOf(fromEl, base);
+        if (!toEl) continue;
+        let a;
+        if (fromEl) {
+          a = centerOf(fromEl, base);
+        } else {
+          const r = $(`.card[data-node="${n.id}"]`)?.getBoundingClientRect();
+          if (!r) continue;
+          a = { x: r.right - base.left, y: r.top - base.top + r.height / 2 };
+        }
         const b = centerOf(toEl, base);
         upsertFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
@@ -2147,6 +2223,8 @@ document.addEventListener('mouseout', (e) => {
 document.addEventListener('focusin', (e) => {
   const hit = e.target.closest?.('.flow-hit');
   if (hit) activateFlow(hit);
+  // 虚拟声卡自动命名：聚焦即全选建议名 —— 直接输入即覆盖，想保留就点「创建」
+  if (e.target.classList?.contains('vd-name')) e.target.select();
 });
 document.addEventListener('focusout', (e) => {
   // 焦点移入 tooltip（键盘去按「静音/断开」）时保持显示 —— 无条件隐藏会让操作按钮
@@ -2909,6 +2987,12 @@ function openShortcutsDialog() {
     <div class="modal shortcuts" role="dialog" aria-modal="true" aria-label="${t('sk.title')}">
       <h3>${tiny(ICON.keyboard, 15)} ${t('sk.title')}<button class="btn icon ghost sk-close" aria-label="${t('common.close')}">${tiny(ICON.x, 13)}</button></h3>
       <div class="sk-grid">
+        ${group('shortcuts.groupFlow', [
+          row(t('legend.user'), []).replace('<span class="sk-keys"></span>', '<span class="sk-keys"><span class="lg-line lg-user"></span></span>'),
+          row(t('legend.sys'), []).replace('<span class="sk-keys"></span>', '<span class="sk-keys"><span class="lg-line lg-sys"></span></span>'),
+          row(t('legend.flowState'), []).replace('<span class="sk-keys"></span>', '<span class="sk-keys"><span class="lg-line lg-solid"></span><span class="lg-line lg-dash"></span></span>'),
+          row(t('legend.transient'), []).replace('<span class="sk-keys"></span>', '<span class="sk-keys"><span class="lg-card"></span></span>'),
+        ])}
         ${group('sk.gCanvas', [
           row(t('sk.zoom'), ['⌘ +', '⌘ −', '⌘ 0']),
           row(t('sk.fit'), ['⌘ 1']),
@@ -3438,7 +3522,7 @@ function closePopover() {
 }
 
 function positionPopover(anchor, el) {
-  const w = Math.min(400, window.innerWidth - 24);
+  const w = Math.min(380, window.innerWidth - 24); // 与 .popover CSS 同宽（弹层宽度单一事实）
   // 指针定位模式（右键「在这里添加节点」）：贴指针展开，锚元素只承载 aria-expanded
   if (popover?.at) {
     el.style.width = w + 'px';
@@ -3502,6 +3586,17 @@ function refreshPopoverBody() {
     return;
   }
   body.innerHTML = addBodyHtml(); // 行内自带状态；勿再调 markPopoverAdded（无限递归）
+}
+
+/** 虚拟声卡自动命名：默认「虚拟声卡」，重名时递增序号（对已有卡名去重，含大小写）。 */
+function suggestCardName() {
+  const taken = new Set((state.physical.cards || []).map((c) => String(c.name || '').toLowerCase()));
+  const base = t('sc.suggestName');
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let i = 2; i < 100; i++) {
+    if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+  }
+  return base;
 }
 
 /** 添加节点分类：设备（输出/输入/双向环回）/ 应用 / 插件（mixer·filter·recorder）。
@@ -3646,7 +3741,7 @@ function addBodyHtml() {
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
-      .filter((a) => settings.selfNode || !isSelfApp(a.name))
+      .filter((a) => !isSelfApp(a.name))
       // 系统守护进程（arkaudiod 等非 .app 进程）默认隐藏；缺失标志（旧核）按应用保留
       .filter((a) => settings.showSystemProcesses || a.isApp !== false);
     return `
@@ -3683,11 +3778,15 @@ function addBodyHtml() {
     };
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
-    if (vd.driver) {
+    // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
+    if (vd.driver && !q) {
+      // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
+      // 「一键创建」而不是「先想名字再创建」
+      const suggested = suggestCardName();
       items.push(`
       <div class="vd-create">
         <div class="vd-form">
-          <input class="vd-name" type="text" maxlength="48" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
+          <input class="vd-name" type="text" maxlength="48" value="${esc(suggested)}" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
           <select class="vd-ch" aria-label="${t('sc.channels')}">
             ${[2, 4, 6, 8, 16, 32, 64].map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
           </select>
@@ -3703,7 +3802,7 @@ function addBodyHtml() {
       items.push(popoverRow({
         icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))', name: c.name,
         // meta 只保留通道数与「默认」标记；managed 信息本就多余（可删按钮已区分托管卡），长 meta 会把名称挤截断
-        meta: t('sc.rowMeta', { n: c.channels }) + (c.default ? ` · ${t('add.metaDefault')}` : ''),
+        meta: t('sc.rowMeta', { n: c.channels }) + (c.default ? ` · ${t('add.flagDefault')}` : ''),
         state: st,
         data: st === 'add'
           ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
@@ -3717,7 +3816,8 @@ function addBodyHtml() {
     }
     return items.join('') || `<div class="pop-empty">${t('sc.tabEmpty')}</div>`;
   }
-  // 设备 tab：物理输出 / 输入分行列出（虚拟声卡在独立 tab）
+  // 设备 tab：物理输出 / 输入分组列出（新建虚拟声卡不在此列 —— 创建属「虚拟声卡」tab，
+  // 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
   // v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
   // 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
   const cardIds = new Set((state.physical.cards || []).map((c) => c.id));
@@ -3731,23 +3831,17 @@ function addBodyHtml() {
       : { state: 'pin', nodes };
   };
   const items = [];
-  // 虚拟声卡快捷入口：设备 tab 是默认首页，用户第一眼应看到「可新建 wavway 虚拟声卡」
-  //（创建表单本体在「虚拟声卡」tab —— 此行只负责把人带过去）
-  if (!q || [t('sc.shortcutName'), t('add.tabVCard')].some((s) => s.toLowerCase().includes(q))) {
-    items.push(popoverRow({
-      icon: ICON.wave, tint: 'var(--kind-soundcard, var(--kind-output))',
-      name: t('sc.shortcutName'), meta: t('sc.shortcutMeta'),
-      state: 'plus', data: { 'data-action': 'add-tab', 'data-tab': 'vcard' },
-    }));
-  }
   // 「设为默认」hover 按钮：仅非默认设备显示（默认徽标已在 meta）
   const setDefaultBtn = (dev, scope) => (dev.default ? '' : `
     <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${dev.hwId}" data-scope="${scope}" data-name="${esc(dev.name)}"
       title="${t('add.setDefault')}" aria-label="${t('add.setDefault')}">${tiny(ICON.star, 13)}</button>`);
+  if (outs.length) items.push(`<div class="pop-group"><span>${t('add.outGroup')}</span></div>`);
   for (const o of outs) {
     const { state: st, nodes } = devState([devNode(o.id)]);
     items.push(popoverRow({
-      icon: ICON.speaker, name: o.name, meta: o.default ? t('add.metaDefault') : t('add.metaOut'),
+      icon: ICON.speaker, name: o.name,
+      // 分组头已标方向，行 meta 只留状态旗标（系统默认）—— 不再逐行重复「输出/输入」
+      meta: o.default ? t('add.flagDefault') : '',
       state: st,
       data: st === 'add'
         ? { 'data-action': 'add-device', 'data-cap': 'out', 'data-ref-id': esc(o.id), 'data-ref-name': esc(o.name) }
@@ -3755,16 +3849,21 @@ function addBodyHtml() {
       extra: setDefaultBtn(o, 'output'),
     }));
   }
+  if (ins.length) items.push(`<div class="pop-group"><span>${t('add.inGroup')}</span></div>`);
   for (const i of ins) {
     const { state: st, nodes } = devState([devNode(i.id)]);
     items.push(popoverRow({
-      icon: ICON.mic, name: i.name, meta: i.virtual ? t('add.metaVirtual') : t('add.metaIn'),
+      icon: ICON.mic, name: i.name, meta: i.virtual ? t('add.flagVirtual') : '',
       state: st,
       data: st === 'add'
         ? { 'data-action': 'add-device', 'data-cap': 'in', 'data-ref-id': esc(i.id), 'data-ref-name': esc(i.name) }
         : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
       extra: setDefaultBtn(i, 'input'),
     }));
+  }
+  // 指路条（文字链接，非设备行）：驱动在才有得建；搜索过滤时不打扰结果列表
+  if (!q && (state.vdevices || {}).driver) {
+    items.push(`<div class="pop-foot-hint" data-action="add-tab" data-tab="vcard" role="button" tabindex="0">${t('sc.deviceTabHint')}</div>`);
   }
   return items.join('') || `<div class="pop-empty">${t('add.noDevice')}</div>`;
 }
@@ -3992,9 +4091,9 @@ const ACTIONS = {
   },
   'vdev-create': async (el) => {
     const row = el.closest('.vd-create');
-    const name = $('.vd-name', row)?.value?.trim() || '';
+    // 名称留空 → 用建议名（自动命名兜底，不再报错打断创建）
+    const name = $('.vd-name', row)?.value?.trim() || suggestCardName();
     const channels = Number($('.vd-ch', row)?.value || 2);
-    if (!name) { toast(t('sc.nameRequired'), { err: true }); return; }
     closePopover();
     await doAction(async () => {
       await api('POST', '/api/vdevices', { name, channels });
@@ -4470,7 +4569,7 @@ document.addEventListener('click', async (e) => {
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap, #inspector, #status-bar')) {
     setSelection(null);
   }
 
@@ -4748,7 +4847,7 @@ document.addEventListener('change', async (e) => {
     saveSettings();
     pushPreference(setEl.dataset.set, setEl.checked);
     if (setEl.dataset.set === 'meters' && settings.meters) startMeters();
-    if (setEl.dataset.set === 'selfNode') render(); // 自身节点显隐即时生效
+    if (setEl.dataset.set === 'goalGuide' && !settings.goalGuide) clearAllGoals(); // 关闭引导：遗忘残留任务并隐藏 HUD
     if (String(setEl.dataset.set).startsWith('plugin')) {
       // 格式开关：目录经服务端偏好过滤 —— 重取并重渲染（分组即时显隐）
       state.plugins = null;
@@ -4810,7 +4909,7 @@ document.addEventListener('keydown', (e) => {
     if (t0 && (t0.matches?.('input, select, textarea') || t0.isContentEditable)) return;
     const redo = e.shiftKey || e.key === 'y' || e.key === 'Y';
     e.preventDefault();
-    doAction(async () => { await api('POST', redo ? '/api/redo' : '/api/undo'); });
+    doAction(async () => { applyUndoDepths(await api('POST', redo ? '/api/redo' : '/api/undo')); });
     return;
   }
   // 画布缩放：⌘+ / ⌘− 调整，⌘0 重置（输入框内不劫持）
@@ -4901,32 +5000,9 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-/* Profile 胶囊：点击展开下拉（切换 / 重命名 / 删除 / 新建）；双击名称直接重命名 */
-$('#profile-capsule').addEventListener('dblclick', (e) => {
-  if (!e.target.closest('.pc-name')) return;
-  const p = selectedProfile();
-  if (!p) return;
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'pc-name-input';
-  input.value = p.name;
-  input.style.width = '150px';
-  e.target.replaceWith(input);
-  renaming = true;
-  input.focus();
-  input.select();
-  const commit = async () => {
-    renaming = false;
-    const name = input.value.trim();
-    if (name && name !== p.name) await doAction(() => api('PATCH', `/api/profiles/${p.id}`, { name }));
-    render();
-  };
-  input.addEventListener('blur', commit);
-  input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') input.blur();
-    if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renaming = false; render(); }
-  });
-});
+/* Profile 胶囊：点击展开下拉（切换 / 重命名 / 删除 / 新建）。
+ * （曾支持双击胶囊名称直接重命名——但首次点击就会打开全屏下拉层，第二次点击落在
+ *  backdrop 上只关弹层，双击实际不可达；重命名统一走下拉行的铅笔钮。） */
 
 /** Profile 下拉：列表（dot/名称/规模 + 重命名/删除）+ 底部新建（模板）。 */
 function openProfilePopover(view = 'list') {
@@ -5039,6 +5115,13 @@ function connectSSE() {
   // 偏好多端同步：其他客户端改动即时应用（本端 PUT 的回声幂等，不重渲染）
   es.addEventListener('preferences', (ev) => {
     applyServerPrefs(JSON.parse(ev.data));
+  });
+  // 最近事件（环形缓冲）：设置「关于」页开着时实时追加
+  es.addEventListener('event-log', (ev) => {
+    state.eventLog.push(JSON.parse(ev.data));
+    if (state.eventLog.length > 80) state.eventLog.shift();
+    const layer = $('#settings-layer');
+    if (layer?.getAttribute('aria-hidden') === 'false' && settingsTab === 'about') updateSettingsDom();
   });
   // 音频系统事件：应用播放/录音状态、设备/默认设备变化 —— 单一刷新入口（节流 500ms）
   es.addEventListener('apps', (ev) => {
@@ -5270,11 +5353,13 @@ function permRowsHtml() {
   }).join('');
 }
 
-/** 通用区开关：key / 名称 / 描述（全部经 i18n）。 */
+/** 通用区开关：key / 名称 / 描述（全部经 i18n）。
+ *  selfNode 已移除：wavway 自身节点恒不显示（无用户价值，少一个决策）。
+ *  goalGuide：任务引导 HUD 总开关（HUD 上「不再引导」写入同一偏好）。 */
 const SETTINGS_TOGGLES = [
   ['flowAnim', 'settings.flowAnim', 'settings.flowAnimDesc'],
   ['meters', 'settings.meters', 'settings.metersDesc'],
-  ['selfNode', 'settings.selfNode', 'settings.selfNodeDesc'],
+  ['goalGuide', 'settings.goalGuide', 'settings.goalGuideDesc'],
   ['allowDeleteActive', 'settings.deleteActive', 'settings.deleteActiveDesc'],
   ['autoOnboard', 'settings.autoOnboard', 'settings.autoOnboardDesc'],
 ];
@@ -5334,6 +5419,13 @@ function settingsBodyHtml() {
         </section>`;
   }
   if (settingsTab === 'about') {
+    // 事件分类着色：失败（红）/ 自动节点增（绿前缀）删（灰删线感）/ 其他中性 —— 最近事件一眼可扫读
+    const evClass = (msg) => /失败|error|stalled|exited/i.test(msg) ? 'ev-bad'
+      : /autolife:\s*\+/.test(msg) ? 'ev-add'
+      : /autolife:\s*-/.test(msg) ? 'ev-del' : '';
+    const locale = settings.lang === 'zh' ? 'zh-CN' : 'en-US';
+    const evRows = state.eventLog.slice(-14).reverse().map((e) => `
+      <div class="ev-row ${evClass(e.msg)}"><span class="ev-time">${new Date(e.at).toLocaleTimeString(locale)}</span><span class="ev-msg">${esc(e.msg)}</span></div>`).join('');
     return `
         <section id="set-about">
           <h3>${t('settings.about')}</h3>
@@ -5345,6 +5437,10 @@ function settingsBodyHtml() {
           <div class="st-row plain">
             <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
             <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>
+          </div>
+          <div class="st-events">
+            <div class="micro-label">${t('settings.recentEvents')}<span class="ev-count">${state.eventLog.length}</span><button class="btn icon sm ghost ev-copy" data-action="events-copy" title="${t('settings.copyEvents')}" aria-label="${t('settings.copyEvents')}">${tiny(ICON.copy, 12)}</button></div>
+            <div class="ev-scroll">${evRows || `<div class="ev-empty">${t('settings.noEvents')}</div>`}</div>
           </div>
           <div class="st-actions"><button class="btn sm" data-action="reload-gui">${t('settings.reload')}</button></div>
         </section>`;
@@ -5488,14 +5584,15 @@ async function boot() {
     $('#main').innerHTML = `<div class="empty"><div class="big">${t('boot.failTitle')}</div><div class="sub">${esc(err.message)}<br/><br/>${t('boot.failHint')}</div></div>`;
   }
   await syncPreferences(); // 服务端偏好覆盖本地缓存（失败静默沿用本地）
+  api('PUT', '/api/preferences', { selfNode: false }).catch(() => {}); // 自身节点恒不显示：对齐服务端 AutoLife（一次性迁移）
   render();
   connectSSE();
   startMeters();
   // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
   setZoomRedraw(() => { drawFlows(); updateMinimap(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
-  $('#undo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/undo'); }));
-  $('#redo-btn')?.addEventListener('click', () => doAction(async () => { await api('POST', '/api/redo'); }));
+  $('#undo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }));
+  $('#redo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }));
   $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
   $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
@@ -5508,5 +5605,291 @@ async function boot() {
     autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
 }
+
+
+/* ================= Studio Console（方案 A）：状态栏 / 检查器 / 快捷键速查 =================
+ * 设计论点：专业用户效率优先 —— 状态常驻可见（底部状态栏）、详情按需上下文呈现
+ * （选中即出的检查器）、键盘操作一等公民（? 速查）。全部为增量层，不改变画布交互。 */
+
+let inspKey = ''; // 上次渲染签名（内容未变不重建，保住按钮 hover/焦点）
+
+/** 底部状态栏：连接 · 音频核 · Profile · 图规模 · 录音 —— 状态恒可见，不用猜。 */
+function renderStatusBar() {
+  const bar = $('#status-bar');
+  if (!bar) return;
+  bar.setAttribute('aria-hidden', 'false');
+  const p = selectedProfile();
+  const hw = state.hardware || {};
+  const recN = (state.recordings || []).length;
+  const nodeN = p ? visibleNodes(p).length : 0;
+  const edgeN = p ? p.edges.length : 0;
+  bar.innerHTML = [
+    `<span class="sb-seg" title="${t('statusbar.connTitle')}"><span class="dot ${state.connected ? 'on' : 'err'}"></span>${state.connected ? t('statusbar.online') : t('statusbar.offline')}</span>`,
+    `<span class="sb-seg" title="${t('statusbar.coreTitle')}"><span class="dot ${hw.started ? 'on' : hw.available ? 'warn' : ''}"></span>${hw.started ? t('statusbar.coreRunning', { rate: hw.rate ?? '' }) : hw.available ? t('statusbar.coreIdle') : t('statusbar.coreOff')}</span>`,
+    p
+      ? `<span class="sb-seg sb-grow" title="${esc(p.name)}">${ICON.wave.replace('width="15"', 'width="11"').replace('height="15"', 'height="11"')} ${esc(p.name)} · ${isActive(p) ? t('statusbar.active') : t('statusbar.inactive')}</span>`
+      : `<span class="sb-seg sb-grow">${t('statusbar.noProfile')}</span>`,
+    p ? `<span class="sb-seg">${t('statusbar.graph', { n: nodeN, m: edgeN })}</span>` : '',
+    recN ? `<span class="sb-seg sb-rec"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
+    `<button class="sb-seg sb-help" data-action="open-shortcuts" title="${t('shortcuts.title')}"><kbd>?</kbd> ${t('shortcuts.title')}</button>`,
+  ].join('');
+}
+
+/** 检查器：选中节点/连线的类型、通道、来源与快捷操作（选中即出，Esc/点空白收起）。 */
+function renderInspector() {
+  const el = $('#inspector');
+  if (!el) return;
+  const p = selectedProfile();
+  const nodeIds = [...selection.nodes];
+  const edgeIds = [...selection.edges];
+  const total = nodeIds.length + edgeIds.length;
+  if (total === 0) {
+    el.classList.remove('open');
+    el.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('insp-open');
+    inspKey = '';
+    return;
+  }
+  const key = `${state.selectedId}|${nodeIds.join(',')}|${edgeIds.join(',')}|${p?.updatedAt ?? ''}|${settings.lang}`;
+  if (key === inspKey && el.classList.contains('open')) return; // 内容未变：不重建
+  inspKey = key;
+  el.setAttribute('aria-hidden', 'false');
+  el.classList.add('open');
+  document.body.classList.add('insp-open');
+  const closeBtn = `<button class="btn icon ghost insp-close" data-action="insp-close" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>`;
+
+  const singleNode = nodeIds.length === 1 ? p?.nodes.find((n) => n.id === nodeIds[0]) : null;
+  if (singleNode) {
+    const n = singleNode;
+    const isProc = n.type === 'processor';
+    el.innerHTML = `
+      <div class="insp-head">
+        <span class="card-icon">${tiny(kindIcon[n.kind] || ICON.wave, 15)}</span>
+        <div style="min-width:0">
+          <div class="insp-kind">${esc(kindLabel(n.kind))}</div>
+          <div class="insp-name">${esc(nodeLabel(n))}</div>
+        </div>
+        ${closeBtn}
+      </div>
+      <div class="insp-body">
+        <div class="insp-sec">
+          <div class="insp-kv"><span class="k">${t('inspector.channels')}</span><span class="v">${t('inspector.chVal', { out: outPorts(n), inn: inPorts(n) })}</span></div>
+          ${!isProc ? `<div class="insp-kv"><span class="k">${t('inspector.status')}</span><span class="v">${n.params?.pinned ? t('inspector.statusPinned') : t('inspector.statusTransient')}</span></div>` : ''}
+          ${n.params?.volume != null ? `<div class="insp-kv"><span class="k">${t('inspector.volume')}</span><span class="v">${pct(n.params.volume)}%</span></div>` : ''}
+          ${n.kind === 'tone' ? `<div class="insp-kv"><span class="k">${t('inspector.toneFreq')}</span><span class="v">${freqText(n.params?.freq)} · ${n.params?.on ? t('common.on') : t('common.off')}</span></div>` : ''}
+        </div>
+        <div class="insp-sec">
+          <div class="micro-label">${t('inspector.actions')}</div>
+          <div class="insp-acts">
+            <button class="btn" data-action="insp-locate" data-node="${n.id}">${ICON.crosshair} ${t('inspector.locate')}</button>
+            ${!isProc ? `<button class="btn" data-action="toggle-pin" data-node="${n.id}">${n.params?.pinned ? ICON.pinOff : ICON.pin} ${n.params?.pinned ? t('inspector.unpin') : t('inspector.pin')}</button>` : ''}
+            ${isProc ? `<button class="btn" data-action="insp-dup">${t('inspector.duplicate')}</button>` : ''}
+            <button class="btn danger" data-action="rm-node" data-node="${n.id}">${ICON.trash} ${t('inspector.delete')}</button>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const singleEdge = edgeIds.length === 1 ? p?.edges.find((e2) => e2.id === edgeIds[0]) : null;
+  if (singleEdge) {
+    const e2 = singleEdge;
+    const from = p.nodes.find((n) => n.id === e2.from.node);
+    const to = p.nodes.find((n) => n.id === e2.to.node);
+    el.innerHTML = `
+      <div class="insp-head">
+        <span class="card-icon">${tiny(ICON.flow, 15)}</span>
+        <div style="min-width:0">
+          <div class="insp-kind">${t('inspector.edge')}</div>
+          <div class="insp-name">${esc(from ? nodeLabel(from) : '?')} → ${esc(to ? nodeLabel(to) : '?')}</div>
+        </div>
+        ${closeBtn}
+      </div>
+      <div class="insp-body">
+        <div class="insp-route">
+          <div class="ir-row"><span class="ir-dir">${t('inspector.from')}</span><span class="ir-name">${esc(from ? nodeLabel(from) : '?')} · ${from ? portLabel(outPorts(from), e2.from.ch) : '?'}</span></div>
+          <div class="ir-row"><span class="ir-dir">${t('inspector.to')}</span><span class="ir-name">${esc(to ? nodeLabel(to) : '?')} · ${to ? portLabel(inPorts(to), e2.to.ch) : '?'}</span></div>
+        </div>
+        <div class="insp-sec">
+          <div class="micro-label">${t('inspector.actions')}</div>
+          <div class="insp-acts">
+            <button class="btn" data-action="insp-edge-mute">${e2.muted ? t('inspector.unmuteEdge') : t('inspector.muteEdge')}</button>
+            <button class="btn danger" data-action="insp-edge-del">${t('inspector.disconnect')}</button>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  // 多选（>1）：只给规模摘要
+  el.innerHTML = `
+    <div class="insp-head"><span class="insp-kind">${t('inspector.title')}</span>${closeBtn}</div>
+    <div class="insp-empty">${t('inspector.multi', { n: total })}</div>`;
+}
+
+/* ================= Guided 层（方案 B 融合）：任务引导 HUD =================
+ * 模板即任务：任务卡建图 → HUD 左上角常驻步骤清单，步骤按图状态自动打勾
+ * （纯前端推导，不改服务端语义）。泳道表头不随融合引入 —— 自由画布不加空间限制。 */
+const GOAL_KEY = 'wavway-goal';
+const goalStore = (() => { try { return JSON.parse(localStorage.getItem(GOAL_KEY) || '{}'); } catch { return {}; } })();
+const saveGoals = () => { try { localStorage.setItem(GOAL_KEY, JSON.stringify(goalStore)); } catch { /* 隐私模式 */ } };
+const getGoal = (pid) => goalStore[pid] || null;
+function setGoal(pid, goalId) {
+  if (!pid) return;
+  // 全局「不再引导」：偏好关闭后不再挂任务（多端同步，设置里可恢复）
+  if (goalId && settings.goalGuide === false) return;
+  if (goalId) goalStore[pid] = goalId; else delete goalStore[pid];
+  saveGoals();
+}
+
+/** 清空全部任务记忆（关闭引导时一并遗忘旧 Profile 的残留目标）。 */
+function clearAllGoals() {
+  for (const k of Object.keys(goalStore)) delete goalStore[k];
+  saveGoals();
+  renderGoalHud();
+}
+
+/** 目标步骤按图状态推导（done 都是纯函数；HUD 每 render 重算）。 */
+const GOALS = {
+  'record-app': {
+    icon: () => ICON.app,
+    labelKey: 'goal.recordApp',
+    hintKey: 'goal.recordApp.hint',
+    steps: [
+      { key: 'goal.recordApp.s1', done: (p) => p.nodes.some((n) => n.kind === 'application' || n.kind === 'input' || n.kind === 'system') },
+      { key: 'goal.recordApp.s2', done: (p) => p.nodes.some((n) => n.kind === 'recorder') && p.edges.some((e) => { const t2 = p.nodes.find((n) => n.id === e.to.node); return t2?.kind === 'recorder'; }) },
+      { key: 'goal.recordApp.s3', done: () => (state.recordings || []).length > 0 },
+    ],
+  },
+  'obs-card': {
+    icon: () => ICON.cast,
+    labelKey: 'goal.obsCard',
+    hintKey: 'goal.obsCard.hint',
+    steps: [
+      { key: 'goal.obsCard.s1', done: (p) => p.nodes.some((n) => n.kind === 'soundcard' || n.params?.capture || n.type === 'soundcard') },
+      { key: 'goal.obsCard.s2', done: (p) => p.edges.some((e) => { const t2 = p.nodes.find((n) => n.id === e.to.node); return t2?.kind === 'soundcard' || t2?.type === 'soundcard'; }) },
+    ],
+  },
+  'podcast': {
+    icon: () => ICON.mic,
+    labelKey: 'goal.podcast',
+    hintKey: 'goal.podcast.hint',
+    steps: [
+      { key: 'goal.podcast.s1', done: (p) => p.nodes.some((n) => n.kind === 'input' || n.kind === 'application') },
+      { key: 'goal.podcast.s2', done: (p) => p.nodes.some((n) => n.type === 'output' || n.kind === 'soundcard') },
+      { key: 'goal.podcast.s3', done: (p) => { const mix = p.nodes.find((n) => n.kind === 'mixer'); return !!mix && p.edges.some((e) => e.to.node === mix.id) && p.edges.some((e) => e.from.node === mix.id); } },
+    ],
+  },
+};
+
+let hudCollapsed = false;
+
+/** 任务 HUD：左上角常驻，跟随当前选中 Profile；全部步骤完成 → 完成态。 */
+function renderGoalHud() {
+  const hud = $('#goal-hud');
+  if (!hud) return;
+  const p = selectedProfile();
+  const goalId = p ? getGoal(p.id) : null;
+  const goal = goalId ? GOALS[goalId] : null;
+  hud.classList.toggle('collapsed', hudCollapsed);
+  if (!p || !goal || settings.goalGuide === false) { hud.hidden = true; return; }
+  hud.hidden = false;
+  const marks = goal.steps.map((st) => !!st.done(p));
+  const doneN = marks.filter(Boolean).length;
+  const allDone = doneN === marks.length;
+  const currentIdx = marks.findIndex((m) => !m);
+  const headHtml = `
+    <div class="gh-head" data-action="goal-collapse" role="button" tabindex="0" title="${t('goal.collapseTitle')}">
+      <span class="gh-ico">${tiny(goal.icon(), 15)}</span>
+      <span class="gh-name">${t(goal.labelKey)}</span>
+      <span class="gh-count">${doneN}/${marks.length}</span>
+      <span class="gh-chev">${tiny(ICON.chevDown, 13)}</span>
+    </div>`;
+  if (allDone) {
+    hud.innerHTML = `
+      ${headHtml}
+      <div class="gh-done">
+        <span class="gh-tick">${tiny(ICON.check, 17)}</span>
+        <div style="min-width:0">
+          <div class="gh-done-name">${t('goal.doneTitle')}</div>
+          <div class="gh-done-sub">${t(goal.hintKey)}</div>
+        </div>
+      </div>
+      <div class="gh-foot"><span class="gh-hint">${t('goal.doneHint')}</span><span class="gh-acts"><button class="gh-skip" data-action="goal-never">${t('goal.neverAgain')}</button><button class="gh-skip" data-action="goal-skip">${t('goal.finish')}</button></span></div>`;
+    return;
+  }
+  hud.innerHTML = `
+    ${headHtml}
+    <div class="gh-body">
+      ${goal.steps.map((st, i) => `
+      <div class="gh-step ${marks[i] ? 'done' : ''} ${i === currentIdx ? 'current' : ''}">
+        <span class="gh-dot">${marks[i] ? tiny(ICON.check, 10) : i + 1}</span>
+        <span>${t(st.key)}</span>
+      </div>`).join('')}
+    </div>
+    <div class="gh-foot">
+      <span class="gh-hint">${t('goal.stepN', { n: currentIdx + 1, total: marks.length })}</span>
+      <span class="gh-acts"><button class="gh-skip" data-action="goal-never">${t('goal.neverAgain')}</button><button class="gh-skip" data-action="goal-skip">${t('goal.skip')}</button></span>
+    </div>`;
+}
+
+Object.assign(ACTIONS, {
+  'goal-collapse': () => { hudCollapsed = !hudCollapsed; renderGoalHud(); },
+  // 复制最近事件到剪贴板（提 bug 时随附诊断线索）
+  'events-copy': async () => {
+    const locale = settings.lang === 'zh' ? 'zh-CN' : 'en-US';
+    const text = state.eventLog.map((e) => `[${new Date(e.at).toLocaleTimeString(locale)}] ${e.msg}`).join('\n');
+    if (!text) { toast(t('settings.noEvents')); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t('settings.eventsCopied', { n: state.eventLog.length }));
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast(t('settings.eventsCopied', { n: state.eventLog.length })); }
+      catch { toast(t('settings.copyFailed'), { err: true }); }
+      ta.remove();
+    }
+  },
+  'goal-skip': () => {
+    const p = selectedProfile();
+    if (p) setGoal(p.id, null);
+    renderGoalHud();
+  },
+  // 全局「不再引导」：写入同步偏好（设置可恢复），并遗忘全部 Profile 的残留任务
+  'goal-never': () => {
+    settings.goalGuide = false;
+    saveSettings();
+    pushPreference('goalGuide', false);
+    clearAllGoals();
+    toast(t('goal.neverToast'));
+  },
+});
+
+Object.assign(ACTIONS, {
+  'open-shortcuts': () => openShortcutsDialog(),
+  'insp-close': () => setSelection(null),
+  'insp-locate': (el) => { locateNode(el.dataset.node); },
+  'insp-dup': () => { duplicateSelection().catch(() => {}); },
+  'insp-edge-mute': async () => {
+    const p = selectedProfile();
+    const id = [...selection.edges][0];
+    const edge = p?.edges.find((x) => x.id === id);
+    if (!edge) return;
+    await doAction(() => api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: !edge.muted }));
+  },
+  'insp-edge-del': async () => {
+    const p = selectedProfile();
+    const id = [...selection.edges][0];
+    if (!p || !id) return;
+    await doAction(async () => {
+      await api('DELETE', `/api/profiles/${p.id}/edges/${id}`);
+      toast(t('toast.disconnected'));
+    });
+    setSelection(null);
+  },
+});
+EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('insp-close').add('insp-locate').add('events-copy');
 
 boot();

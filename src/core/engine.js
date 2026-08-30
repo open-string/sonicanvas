@@ -112,11 +112,12 @@ export class RoutingEngine extends EventEmitter {
 
   /* ---------------- 用户偏好（多端同步；随 config.json 持久化） ---------------- */
 
-  /** 服务端同步的偏好键（布尔）。主题/语言是客户端观感，不在此列。 */
-  static PREFERENCE_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'allowDeleteActive',
+  /** 服务端同步的偏好键（布尔）。主题/语言是客户端观感，不在此列。
+   *  selfNode 保留接受（旧客户端兼容）但 GUI 已恒过滤并启动推 false。 */
+  static PREFERENCE_KEYS = ['flowAnim', 'meters', 'selfNode', 'autoOnboard', 'goalGuide', 'allowDeleteActive',
     'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
   /** 偏好默认值 —— 必须与 GUI localStorage 默认一致，否则服务端空值会反向覆盖客户端。 */
-  static PREFERENCE_DEFAULTS = { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, allowDeleteActive: false,
+  static PREFERENCE_DEFAULTS = { flowAnim: true, meters: true, selfNode: false, autoOnboard: true, goalGuide: true, allowDeleteActive: false,
     pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true };
   /** 撤销历史上限（每步一个 profile 深拷贝，均 KB 级）。 */
   static UNDO_LIMIT = 50;
@@ -621,6 +622,7 @@ export class RoutingEngine extends EventEmitter {
   }
 
   undoDepth() { return this._undoStack.length; }
+  redoDepth() { return this._redoStack.length; }
 
   /** 变更抛错时回退栈（含恢复被清空的 redo）—— 失败的操作不应消耗撤销历史。 */
   discardUndoAbove(depth) {

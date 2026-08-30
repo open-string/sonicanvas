@@ -20,9 +20,17 @@
       <div class="spacer"></div>
       <div id="profile-actions"></div>
       <nav id="profile-capsule" aria-label="Profile"></nav>
+      <button id="shortcuts-btn" class="btn icon" data-action="open-shortcuts" title="Shortcuts" aria-label="Shortcuts"></button>
+      <div id="edit-widget" role="toolbar" aria-label="编辑">
+        <button id="undo-btn" aria-label="撤销" title="撤销（⌘Z）"></button>
+        <button id="redo-btn" aria-label="重做" title="重做（⇧⌘Z）"></button>
+      </div>
       <button id="settings-btn" class="btn icon" data-action="open-settings" title="Settings" aria-label="Settings"></button>
     </header>
     <main id="main"></main>
+    <div id="goal-hud" hidden></div>
+    <footer id="status-bar" aria-hidden="true"></footer>
+    <aside id="inspector" aria-hidden="true"></aside>
   </div>
   <div id="settings-layer" aria-hidden="true"></div>
   <div id="perms-layer" aria-hidden="true"></div>
@@ -30,8 +38,6 @@
   <div id="modal-layer" aria-hidden="true"></div>
   <div id="toast-layer" aria-live="polite"></div>
   <div id="zoom-widget" role="toolbar">
-    <button id="undo-btn" aria-label="撤销" title="撤销（⌘Z）"></button>
-    <button id="redo-btn" aria-label="重做" title="重做（⇧⌘Z）"></button>
     <button id="zoom-out" aria-label="缩小画布" title="缩小（⌘−）">−</button>
     <button id="zoom-level" title="重置缩放（⌘0）">100%</button>
     <button id="zoom-in" aria-label="放大画布" title="放大（⌘+）">+</button>

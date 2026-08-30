@@ -22,7 +22,6 @@ export const ICON = {
   shield: I('<path d="M12 3.5l7 2.6v5.2c0 4.6-3 7.6-7 9.2-4-1.6-7-4.6-7-9.2V6.1l7-2.6z"/><path d="M8.8 12l2.2 2.2 4.2-4.4"/>'),
   pin: I('<path d="M12 16.5V21"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6.5h1.5a1.75 1.75 0 0 0 0-3.5h-9a1.75 1.75 0 0 0 0 3.5H9z"/>'),
   pinOff: I('<path d="M12 16.5V21"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6.5h1.5a1.75 1.75 0 0 0 0-3.5h-9a1.75 1.75 0 0 0 0 3.5H9z"/><path d="M4 4l16 16" stroke-width="2.2"/>'),
-  lock: I('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
   gear: I('<circle cx="12" cy="12" r="3"/><path d="M12 4.8v2M12 17.2v2M4.8 12h2M17.2 12h2M6.9 6.9l1.4 1.4M15.7 15.7l1.4 1.4M17.1 6.9l-1.4 1.4M8.3 15.7l-1.4 1.4"/>'),
   star: I('<path d="M12 4.5l2.3 4.7 5.2.8-3.8 3.7.9 5.2L12 16.4l-4.6 2.4.9-5.2-3.8-3.7 5.2-.8z"/>'),
   globe: I('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5S14.5 18.2 12 20.5c-2.5-2.3-3.8-5.2-3.8-8.5S9.5 5.8 12 3.5z"/>'),
@@ -34,6 +33,7 @@ export const ICON = {
   undo: I('<path d="M8 5.5L3.5 10 8 14.5"/><path d="M4 10h9a6 6 0 0 1 0 12h-2"/>'),
   redo: I('<path d="M16 5.5L20.5 10 16 14.5"/><path d="M20 10h-9a6 6 0 0 0 0 12h2"/>'),
   download: I('<path d="M12 4v10.5"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>'),
+  copy: I('<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>'),
   upload: I('<path d="M12 15V4.5"/><path d="M7.5 9L12 4.5 16.5 9"/><path d="M4.5 19.5h15"/>'),
   fit: I('<path d="M8.5 3.5H5.5a2 2 0 0 0-2 2v3M15.5 3.5h3a2 2 0 0 1 2 2v3M8.5 20.5H5.5a2 2 0 0 1-2-2v-3M15.5 20.5h3a2 2 0 0 0 2-2v-3"/><rect x="8.7" y="9.2" width="6.6" height="5.6" rx="1.4"/>'),
   layout: I('<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'),
@@ -43,6 +43,7 @@ export const ICON = {
   piano: I('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 19.5v-15M15 19.5v-15"/><path d="M9 4.5v7.5M15 4.5v7.5" stroke-width="3"/>'),
   seq: I('<rect x="3" y="4" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="4" width="4" height="4" rx="1"/><rect x="17" y="4" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="3" y="11" width="4" height="4" rx="1"/><rect x="10" y="11" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="17" y="11" width="4" height="4" rx="1"/><path d="M3.5 19.5h17" stroke-width="2.2"/>'),
   block: I('<rect x="4" y="10.5" width="16" height="9" rx="2"/><path d="M8 10.5V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3.5"/><path d="M4 14.5h16"/>'),
+  crosshair: I('<circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/>'),
 };
 
 export const kindIcon = {
