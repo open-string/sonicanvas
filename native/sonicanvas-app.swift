@@ -280,8 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let app = NSApplication.shared
         let main = NSMenu(title: "Main")
 
-        let appMenu = NSMenu(title: "sonicanvas")
-        appMenu.addItem(withTitle: "关于 sonicanvas", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let appMenu = NSMenu(title: "Sonicanvas")
+        appMenu.addItem(withTitle: "关于 Sonicanvas", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置…", action: #selector(cmdSettings(_:)), keyEquivalent: ",")
         appMenu.addItem(withTitle: "权限引导…", action: #selector(cmdPerms(_:)), keyEquivalent: "")
@@ -290,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "H")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 sonicanvas", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 Sonicanvas", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let appItem = NSMenuItem(); appItem.submenu = appMenu; main.addItem(appItem)
 
         // 配置菜单：Profile 移入菜单栏（工具栏腾空）—— 静态命令 + 动态列表
@@ -400,7 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let win = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         // 统一标题栏：原生标题栏隐去（标题/背景），网页 topbar 顶到窗口上沿充当工具栏，
         // 红绿灯浮在工具栏留白上；窗口标题仍保留（Mission Control 使用）
-        win.title = "sonicanvas"
+        win.title = "Sonicanvas"
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         // 代码创建的单例窗口：红灯关闭只是藏起（对象保留）。默认 releasedWhenClosed=true

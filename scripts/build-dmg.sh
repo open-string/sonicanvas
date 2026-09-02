@@ -98,8 +98,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>sonicanvas</string>
-    <key>CFBundleDisplayName</key><string>sonicanvas</string>
+    <key>CFBundleName</key><string>Sonicanvas</string>
+    <key>CFBundleDisplayName</key><string>Sonicanvas</string>
     <key>CFBundleIdentifier</key><string>com.sonicanvas.app</string>
     <key>CFBundleExecutable</key><string>Sonicanvas</string>
     <key>CFBundlePackageType</key><string>APPL</string>
