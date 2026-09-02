@@ -25,7 +25,7 @@ async function api(method, path, body) {
 }
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-ex-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-ex-'));
   ({ server } = await startServer({ port: 0, host: '127.0.0.1', home, useHardware: false, autolife: false }));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -117,7 +117,7 @@ test('REST：export 返回原始 JSON（附件头）→ import 往返重建', as
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-disposition') || '', /^attachment/);
   const payload = await res.json(); // 非 {ok,data} 信封
-  assert.equal(payload.app, 'wavway');
+  assert.equal(payload.app, 'sonicanvas');
   assert.equal(payload.profile.nodes.length, 2);
 
   const imported = await api('POST', '/api/profiles/import', { profile: payload.profile });

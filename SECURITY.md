@@ -1,13 +1,13 @@
 # Security Policy
 
-wavway ships a HAL audio driver that runs inside `coreaudiod` and a privileged install step — security reports get priority attention.
+sonicanvas ships a HAL audio driver that runs inside `coreaudiod` and a privileged install step — security reports get priority attention.
 
 ## Reporting a vulnerability
 
 Please **do not open a public issue** for security problems.
 
 - Use GitHub's private vulnerability reporting: **Security → Report a vulnerability** on this repository, or
-- Email the maintainer (address on the GitHub profile) with subject `wavway security`.
+- Email the maintainer (address on the GitHub profile) with subject `sonicanvas security`.
 
 Include what you can: affected component (driver / audio core / daemon / GUI), reproduction steps, and impact. You'll get an acknowledgment within a few days.
 

@@ -1,4 +1,4 @@
-// VST3 插件宿主 —— wavway 图内 VST3 效果节点的运行时。
+// VST3 插件宿主 —— sonicanvas 图内 VST3 效果节点的运行时。
 // 设计要点（与 clap_host/au_host/lv2_host 对称）：
 //   · 无 SDK 链接、无 vendor 头：VST3 是 C++ COM 风格接口，但 ABI 上每个对象只是
 //     「vtable 指针 + vtable 函数指针数组」—— 本文件按 pluginterfaces 头文件的声明
@@ -125,7 +125,7 @@ private func allocHostObj(_ vtbl: UnsafeMutablePointer<UnsafeRawPointer>, refCon
 }
 
 /// 宿主上下文（IHostApplication：initialize(context) 传入；DPF 会查名字）。
-private let kVst3HostNameUnits: [UInt16] = Array("wavway".utf16)
+private let kVst3HostNameUnits: [UInt16] = Array("sonicanvas".utf16)
 
 private final class Vst3HostContext {
     let obj: UnsafeMutableRawPointer

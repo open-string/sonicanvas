@@ -29,7 +29,7 @@ function loadPlaywright() {
 
 const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
 const { PluginCatalog } = await import(pathToFileURL(join(ROOT, 'src', 'core', 'plugins.js')).href);
-const home = mkdtempSync(join(tmpdir(), 'ww-uxexp-'));
+const home = mkdtempSync(join(tmpdir(), 'sc-uxexp-'));
 const HELPER = [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')];
 const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
 catalog._scan = async () => {
@@ -65,7 +65,7 @@ engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: flt.id, ch: 0 
 engine.addEdge(p.id, { from: { node: flt.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
 engine.addEdge(p.id, { from: { node: plug.id, ch: 0 }, to: { node: mix.id, ch: 1 } });
 
-/* 一张 wavway 虚拟声卡（fake 驱动支持；helper 冷启动可能慢，轮询等待） */
+/* 一张 sonicanvas 虚拟声卡（fake 驱动支持；helper 冷启动可能慢，轮询等待） */
 let hasDriver = false;
 for (let i = 0; i < 20; i++) {
   const vd = await (await fetch(`${url}/api/vdevices`)).json();
@@ -84,8 +84,8 @@ const browser = await chromium.launch({ headless: true });
 const ctx = await browser.newContext({ viewport: { width: VW, height: 820 }, deviceScaleFactor: 2 });
 const page = await ctx.newPage();
 await page.addInitScript(([th, lg]) => {
-  localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, theme: th, lang: lg }));
-  localStorage.removeItem('wavway-goal');
+  localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, theme: th, lang: lg }));
+  localStorage.removeItem('sonicanvas-goal');
 }, [THEME, LANG]);
 await page.goto(url, { waitUntil: 'networkidle' });
 await page.waitForTimeout(1200);

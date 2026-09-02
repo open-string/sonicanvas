@@ -12,7 +12,7 @@
 | 调制线 | 橙 | 控制率信号（块率，~10ms） | **参数**（不是端口） | 🆕 本轮 |
 
 关键决策：调制线的目标是**参数**而非端口——这是 Bitwig/Ableton 的 modulator
-模型，不是 Max 的「一切皆信号」。理由：wavway 的世界观是参数卡片；控制率
+模型，不是 Max 的「一切皆信号」。理由：sonicanvas 的世界观是参数卡片；控制率
 （每块一值 + 既有增益斜坡平滑）实现零分配、实时安全；信号率调制交给插件生态。
 模型：`edge = {mod: true, from: {node}, to: {node, param}}`。
 
@@ -92,7 +92,7 @@
 - 编辑：v1「解散」回画布，改完重存；v2 双击进入子画布原位编辑（Max patcher 体验）。
 
 ### 库与分发
-- 引擎级 `blocks` 集合随 config 持久化；导入/导出单 Block JSON（`.wwblock`）——
+- 引擎级 `blocks` 集合随 config 持久化；导入/导出单 Block JSON（`.scblock`）——
   为将来社区分享留好格式。
 
 ## 4. Max/MSP 能力盘点：搬什么、不搬什么
@@ -112,7 +112,7 @@
 
 ### 明确不搬（边界）
 - **gen~ / MSP 信号级编程**：这是 Max 的深水区，做了就是另一个产品。
-  wavway 的 DSP 深度 = 插件生态（CLAP/AU/VST3 已通），护城河 = 系统级
+  sonicanvas 的 DSP 深度 = 插件生态（CLAP/AU/VST3 已通），护城河 = 系统级
   源汇 + 宿主 + 路由（Max 拿不到 per-app 音频）。
 - jitter（视频矩阵）：不做。
 - js/scripting 对象：远期再议（Block + 表达式节点覆盖大部分需求）。

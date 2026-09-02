@@ -4,14 +4,14 @@ import path from 'node:path';
 import os from 'node:os';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-/** ww-audio 二进制：仓库内 bin/ww-audio（.app 打包保留同目录结构）。 */
-const DEFAULT_HELPER = path.resolve(__dirname, '../../bin/ww-audio');
+/** sc-audio 二进制：仓库内 bin/sc-audio（.app 打包保留同目录结构）。 */
+const DEFAULT_HELPER = path.resolve(__dirname, '../../bin/sc-audio');
 
-/** 默认扫描目录（与核内 defaultPluginDirs 一致；WAVWAY_PLUGIN_DIRS 冒号分隔可覆盖）。
+/** 默认扫描目录（与核内 defaultPluginDirs 一致；SONICANVAS_PLUGIN_DIRS 冒号分隔可覆盖）。
  * AU 无目录概念（系统组件枚举），不在此列。 */
 export function defaultPluginDirs() {
-  if (process.env.WAVWAY_PLUGIN_DIRS) {
-    return process.env.WAVWAY_PLUGIN_DIRS.split(':').filter(Boolean);
+  if (process.env.SONICANVAS_PLUGIN_DIRS) {
+    return process.env.SONICANVAS_PLUGIN_DIRS.split(':').filter(Boolean);
   }
   const home = os.homedir();
   return [
@@ -21,13 +21,13 @@ export function defaultPluginDirs() {
     '/Library/Audio/Plug-Ins/LV2',
     path.join(home, 'Library/Audio/Plug-Ins/VST3'),
     '/Library/Audio/Plug-Ins/VST3',
-    path.join(home, '.wavway/plugins'),
+    path.join(home, '.sonicanvas/plugins'),
   ];
 }
 
 /**
  * PluginCatalog —— CLAP 插件目录服务。
- * 经 ww-audio plugin-scan 子进程扫描（逐 bundle 再 spawn plugin-probe 探测，
+ * 经 sc-audio plugin-scan 子进程扫描（逐 bundle 再 spawn plugin-probe 探测，
  * 第三方插件崩溃只影响探测子进程）；结果带 TTL 缓存、并发去重。
  * 扫描输出插件元数据（含端口声道数与参数表），GUI「添加节点」与节点参数面板共用。
  */
@@ -69,7 +69,7 @@ export class PluginCatalog {
     const result = await new Promise((resolve) => {
       const child = spawn(this.helper, ['plugin-scan', ...dirs], {
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...process.env, WAVWAY_PLUGIN_DIRS: dirs.join(':') },
+        env: { ...process.env, SONICANVAS_PLUGIN_DIRS: dirs.join(':') },
       });
       let out = '';
       let settled = false;
@@ -85,7 +85,7 @@ export class PluginCatalog {
         done(this._cache?.plugins || [], 'plugin-scan 超时（90s）');
       }, 90000);
       child.stdout.on('data', (d) => { out += d; });
-      child.on('error', (err) => done([], `无法启动 ww-audio plugin-scan: ${err.message}`));
+      child.on('error', (err) => done([], `无法启动 sc-audio plugin-scan: ${err.message}`));
       child.on('close', (code) => {
         if (code !== 0) return done([], `plugin-scan 退出码 ${code}`);
         try {

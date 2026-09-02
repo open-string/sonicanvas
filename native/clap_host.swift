@@ -1,4 +1,4 @@
-// CLAP 插件宿主 —— wavway 图内第三方 DSP 节点的运行时。
+// CLAP 插件宿主 —— sonicanvas 图内第三方 DSP 节点的运行时。
 // 设计要点（详见 architecture.md §插件系统）：
 //   · 纯 C ABI：dlopen(.clap) → clap_entry → plugin-factory → create/init/activate/process。
 //   · 图执行线程（IOProc/兜底线程）持锁串行调用 process()；实例创建在控制线程
@@ -7,7 +7,7 @@
 //     clap_plugin_params 没有 set_value；控制线程入 pending 队列，音频线程每拍排空。
 //   · 实例生命周期由 PluginInstanceCache 管理：mix.set 重编译时按节点键采纳复用
 //     （参数 diff 入队，不打断音频），弃用实例延迟 1s 拆除（音频线程宽限）。
-//   · 扫描/探测在独立子进程（ww-audio plugin-probe/plugin-scan）执行 —— 第三方插件
+//   · 扫描/探测在独立子进程（sc-audio plugin-probe/plugin-scan）执行 —— 第三方插件
 //     崩溃只损失扫描结果，不影响常驻核。
 // 许可：CLAP 头文件 MIT（Alexandre BIQUE 等），vendor 于 native/clap/。
 
@@ -32,9 +32,9 @@ private func stableCStr(_ s: String) -> UnsafeMutablePointer<CChar> {
     return p
 }
 
-private let kHostName = stableCStr("wavway")
-private let kHostVendor = stableCStr("wavway")
-private let kHostURL = stableCStr("https://github.com/wavway")
+private let kHostName = stableCStr("sonicanvas")
+private let kHostVendor = stableCStr("sonicanvas")
+private let kHostURL = stableCStr("https://github.com/sonicanvas")
 private let kHostVersion = stableCStr("1.0")
 
 // MARK: - host 回调与宿主扩展（@convention(c) 闭包不能捕获上下文 → 经 host_data 取回）
@@ -116,7 +116,7 @@ private let extHostGui: UnsafeMutablePointer<clap_host_gui> = makeExt({
         DispatchQueue.main.async { PluginGuiManager.shared.requestResize(instance: inst, width: Int(w), height: Int(h)) }
         return true
     }
-    e.request_show = { _ in false } // 显隐由 wavway 卡片按钮驱动，不受插件驱动
+    e.request_show = { _ in false } // 显隐由 sonicanvas 卡片按钮驱动，不受插件驱动
     e.request_hide = { _ in false }
     e.closed = { _, _ in } // 浮动窗模式未启用（恒嵌入）
     return e

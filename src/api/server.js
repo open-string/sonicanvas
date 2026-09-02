@@ -58,12 +58,12 @@ const MIME = {
 const slug = (name) => 'hw_' + String(name).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
 
 /** 新建/首启 Profile 的默认画布：虚拟声卡 + 信号发生器 + 录音机，连线成演示回路
- *  （tone → 声卡播放侧：其他 App 选 wavway 输入设备即可录到测试音；声卡采集侧 → 录音机）。
+ *  （tone → 声卡播放侧：其他 App 选 sonicanvas 输入设备即可录到测试音；声卡采集侧 → 录音机）。
  *  驱动不可用（vaCreate 失败）→ 跳过声卡及其连线，其余节点照常（开箱即有可玩内容）。 */
 async function seedProfileCanvas({ engine, hardware }, profile) {
   const pid = profile.id;
   let card = null;
-  try { card = hardware?.vaCreate ? await hardware.vaCreate({ name: 'Wavway 虚拟声卡', channels: 2 }) : null; } catch { /* 驱动不可用：无卡继续 */ }
+  try { card = hardware?.vaCreate ? await hardware.vaCreate({ name: 'Sonicanvas 虚拟声卡', channels: 2 }) : null; } catch { /* 驱动不可用：无卡继续 */ }
   const tone = engine.addNode(pid, { kind: 'tone', pinned: true, ...freeSpot(profile.nodes, 36, 36) });
   const rec = engine.addNode(pid, { kind: 'recorder', pinned: true, ...freeSpot(profile.nodes, 390, 36) });
   if (card) {
@@ -98,7 +98,7 @@ function withUndo(c, fn, status) {
 
 const ROUTES = [
   ['GET', /^\/api\/health$/, (c) => ok({
-    ok: true, app: 'wavway', version: 3, appVersion: APP_VERSION,
+    ok: true, app: 'sonicanvas', version: 3, appVersion: APP_VERSION,
     profiles: c.engine.profiles.size,
     activeProfileId: c.engine.activeProfileId,
     hardware: !!c.hardware?.started,
@@ -130,8 +130,8 @@ const ROUTES = [
   // 导入重建为新 Profile（id 全部重生成、重名加序号）—— body {profile:{name,nodes,edges}}
   ['GET', /^\/api\/profiles\/([^/]+)\/export$/, (c) => {
     const p = c.profile();
-    const payload = { app: 'wavway', exportedAt: new Date().toISOString(), profile: { name: p.name, nodes: p.nodes, edges: p.edges } };
-    return { status: 200, body: JSON.stringify(payload, null, 2), headers: { 'Content-Disposition': `attachment; filename="wavway-${slug(p.name)}.json"` } };
+    const payload = { app: 'sonicanvas', exportedAt: new Date().toISOString(), profile: { name: p.name, nodes: p.nodes, edges: p.edges } };
+    return { status: 200, body: JSON.stringify(payload, null, 2), headers: { 'Content-Disposition': `attachment; filename="sonicanvas-${slug(p.name)}.json"` } };
   }],
   ['POST', /^\/api\/profiles\/import$/, (c) => ok(c.engine.importProfile((c.body || {}).profile || c.body), 201)],
   // 画布撤销（⌘Z/⇧⌘Z）：最近一次用户图操作（节点/连线增删改/移动/参数）；
@@ -154,7 +154,7 @@ const ROUTES = [
     }
     return c.engine.addNode(c.params[0], c.body);
   }, 201)],
-  // ---- Block 库（v14）：画布多选存块 / 列表 / 删除 / 导入导出（.wwblock）/ 解散 ----
+  // ---- Block 库（v14）：画布多选存块 / 列表 / 删除 / 导入导出（.scblock）/ 解散 ----
   ['GET', /^\/api\/blocks$/, (c) => ok(c.engine.listBlocks())],
   ['POST', /^\/api\/blocks$/, (c) => {
     const { profileId, nodeIds, name } = c.body || {};
@@ -165,8 +165,8 @@ const ROUTES = [
   ['GET', /^\/api\/blocks\/([^/]+)\/export$/, (c) => {
     const def = c.engine.getBlockDef(c.params[0]);
     if (!def) throw new Error(`block not found: ${c.params[0]}`);
-    const payload = { app: 'wavway', kind: 'block', exportedAt: new Date().toISOString(), block: { name: def.name, nodes: def.nodes, edges: def.edges } };
-    return { status: 200, body: JSON.stringify(payload, null, 2), headers: { 'Content-Disposition': `attachment; filename="wavway-${slug(def.name)}.wwblock"` } };
+    const payload = { app: 'sonicanvas', kind: 'block', exportedAt: new Date().toISOString(), block: { name: def.name, nodes: def.nodes, edges: def.edges } };
+    return { status: 200, body: JSON.stringify(payload, null, 2), headers: { 'Content-Disposition': `attachment; filename="sonicanvas-${slug(def.name)}.scblock"` } };
   }],
   ['POST', /^\/api\/blocks\/import$/, (c) => ok(c.engine.importBlockDef((c.body || {}).block || c.body), 201)],
   ['POST', /^\/api\/profiles\/([^/]+)\/nodes\/([^/]+)\/dissolve$/, (c) => withUndo(c, () => c.engine.dissolveBlock(c.params[0], c.params[1]))],
@@ -226,7 +226,7 @@ const ROUTES = [
   ['PATCH', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => withUndo(c, () => c.engine.updateEdge(c.params[0], c.params[1], c.body))],
   ['DELETE', /^\/api\/profiles\/([^/]+)\/edges\/([^/]+)$/, (c) => withUndo(c, () => c.engine.removeEdge(c.params[0], c.params[1]))],
   ['GET', /^\/api\/physical$/, async (c) => ok(await listPhysical({ refresh: c.query.get('refresh') === '1', hardware: c.hardware }))],
-  // ---- wavway 虚拟声卡（WavwayVirtualAudio HAL 驱动，动态通道数） ----
+  // ---- sonicanvas 虚拟声卡（SonicanvasVirtualAudio HAL 驱动，动态通道数） ----
   ['GET', /^\/api\/vdevices$/, async (c) => {
     if (!c.hardware?.ready) return ok({ driver: false, devices: [] });
     try { return ok({ driver: true, devices: await c.hardware.vaList() }); }
@@ -234,7 +234,7 @@ const ROUTES = [
   }],
   ['POST', /^\/api\/vdevices$/, async (c) => {
     const { name, channels = 2 } = c.body || {};
-    if (!c.hardware?.vaCreate) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.vaCreate) throw new Error('需要音频核（bin/sc-audio 缺失或未启动）');
     const n = String(name || '').trim();
     if (!n || n.length > 96) throw new Error('name is required（1..96 字符）');
     const ch = Math.round(Number(channels));
@@ -261,7 +261,7 @@ const ROUTES = [
   }],
   ['PATCH', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
     const uid = c.params[0];
-    if (!c.hardware?.vaUpdate) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.vaUpdate) throw new Error('需要音频核（bin/sc-audio 缺失或未启动）');
     const { channels, name } = c.body || {};
     // 通道数变化 = 设备重配置：先静默停掉该设备端点（带活跃 IOProc 重配会死锁 HAL），再改驱动
     const before = (await c.hardware.vaList?.().catch(() => []))?.find?.((d) => d.uid === uid);
@@ -288,7 +288,7 @@ const ROUTES = [
   }],
   ['DELETE', /^\/api\/vdevices\/([^/]+)$/, async (c) => {
     const uid = c.params[0];
-    if (!c.hardware?.vaRemove) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.vaRemove) throw new Error('需要音频核（bin/sc-audio 缺失或未启动）');
     // 删设备前先静默停端点（活跃 IOProc 上拆设备同样会卡 HAL）
     const before = (await c.hardware.vaList?.().catch(() => []))?.find?.((d) => d.uid === uid);
     if (before?.id != null) await c.hardware.quiesceDevice?.(before.id);
@@ -361,7 +361,7 @@ const ROUTES = [
     // 系统设备音量/静音统一入口：scope=output 播放侧 / scope=input 录音侧
     //（input mute = 声卡输入静音，对该设备全部录音进程生效）
     const { hwId, scope = 'output', volume, mute } = c.body || {};
-    if (!c.hardware?.setDeviceControl) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.setDeviceControl) throw new Error('需要音频核（bin/sc-audio 缺失或未启动）');
     if (hwId === undefined) throw new Error('hwId is required');
     if (volume === undefined && mute === undefined) throw new Error('volume or mute is required');
     return ok(await c.hardware.setDeviceControl(Number(hwId), scope === 'input' ? 'input' : 'output', { volume, mute }));
@@ -369,7 +369,7 @@ const ROUTES = [
   // 系统默认输入/输出设备切换（GUI 设备行「设为默认」）
   ['POST', /^\/api\/system\/default$/, async (c) => {
     const { hwId, scope } = c.body || {};
-    if (!c.hardware?.setDefaultDevice) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.setDefaultDevice) throw new Error('需要音频核（bin/sc-audio 缺失或未启动）');
     const id = Number(hwId);
     if (!Number.isInteger(id)) throw new Error('hwId is required');
     if (scope !== 'input' && scope !== 'output') throw new Error('scope must be input or output');
@@ -380,7 +380,7 @@ const ROUTES = [
   ['POST', /^\/api\/audio\/tone$/, async (c) => {
     const { profileId, freq = 440, ms = 1500, amp = 0.85 } = c.body || {};
     if (!profileId) throw new Error('profileId is required');
-    if (!c.hardware?.tone) throw new Error('tone 需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.tone) throw new Error('tone 需要音频核（bin/sc-audio 缺失或未启动）');
     return ok(await c.hardware.tone(profileId, { freq, ms, amp }));
   }],
   ['GET', /^\/api\/audio\/tap\/([^/]+)$/, (c) => ok(c.engine.tap(c.params[0]))],
@@ -396,7 +396,7 @@ const ROUTES = [
   ['POST', /^\/api\/record\/start$/, async (c) => {
     const nodeId = c.body?.nodeId;
     if (!nodeId) throw new Error('nodeId is required（录音机节点）');
-    if (!c.hardware?.recordStart) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.recordStart) throw new Error('录音需要音频核（bin/sc-audio 缺失或未启动）');
     const r = await c.hardware.recordStart(nodeId);
     const recNode = [...c.engine.profiles.values()].flatMap((p) => p.nodes).find((n) => n.id === nodeId);
     pushEventHook?.(`录音开始：${recNode?.name || recNode?.params?.name || '录音机'}`);
@@ -407,7 +407,7 @@ const ROUTES = [
   ['POST', /^\/api\/record\/stop$/, async (c) => {
     const nodeId = c.body?.nodeId;
     if (!nodeId) throw new Error('nodeId is required（录音机节点）');
-    if (!c.hardware?.recordStop) throw new Error('录音需要音频核（bin/ww-audio 缺失或未启动）');
+    if (!c.hardware?.recordStop) throw new Error('录音需要音频核（bin/sc-audio 缺失或未启动）');
     const r = await c.hardware.recordStop(nodeId);
     if (r.wav?.file) {
       const dest = r.wav.file;
@@ -498,9 +498,9 @@ async function assertNodeDeletable(c) {
   }
 }
 
-/** sysroute 环回决策（路径收敛）：① 已有 wavway 虚拟声卡（uid 前缀）优先 ——
+/** sysroute 环回决策（路径收敛）：① 已有 sonicanvas 虚拟声卡（uid 前缀）优先 ——
  *  findLoopbackDevice 第一优先级；② 没有任何环回卡但自研驱动在场 → 现场创建
- *  专用 2ch 卡「Wavway System Audio」（系统音频完全走自有链路，无需安装 BlackHole，
+ *  专用 2ch 卡「Sonicanvas System Audio」（系统音频完全走自有链路，无需安装 BlackHole，
  *  卡常驻复用，off 不删）；③ 驱动也不在 → 回退传统环回（BlackHole 类）；
  *  仍无 → null（报不支持）。 */
 async function ensureSysLoopback(hardware) {
@@ -509,12 +509,12 @@ async function ensureSysLoopback(hardware) {
   if (typeof hardware.vaCreate === 'function') {
     try {
       const list = await hardware.vaList();
-      let card = (list || []).find((d) => d.name === 'Wavway System Audio');
-      if (!card) card = await hardware.vaCreate({ name: 'Wavway System Audio', channels: 2 });
+      let card = (list || []).find((d) => d.name === 'Sonicanvas System Audio');
+      if (!card) card = await hardware.vaCreate({ name: 'Sonicanvas System Audio', channels: 2 });
       if (card) {
         const byUid = (hardware.devices || []).find((d) => d.uid && d.uid === card.uid);
         const ch = Number(card.channels || card.inputs || 2);
-        return byUid || { id: card.id, name: card.name || 'Wavway System Audio', inputs: ch, outputs: ch, virtual: true, uid: card.uid };
+        return byUid || { id: card.id, name: card.name || 'Sonicanvas System Audio', inputs: ch, outputs: ch, virtual: true, uid: card.uid };
       }
     } catch { /* 驱动不在（va.list 报错）→ 回退传统环回 */ }
   }
@@ -526,14 +526,14 @@ async function ensureSysLoopback(hardware) {
  *  不把用户的系统声音困在环回里（静音）。 */
 function physicalOutputFallback(hardware) {
   return (hardware.devices || []).find((d) => (d.outputs || 0) > 0
-    && !/blackhole|loopback|wavway|weave|aggregate|virtual/i.test(d.name || '')) || null;
+    && !/blackhole|loopback|sonicanvas|weave|aggregate|virtual/i.test(d.name || '')) || null;
 }
 
 /** sysroute on：切默认输出到环回 + （可选 profileId）自动接线并激活该 Profile。 */
 async function systemAudioOn(engine, hardware, body = {}) {
   const { profileId } = body;
   const loopback = await ensureSysLoopback(hardware);
-  if (!loopback) throw new Error('未找到虚拟环回设备：可安装 wavway 自研虚拟声卡驱动（WavwayVirtualAudio），或 BlackHole（brew install blackhole-2ch）');
+  if (!loopback) throw new Error('未找到虚拟环回设备：可安装 sonicanvas 自研虚拟声卡驱动（SonicanvasVirtualAudio），或 BlackHole（brew install blackhole-2ch）');
   const prev = await hardware.getSystemDefaultOutput();
   if (!engine.meta.systemAudioPrev && prev && prev.id !== loopback.id) {
     engine.setMeta('systemAudioPrev', prev);
@@ -603,7 +603,7 @@ async function systemAudioOff(engine, hardware) {
     restoredTo = restored ? prev : null;
   }
   // 兜底：previous 缺失/恢复失败且当前默认仍指向环回卡 → 恢复物理输出
-  //（否则用户系统声音被困在环回里 = 全系统静音，观感即「wavway 弄哑了我的电脑」）
+  //（否则用户系统声音被困在环回里 = 全系统静音，观感即「sonicanvas 弄哑了我的电脑」）
   const loop = hardware.findLoopbackDevice?.();
   const current = restored ? null : await hardware.getSystemDefaultOutput().catch(() => null);
   if (!restored && loop && current && current.id === loop.id) {

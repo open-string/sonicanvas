@@ -25,7 +25,7 @@ async function api(method, path, body) {
 }
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-undo-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-undo-'));
   ({ server } = await startServer({ port: 0, host: '127.0.0.1', home, useHardware: false, autolife: false }));
   base = `http://127.0.0.1:${server.address().port}`;
 });

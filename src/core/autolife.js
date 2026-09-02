@@ -21,9 +21,9 @@ import { freeSpot as freeSpotImpl } from './placement.js';
  */
 const RECONCILE_MS = 5000;
 const freeSpot = (profile, x, y) => freeSpotImpl(profile.nodes, x, y);
-/** wavway 自身进程（node / ww-audio / Wavway 壳）—— 与 GUI 的 SELF_APP_RE 同源；
+/** sonicanvas 自身进程（node / sc-audio / Sonicanvas 壳）—— 与 GUI 的 SELF_APP_RE 同源；
  *  偏好 selfNode=false（默认）时 AutoLife 也不为其建自动节点。 */
-const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
+const SELF_APP_RE = /^(sonicanvas|sc-audio|node)$/i;
 
 export class AutoLife {
   constructor(engine, core, { logger = () => {} } = {}) {
@@ -64,7 +64,7 @@ export class AutoLife {
     const slug = (name) => 'hw_' + String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '') + '_in';
     const d = this.core.devices.find((x) => x.id === hwId);
     if (!d || !(d.inputs > 0)) return null;
-    return { id: slug(d.name), hwId: d.id, name: `${d.name} (Input)`, channels: d.inputs || 2, virtual: /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '') || !!d.virtual };
+    return { id: slug(d.name), hwId: d.id, name: `${d.name} (Input)`, channels: d.inputs || 2, virtual: /blackhole|loopback|sonicanvas|weave|aggregate/i.test(d.name || '') || !!d.virtual };
   }
 
   /** 声卡条目（虚拟双向设备 → soundcard 节点 ref）。虚拟环回不再拆两侧节点。 */
@@ -117,7 +117,7 @@ export class AutoLife {
    *  录音来源声卡（含环回——送音/sysroute 场景音频流确实存在）；有播放时的默认输出。 */
   _desired(profile) {
     const desired = new Map();
-    // 偏好 selfNode=false（默认）：wavway 自身进程不上画布（与 GUI 过滤同源）
+    // 偏好 selfNode=false（默认）：sonicanvas 自身进程不上画布（与 GUI 过滤同源）
     const showSelf = this.engine.getPreferences?.().selfNode === true;
     const apps = (this.core.appList || []).filter((a) => showSelf || !SELF_APP_RE.test(String(a.name || '').trim()));
     const anyPlaying = apps.some((a) => a.playing);

@@ -1,8 +1,8 @@
-# wavway 项目分析与改进建议（kimi 分析轮）
+# sonicanvas 项目分析与改进建议（kimi 分析轮）
 
 > 基于当前 HEAD（a938473）全量代码走查：src/（Node 控制面）、native/（Swift 核 + 插件宿主 + HAL 驱动 + 壳）、web/（GUI）、test/ 与 scripts/。
 > 与 feedback.md 的关系：那是一份**演进实录**（每轮已落地什么），本文是**面向下一轮的新快照**，只列当前仍然成立的问题与新机会，条目附代码位置。
-> 代码规模参考：web/app.js 4049 行 / virtual-audio.c 3080 / ww-audio.swift 2836 / server.js 712 / 其余见各节。
+> 代码规模参考：web/app.js 4049 行 / virtual-audio.c 3080 / sc-audio.swift 2836 / server.js 712 / 其余见各节。
 
 > **更新记录（7c9ec7f → a938473 复核）**：四轮新提交已逐条对照本清单 ——
 > - `c97c32f` 开箱三件套（首启自动弹麦克风授权 / 虚拟声卡入口前置 / 全新安装 seed 默认画布：虚拟声卡+信号发生器+录音机+演示连线）——**空画布冷启动体验短板已补**（原「四、UX」隐含项，seed 后新用户开箱即有可听可录的通路）；`server.js:48 seedProfileCanvas` + `firstRunSeed` 开关（密闭测试关闭）实现干净，soundcard 测试 +2。
@@ -44,7 +44,7 @@
 `src/api/server.js:558` 对**所有**请求返回 `Access-Control-Allow-Origin: *`。feedback.md 已记「daemon 127.0.0.1 无鉴权」，但 CORS 全开让问题从「本机其他进程」扩大到「**用户浏览器里任意网站**」——恶意页面可直接 `fetch('http://127.0.0.1:7788/api/devices/control')` 调系统音量、`/api/permissions/request` 弹 TCC 窗、读取 Profile 与设备表。建议：
 
 - 直接删掉 CORS 头（GUI 由 daemon 同源伺服，shell/浏览器都无需跨域）；若确有跨域开发场景，白名单 `http://127.0.0.1:7788` 回显 Origin。
-- 中期可加 loopback token（daemon 启动生成随机 token 写入 `~/.wavway`，GUI 注入、CLI 读文件），为「开放 LAN」铺路。
+- 中期可加 loopback token（daemon 启动生成随机 token 写入 `~/.sonicanvas`，GUI 注入、CLI 读文件），为「开放 LAN」铺路。
 
 ### 2. 换图拆除期核崩溃（SIGILL/SIGBUS）根因未解
 
@@ -52,13 +52,13 @@ feedback.md v10.8 已记录两次修复回退，目前靠看门狗 1s 自愈兜�
 
 ### 3. `deviceMuted` 函数体与声明挤在一行
 
-`native/ww-audio.swift:265` —— 声明与函数体同一物理行，属编辑事故残留，顺手修。
+`native/sc-audio.swift:265` —— 声明与函数体同一物理行，属编辑事故残留，顺手修。
 
 ## 二、可简化的代码
 
-### 1. `ww-audio` 一次性 CLI 子命令与核协议大面积重叠
+### 1. `sc-audio` 一次性 CLI 子命令与核协议大面积重叠
 
-`native/ww-audio.swift` 里 `list / capture / play / tap / vol / fmt / default* / loopback` 等一次性模式（`runCapture:350`、`runPlay:479`、`runProcessTap:2430`、`runLoopbackTest:2583` 等约 600+ 行）与常驻核能力重复，v5 遗留至今未清。它们的价值只剩调试排障，但维护成本是每次核协议演进都要同步两处。建议：保留 `list / perm-status / request-av / tap-permission / graph-selftest / plugin-scan / plugin-probe`（权限与隔离探测必须独立进程），**删除** capture/play/tap/loopback 四个音频一次性模式（`wavway debug` 已覆盖排障路径，且走常驻核）。
+`native/sc-audio.swift` 里 `list / capture / play / tap / vol / fmt / default* / loopback` 等一次性模式（`runCapture:350`、`runPlay:479`、`runProcessTap:2430`、`runLoopbackTest:2583` 等约 600+ 行）与常驻核能力重复，v5 遗留至今未清。它们的价值只剩调试排障，但维护成本是每次核协议演进都要同步两处。建议：保留 `list / perm-status / request-av / tap-permission / graph-selftest / plugin-scan / plugin-probe`（权限与隔离探测必须独立进程），**删除** capture/play/tap/loopback 四个音频一次性模式（`sonicanvas debug` 已覆盖排障路径，且走常驻核）。
 
 ### 2. `web/app.js` 4049 行、131 个顶层函数，拆分时机已到
 
@@ -96,7 +96,7 @@ clap/au/lv2/vst3 四个宿主各自实现 `queueParams / paramValue / processBlo
 
 ### 2. `devices.changed` 全量事件与 ambientSweep 全量巡检
 
-feedback.md 多次记录仍未做：核每 500ms 全设备 `DeviceIsRunningSomewhere` 查询（`ww-audio.swift:1555 ambientSweep`），事件也是全量推送。设备数多时（虚拟声卡可达 16 个 ×64 通道）可按签名差分驱动。收益中等，可排期。
+feedback.md 多次记录仍未做：核每 500ms 全设备 `DeviceIsRunningSomewhere` 查询（`sc-audio.swift:1555 ambientSweep`），事件也是全量推送。设备数多时（虚拟声卡可达 16 个 ×64 通道）可按签名差分驱动。收益中等，可排期。
 
 ### 3. Node 侧无静态检查
 
@@ -135,7 +135,7 @@ v10.9 做过一轮 Tab 走查，但画布节点本身仍不可键盘聚焦（选
 3. **录音格式/质量选项**：核内 RecordState 目前固定 Int16 WAV；加 Float32 WAV / CAF 选项只是一行格式参数的事（`writeWav16` 旁已有格式基建），播客用户会要。
 4. **插件旁链/bypass 按钮**：插件节点卡加一键 bypass（核侧 bypassCopy 已现成），调参对比干湿声是刚需，目前只能删节点。
 5. **电平条数值读出**：悬停电平条显示当前 dBFS 数值（数据已在 meterTargets 里，纯 GUI）。
-6. **CLI `wavway snapshot/restore`**：把当前生效图（含设备音量、默认输出）存成快照一键恢复——engine 已有 undo 快照基建，导出成命令很便宜，远程排障/会议前复位场景实用。
+6. **CLI `sonicanvas snapshot/restore`**：把当前生效图（含设备音量、默认输出）存成快照一键恢复——engine 已有 undo 快照基建，导出成命令很便宜，远程排障/会议前复位场景实用。
 7. **MIDI 乐器插件支持**（大项）：当前乐器插件被显式拒绝。若做，需虚拟 MIDI 源 + CLAP/VST3 note 事件通路——工作量大，建议等插件系统稳定后再议。
 
 ## 六、仓库卫生

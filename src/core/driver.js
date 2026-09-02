@@ -4,9 +4,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * WavwayVirtualAudio HAL 驱动自动安装（仅打包 App 生效）。
+ * SonicanvasVirtualAudio HAL 驱动自动安装（仅打包 App 生效）。
  *
- * 驱动 bundle 随 .app 分发（Contents/Resources/app/WavwayVirtualAudio.driver，
+ * 驱动 bundle 随 .app 分发（Contents/Resources/app/SonicanvasVirtualAudio.driver，
  * scripts/build-dmg.sh 构建时打入）。daemon 启动时与系统 HAL 目录
  * （/Library/Audio/Plug-Ins/HAL）比对：缺失或版本不一致 → osascript 管理员授权
  * 复制 + 重启 coreaudiod（macOS 音频驱动的标准安装路径，BlackHole 等同款体验）。
@@ -19,7 +19,7 @@ import { join } from 'node:path';
  */
 
 export const HAL_DRIVER_DIR = '/Library/Audio/Plug-Ins/HAL';
-export const DRIVER_NAME = 'WavwayVirtualAudio.driver';
+export const DRIVER_NAME = 'SonicanvasVirtualAudio.driver';
 
 /** 随包驱动位置：appRoot = 控制面源码树根（.app 内为 Resources/app，开发模式为仓库根）。 */
 export function bundledDriverPath(appRoot) {
@@ -28,7 +28,7 @@ export function bundledDriverPath(appRoot) {
 
 /** 驱动版本指纹：主二进制 sha256（Info.plist 含构建时间戳，不适合作比对基准）。 */
 export function driverDigest(bundlePath) {
-  const bin = join(bundlePath, 'Contents/MacOS/WavwayVirtualAudio');
+  const bin = join(bundlePath, 'Contents/MacOS/SonicanvasVirtualAudio');
   return createHash('sha256').update(readFileSync(bin)).digest('hex');
 }
 
@@ -65,7 +65,7 @@ export async function installBundledDriver({ appRoot, halDir = HAL_DRIVER_DIR, l
   const installed = join(halDir, DRIVER_NAME);
   logger(`安装虚拟声卡驱动 → ${halDir}（需要管理员权限）`);
   const shell = `rm -rf ${shq(installed)} && cp -R ${shq(bundled)} ${shq(halDir + '/')} && (killall coreaudiod || true)`;
-  const script = `do shell script ${JSON.stringify(shell)} with administrator privileges with prompt ${JSON.stringify('wavway：安装虚拟声卡驱动')}`;
+  const script = `do shell script ${JSON.stringify(shell)} with administrator privileges with prompt ${JSON.stringify('sonicanvas：安装虚拟声卡驱动')}`;
   const { code, err } = await run('/usr/bin/osascript', ['-e', script]);
   if (code === 0) {
     logger('虚拟声卡驱动已安装，coreaudiod 已重启');

@@ -4,15 +4,15 @@ import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { inPortCount, outPortCount } from './model.js';
 
-/** 定位 Swift 助手二进制（项目 bin/ 或 WAVWAY_AUDIO_HELPER 覆盖）。 */
+/** 定位 Swift 助手二进制（项目 bin/ 或 SONICANVAS_AUDIO_HELPER 覆盖）。 */
 export function defaultHelperCmd(root) {
-  if (process.env.WAVWAY_AUDIO_HELPER) return [process.env.WAVWAY_AUDIO_HELPER];
-  const path = join(root, 'bin', 'ww-audio');
+  if (process.env.SONICANVAS_AUDIO_HELPER) return [process.env.SONICANVAS_AUDIO_HELPER];
+  const path = join(root, 'bin', 'sc-audio');
   return existsSync(path) ? [path] : null;
 }
 
 /**
- * AudioCore — manages the resident Swift audio core (`ww-audio core`).
+ * AudioCore — manages the resident Swift audio core (`sc-audio core`).
  *
  * All realtime audio (process taps, device capture, 10ms mixing, filters,
  * playback, WAV recording) happens inside the core; this client only:
@@ -561,7 +561,7 @@ export class AudioCore {
   }
 
   /** 应用表落地：pid/playing/recording 映射 + 图中应用节点的 pid 变化检测。
-   *  wavway 自身模块（ww-audio 常驻核/一次性助手，含其他 daemon 实例）不作为应用显示。
+   *  sonicanvas 自身模块（sc-audio 常驻核/一次性助手，含其他 daemon 实例）不作为应用显示。
    *  注意：核进程表里每进程的 `devices`（hwId 数组）为 v5 遗留冗余字段 ——
    *  归因已统一走 inputDeviceInfo/outputDeviceInfo（含通道/采样率），此处不透传；
    *  仅 CLI graph 兼容路径可能引用，标 deprecated，勿在新代码中使用。 */
@@ -569,12 +569,12 @@ export class AudioCore {
     // Safari 的音频在 WebKit GPU 进程（见 mergeWebkitProxyApps）——先归并再过滤，
     // 否则 /^com\.apple\./ 噪音过滤会把 GPU 行丢掉，Safari 播放不可见。
     // 再做通用归责宿主归并（mergeHelperApps）：Chrome/Electron 的「XX Helper」并入宿主应用。
-    // 自过滤分两段：ww-audio/自身核按「原始行」滤（归并后名字会变成宿主，如 Terminal/wavway，
-    // 原始名就丢了）；wavway 家族名按「归并后」滤（壳的 WebKit GPU 行归并后才叫 wavway，
-    // 旧的 com.apple.* 名过滤对它已不生效）。多实例（如已安装的 Wavway.app 与 repo 开发实例
-    // 并存）也一并覆盖 —— 任何 wavway 家族进程恒不作为应用出现。
-    const rawFiltered = rawApps.filter((a) => a && a.pid > 0 && a.pid !== this.corePid && (a.name || '') !== 'ww-audio');
-    const apps = mergeHelperApps(mergeWebkitProxyApps(rawFiltered)).filter((a) => a.name && !/^(wavway|ww-audio|node)$/i.test(a.name) && !/^com\.apple\./.test(a.name || ''));
+    // 自过滤分两段：sc-audio/自身核按「原始行」滤（归并后名字会变成宿主，如 Terminal/sonicanvas，
+    // 原始名就丢了）；sonicanvas 家族名按「归并后」滤（壳的 WebKit GPU 行归并后才叫 sonicanvas，
+    // 旧的 com.apple.* 名过滤对它已不生效）。多实例（如已安装的 Sonicanvas.app 与 repo 开发实例
+    // 并存）也一并覆盖 —— 任何 sonicanvas 家族进程恒不作为应用出现。
+    const rawFiltered = rawApps.filter((a) => a && a.pid > 0 && a.pid !== this.corePid && (a.name || '') !== 'sc-audio');
+    const apps = mergeHelperApps(mergeWebkitProxyApps(rawFiltered)).filter((a) => a.name && !/^(sonicanvas|sc-audio|node)$/i.test(a.name) && !/^com\.apple\./.test(a.name || ''));
     const next = new Map();
     const info = new Map(); // 应用名 -> {pid, playing, recording}（录音-only 应用无输出可 tap）
     for (const a of apps) {
@@ -714,15 +714,15 @@ export class AudioCore {
 
   findLoopbackDevice() {
     return (
-      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) ||
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && typeof d.uid === 'string' && d.uid.startsWith('SonicanvasVA_')) ||
       this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /blackhole/i.test(d.name || '')) ||
-      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /loopback|wavway/i.test(d.name || '')) ||
+      this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /loopback|sonicanvas/i.test(d.name || '')) ||
       this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && /virtual/i.test(d.name || '')) ||
       null
     );
   }
 
-  /** 声卡节点 → 双向设备（wavway 虚拟声卡按稳定 uid 优先，其次名字 slug）。 */
+  /** 声卡节点 → 双向设备（sonicanvas 虚拟声卡按稳定 uid 优先，其次名字 slug）。 */
   findCard(refId, refName, refUid) {
     if (refUid) {
       const byUid = this.devices.find((d) => d.uid && d.uid === refUid && d.inputs > 0 && d.outputs > 0);
@@ -735,7 +735,7 @@ export class AudioCore {
     );
   }
 
-  /* ---------------- 虚拟声卡驱动（WavwayVirtualAudio HAL 插件） ---------------- */
+  /* ---------------- 虚拟声卡驱动（SonicanvasVirtualAudio HAL 插件） ---------------- */
 
   /** 驱动是否在（core.va.list 能通 = 插件已加载）。 */
   async vaAvailable() {
@@ -886,7 +886,7 @@ export class AudioCore {
         } else if (node.kind === 'application') {
           // 配置只记应用名；pid 在每次图编译时按当前进程表解析（应用重启自动恢复）。
           // 只录音不播放的应用没有输出流可 tap —— 跳过（否则 tap.start 必然超时并拖慢整个同步）。
-          // 原输出（上层开关）= muteOriginal：关 = 静音应用自身播放；节点静音只管 wavway 副本（互不关联）
+          // 原输出（上层开关）= muteOriginal：关 = 静音应用自身播放；节点静音只管 sonicanvas 副本（互不关联）
           const pid = this.appPids.get(node.ref.name) ?? null;
           const info = this.appInfo?.get(node.ref.name);
           const tapEligible = !info || info.playing || !info.recording;
@@ -1111,7 +1111,7 @@ export class AudioCore {
   async tone(profileKey, { freq = 440, ms = 1500, amp = 0.85 } = {}) {
     const resolved = this.engine.resolveProfile(profileKey);
     if (!resolved) throw new Error(`profile not found: ${profileKey}`);
-    if (resolved.id !== this.engine.activeProfileId) throw new Error('只有生效中的 Profile 能注入测试音（先 wavway profile on）');
+    if (resolved.id !== this.engine.activeProfileId) throw new Error('只有生效中的 Profile 能注入测试音（先 sonicanvas profile on）');
     const { graph } = this.compileGraph();
     const consumers = new Set();
     for (const e of graph.edges) consumers.add(e.to.node);
@@ -1137,10 +1137,10 @@ export class AudioCore {
     const found = this.engine.findNode(nodeKey);
     if (!found) throw new Error(`node not found: ${nodeKey}`);
     if (found.node.kind !== 'recorder') throw new Error('只有录音机节点可以录音');
-    if (found.profile.id !== this.engine.activeProfileId) throw new Error('只有生效中的 Profile 能录音（先 wavway profile on）');
+    if (found.profile.id !== this.engine.activeProfileId) throw new Error('只有生效中的 Profile 能录音（先 sonicanvas profile on）');
     if (this._activeRecs.has(found.node.id)) throw new Error('recording already in progress for this node');
     const key = `rec:${found.node.id}`;
-    const file = `/tmp/wavway-rec-${Date.now()}.wav`;
+    const file = `/tmp/sonicanvas-rec-${Date.now()}.wav`;
     this._activeRecs.set(found.node.id, { key, startedAt: Date.now() });
     await this.call('record.start', { key, device: found.node.id, bus: 'device', file, channels: found.node.inChannels });
     return { id: key, nodeId: found.node.id, profileId: found.profile.id, channels: found.node.inChannels, file };
@@ -1181,7 +1181,7 @@ export class AudioCore {
       let out = '';
       let settled = false;
       const timer = setTimeout(() => {
-        proc.kill('SIGKILL'); // 超时不杀会把 ww-audio 留成孤儿进程
+        proc.kill('SIGKILL'); // 超时不杀会把 sc-audio 留成孤儿进程
         if (!settled) { settled = true; reject(new Error('helper timeout')); }
       }, 4000);
       proc.stdout.on('data', (d) => (out += d));
@@ -1241,7 +1241,7 @@ export class AudioCore {
 
   /**
    * 应用送音模式：存在指向「正在录音的应用」输入端口的连线时，把系统默认输入切到环回设备
-   * （使用默认输入录音的应用随之录制 wavway 送入的音频）；全部断开或录音结束后恢复。
+   * （使用默认输入录音的应用随之录制 sonicanvas 送入的音频）；全部断开或录音结束后恢复。
    * 另处理守护重启遗留：上次进程切了默认输入但没来得及恢复 → 从持久化 meta 恢复。
    */
   async _manageDefaultInput(active) {

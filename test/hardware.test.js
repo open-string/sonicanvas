@@ -30,10 +30,10 @@ async function api(method, path, body) {
 }
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-hw-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-hw-'));
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
-  process.env.WAVWAY_AUDIO_HELPER = wrapper;
+  process.env.SONICANVAS_AUDIO_HELPER = wrapper;
   ({ server, url: base } = await startServer({
     port: 0,
     home,
@@ -65,7 +65,7 @@ test('hardware status: resident core mode', async () => {
 test('应用源按应用名解析 PID 并启动 tap（captures 拆分 pid/hwId 字段）', async () => {
   const apps = await api('GET', '/api/apps');
   assert.ok(apps.some((a) => a.name === 'FakeMusic' && a.pid === 4242), 'processes 列表提供 pid');
-  assert.ok(!apps.some((a) => a.name === 'ww-audio'), 'wavway 自身模块不出现在应用表（含其他实例的核）');
+  assert.ok(!apps.some((a) => a.name === 'sc-audio'), 'sonicanvas 自身模块不出现在应用表（含其他实例的核）');
 
   const p = await api('POST', '/api/profiles', { name: 'App Tap', active: true });
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: 'FakeMusic' });
@@ -239,7 +239,7 @@ test('应用录音检测；送音连线（进入应用节点）被拒绝 —— 
   assert.deepEqual(call.inputDevices, [50], '上报录音真实来源设备（Fake Mic=50）');
   assert.equal(apps.find((a) => a.name === 'FakeMusic').playing, true, '检测到 FakeMusic 播放中');
 
-  const DEF_INPUT_FILE = join(tmpdir(), 'ww-fake-default-input');
+  const DEF_INPUT_FILE = join(tmpdir(), 'sc-fake-default-input');
   writeFileSync(DEF_INPUT_FILE, '50'); // 默认输入 = Fake Mic
   const p = await api('POST', '/api/profiles', { name: 'App Feed' });
   const src = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' } });
@@ -257,7 +257,7 @@ test('应用录音检测；送音连线（进入应用节点）被拒绝 —— 
 });
 
 test('v4：旧版本 config（v3）被直接拒绝，不再做兼容变换', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'wavway-v4-'));
+  const home = mkdtempSync(join(tmpdir(), 'sonicanvas-v4-'));
   writeFileSync(join(home, 'config.json'), JSON.stringify({ version: 3, profiles: [], meta: {} }));
   const { RoutingEngine } = await import('../src/core/engine.js');
   assert.throws(() => new RoutingEngine({ home }), /版本不兼容.*v3.*v4/);
@@ -347,7 +347,7 @@ test('应用节点双层语义：静音只管 taps 副本，原输出开关（mu
     }
   };
 
-  // 1) 节点静音（下层 taps）→ 只影响 wavway 副本，不改 tap mute（原输出不受关联）
+  // 1) 节点静音（下层 taps）→ 只影响 sonicanvas 副本，不改 tap mute（原输出不受关联）
   await api('PATCH', `/api/profiles/${p.id}/nodes/${app.id}`, { muted: true });
   await new Promise((r) => setTimeout(r, 800));
   let cur = (await api('GET', '/api/hardware')).captures.find((c) => c.key === before.key);
@@ -595,7 +595,7 @@ test('Block：存块/端口推导/实例化/编译期展开/解散', async () =>
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
-test('Block：导出/导入（.wwblock 载荷；端口重推导 + 重名加序号）', async () => {
+test('Block：导出/导入（.scblock 载荷；端口重推导 + 重名加序号）', async () => {
   const p = await api('POST', '/api/profiles', { name: 'Block IO', active: false });
   const mix = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'mixer' });
   const def = await api('POST', '/api/blocks', { profileId: p.id, nodeIds: [mix.id], name: 'IO Blk' });
@@ -617,7 +617,7 @@ test('Block：导出/导入（.wwblock 载荷；端口重推导 + 重名加序�
   await api('DELETE', `/api/profiles/${p.id}`);
 });
 
-test('MIDI 输出：键盘 → wavway 虚拟端点（graph.midi.outs 路由 + 注入送达）', async () => {
+test('MIDI 输出：键盘 → sonicanvas 虚拟端点（graph.midi.outs 路由 + 注入送达）', async () => {
   const p = await api('POST', '/api/profiles', { name: 'MIDI Out', active: true });
   const kb = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'midi', virtual: true });
   const mo = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'midiout', virtual: true });

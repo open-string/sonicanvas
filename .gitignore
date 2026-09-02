@@ -4,8 +4,8 @@ node_modules/
 *.wav
 *.pcm
 recordings/
-bin/ww-audio
-bin/WavwayAudioHelper.app/
+bin/sc-audio
+bin/SonicanvasAudioHelper.app/
 dist/
 gui-test-screenshots/
 

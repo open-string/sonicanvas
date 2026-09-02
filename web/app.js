@@ -1,4 +1,4 @@
-/* wavway web GUI — 统一自由画布，vanilla JS，无构建步骤。
+/* sonicanvas web GUI — 统一自由画布，vanilla JS，无构建步骤。
  *
  * 概念：
  *   Profile（配置）= 一张节点图：源 / 处理 / 输出 全部自由摆放在同一画布；
@@ -55,7 +55,7 @@ const state = {
 
 /* ---------------- 客户端设置（localStorage 持久化） ---------------- */
 
-const SETTINGS_KEY = 'wavway-settings';
+const SETTINGS_KEY = 'sonicanvas-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
@@ -70,7 +70,7 @@ function saveSettings() {
 /* ---------------- 偏好服务端同步（多端一致；localStorage 作离线缓存） ---------------- */
 
 /** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。
- *  selfNode 已退出设置（wavway 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
+ *  selfNode 已退出设置（sonicanvas 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
 const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
@@ -140,18 +140,18 @@ function applyLang() {
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
 const animOn = () => settings.flowAnim && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** wavway 自身进程（node / ww-audio / Wavway 壳）在 HAL 的应用条目 —— 恒不显示
- *  （它们是 wavway 的引擎室，不是用户路由的一部分；原设置项随本轮简化移除）。
+/** sonicanvas 自身进程（node / sc-audio / Sonicanvas 壳）在 HAL 的应用条目 —— 恒不显示
+ *  （它们是 sonicanvas 的引擎室，不是用户路由的一部分；原设置项随本轮简化移除）。
  *  服务端 AutoLife 同步推 selfNode:false 对齐。 */
-const SELF_APP_RE = /^(wavway|ww-audio|node)$/i;
+const SELF_APP_RE = /^(sonicanvas|sc-audio|node)$/i;
 const isSelfApp = (name) => !!(name && SELF_APP_RE.test(String(name).trim()));
-/** 画布可见节点（恒滤掉 wavway 自身的应用节点；连线因端口缺失自动跳过）。 */
+/** 画布可见节点（恒滤掉 sonicanvas 自身的应用节点；连线因端口缺失自动跳过）。 */
 function visibleNodes(p) {
   return p.nodes.filter((n) => !(n.kind === 'application' && isSelfApp(n.ref?.name)));
 }
 
-window.addEventListener('error', (e) => console.error('wavway UI error:', e.message, e.filename, e.lineno));
-window.addEventListener('unhandledrejection', (e) => console.error('wavway UI rejection:', e.reason));
+window.addEventListener('error', (e) => console.error('sonicanvas UI error:', e.message, e.filename, e.lineno));
+window.addEventListener('unhandledrejection', (e) => console.error('sonicanvas UI rejection:', e.reason));
 
 const pct = (v) => Math.round(v * 100);
 /** Linear-in-dB meter position: -60 dBFS → 0%, 0 dBFS → 100%. */
@@ -165,7 +165,7 @@ const pctDb = (v) => {
 const kindLabel = (kind) => t(`kind.${kind}`);
 
 /** 电平条策略：节点类型 → 取哪条总线（in=输入侧 / out=输出侧）。
- *  麦克风等输入源：wavway 采集（图内流）或被动电平（设备被外部录音，核 ambient）时显示。 */
+ *  麦克风等输入源：sonicanvas 采集（图内流）或被动电平（设备被外部录音，核 ambient）时显示。 */
 const METER_BUS = {
   input: 'in',
   application: 'out',
@@ -809,8 +809,8 @@ async function togglePref(key) {
 
 /** 向壳推送菜单栏数据（profiles/选中/偏好）：renderTopbar 尾部调用，无壳零开销。 */
 function pushUiState() {
-  const shell = window.webkit?.messageHandlers?.wavwayShell;
-  if (!shell || !window.__WAVWAY_APP_SHELL__) return;
+  const shell = window.webkit?.messageHandlers?.sonicanvasShell;
+  if (!shell || !window.__SONICANVAS_APP_SHELL__) return;
   shell.postMessage({
     cmd: 'uiState',
     selectedId: state.selectedId,
@@ -1353,7 +1353,7 @@ function sourceCardHtml(n, p) {
   const inputEntry = n.kind === 'input' ? (state.physical.inputs || []).find((x) => x.id === n.ref?.id) : null;
   const devCtl = inputEntry ? devCtlHtml(inputEntry.hwId, 'input', inputEntry) : '';
 
-  // 应用节点（端口合并版）：单一出端口列同时承载 绿=wavway 路由流 与 红=默认输出系统流
+  // 应用节点（端口合并版）：单一出端口列同时承载 绿=sonicanvas 路由流 与 红=默认输出系统流
   //（播放且默认输出开 → 端口带红环徽标，红线锚定同一端口；无系统流则无徽标）。
   // 默认输出开关降为纤细一行（不再占用独立端口列），录音端口仍居左（输入方向）。
   if (app) {
@@ -1549,7 +1549,7 @@ function devCtlHtml(hwId, scope, entry) {
 }
 
 function outputCardHtml(n) {
-  // MIDI 输出：wavway 虚拟源（其他 App 的 MIDI 输入列表可见）或硬件 destination。
+  // MIDI 输出：sonicanvas 虚拟源（其他 App 的 MIDI 输入列表可见）或硬件 destination。
   // 只有一个 MIDI 输入端口（菱形），无音频端口/音量/电平。
   if (n.kind === 'midiout') {
     const pos = nodePos(selectedProfile(), n);
@@ -1583,13 +1583,13 @@ function outputCardHtml(n) {
 }
 
 /** 声卡合一节点卡（虚拟双向设备）：左侧入端口（播放侧）+ 右侧出端口（采集侧）。
- *  wavway 管理的虚拟声卡（WavwayVA_ uid）卡上可改通道数 / 删除设备；音量 = 系统输出侧。 */
+ *  sonicanvas 管理的虚拟声卡（SonicanvasVA_ uid）卡上可改通道数 / 删除设备；音量 = 系统输出侧。 */
 function soundcardCardHtml(n) {
   const p = selectedProfile();
   const pos = nodePos(p, n);
   const entry = (state.physical.cards || []).find((x) => (n.ref?.uid && x.uid === n.ref.uid) || x.id === n.ref?.id);
   const ctl = devCtlHtml(entry?.hwId, 'output', entry);
-  const managed = typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('WavwayVA_');
+  const managed = typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('SonicanvasVA_');
   const ch = inPorts(n);
   const chOptions = [2, 4, 6, 8, 16, 24, 32, 64];
   const chCtl = managed ? `
@@ -3264,7 +3264,7 @@ function computeTargets() {
     if (!bus) continue;
     let e = lv[node.id];
     if (!e && node.kind === 'input') {
-      // wavway 未采集：设备正被外部进程录音 → 核的被动电平
+      // sonicanvas 未采集：设备正被外部进程录音 → 核的被动电平
       const entry = (state.physical.inputs || []).find((x) => x.id === node.ref?.id);
       const amb = entry && ambient[String(entry.hwId)];
       if (amb) e = { in: amb.rms, inCh: amb.ch || [], out: 0, outCh: [] };
@@ -3274,7 +3274,7 @@ function computeTargets() {
     const chs = bus === 'in' ? e.inCh : e.outCh;
     let boost = 0;
     if (node.kind === 'device') {
-      // 输出设备：wavway 自身驱动（e.in）之外，正在播放到该设备的画布应用电平也计入
+      // 输出设备：sonicanvas 自身驱动（e.in）之外，正在播放到该设备的画布应用电平也计入
       // （与应用节点相同的 tap 测量；归因同琥珀默认输出连线 —— outputDeviceInfo）
       const entry = (state.physical.outputs || []).find((x) => x.id === node.ref?.id);
       if (entry) {
@@ -3526,7 +3526,7 @@ async function openAddPopover(selector, tab, at) {
   if (tab) state.addTab = tab;
   popSearch = '';
   const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at });
-  // 驱动状态可能刚变（如刚装好 WavwayVirtualAudio）——打开时重拉一次，变化才重渲染
+  // 驱动状态可能刚变（如刚装好 SonicanvasVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
     if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
     state.vdevices = vd;
@@ -4002,7 +4002,7 @@ function addBodyHtml() {
     }).join('')}
     ${apps.length ? '' : `<div class="pop-empty">${t('add.noApp')}</div>`}`;
   }
-  // 虚拟声卡 tab：创建表单 + 全部虚拟双向设备（wavway 管理的可删）—— 与物理设备分家
+  // 虚拟声卡 tab：创建表单 + 全部虚拟双向设备（sonicanvas 管理的可删）—— 与物理设备分家
   if (state.addTab === 'vcard') {
     const cards = (state.physical.cards || []).filter((x) => x.name.toLowerCase().includes(q));
     const devNode = (c) => d.nodes.find((n) => n.kind === 'soundcard' && ((n.ref?.uid && c.uid && n.ref.uid === c.uid) || n.ref?.id === c.id));
@@ -4043,7 +4043,7 @@ function addBodyHtml() {
         data: st === 'add'
           ? { 'data-action': 'add-card', 'data-ref-id': esc(c.id), 'data-ref-name': esc(c.name), 'data-uid': esc(c.uid || '') }
           : { 'data-action': 'pin-row', 'data-ids': nodes.map((n) => n.id).join(',') },
-        // wavway 管理的卡：行内直接删（创建/删除对称集中在添加弹层 —— 卡不在画布上
+        // sonicanvas 管理的卡：行内直接删（创建/删除对称集中在添加弹层 —— 卡不在画布上
         // 时节点 × 不可达，否则设备没有任何删除入口）；非托管卡（BlackHole 等）不可删
         extra: c.managed ? `
           <button class="btn icon sm danger ghost pi-extra" data-action="vdev-del-row" data-uid="${esc(c.uid || '')}" data-name="${esc(c.name)}"
@@ -4174,7 +4174,7 @@ const ACTIONS = {
   },
   'open-perms': () => openPermsDialog(true),
   // × 与 Later 都是用户主动搁置：本会话不再自动弹（齿轮红点/设置入口仍在）
-  'close-perms': () => { sessionStorage.setItem('wavway-perms-later', '1'); closePermsDialog(); },
+  'close-perms': () => { sessionStorage.setItem('sonicanvas-perms-later', '1'); closePermsDialog(); },
   'reload-gui': () => location.reload(),
   'shortcuts': () => openShortcutsDialog(),
   'set-theme': (el) => {
@@ -4211,14 +4211,14 @@ const ACTIONS = {
       const blob = await res.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `wavway-${target.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`;
+      a.download = `sonicanvas-${target.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       toast(t('toast.exported', { name: esc(target.name) }));
     });
   },
   'prf-import': () => {
-    // 导入配置：原生文件选择（wavway 导出 JSON）→ POST 重建为新 Profile
+    // 导入配置：原生文件选择（sonicanvas 导出 JSON）→ POST 重建为新 Profile
     let input = $('#prf-import-input');
     if (!input) {
       input = document.createElement('input');
@@ -4466,7 +4466,7 @@ const ACTIONS = {
       const blob = await res.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `wavway-${(el.dataset.name || 'block').replace(/[^\p{L}\p{N}_-]+/gu, '_')}.wwblock`;
+      a.download = `sonicanvas-${(el.dataset.name || 'block').replace(/[^\p{L}\p{N}_-]+/gu, '_')}.scblock`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     });
@@ -4478,7 +4478,7 @@ const ACTIONS = {
       input = document.createElement('input');
       input.type = 'file';
       input.id = 'blk-import-input';
-      input.accept = '.wwblock,application/json,.json';
+      input.accept = '.scblock,application/json,.json';
       input.style.display = 'none';
       input.addEventListener('change', async () => {
         const file = input.files?.[0];
@@ -4706,7 +4706,7 @@ const ACTIONS = {
         const pad = (x) => String(x).padStart(2, '0');
         const d = new Date();
         const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
-        const res = await api('POST', '/api/record/stop', { nodeId, file: `wavway-${stamp}.wav` });
+        const res = await api('POST', '/api/record/stop', { nodeId, file: `sonicanvas-${stamp}.wav` });
         state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
         if (res?.wav) {
           const base = res.wav.file.split('/').pop();
@@ -5681,7 +5681,7 @@ function permRowsHtml() {
 }
 
 /** 通用区开关：key / 名称 / 描述（全部经 i18n）。
- *  selfNode 已移除：wavway 自身节点恒不显示（无用户价值，少一个决策）。
+ *  selfNode 已移除：sonicanvas 自身节点恒不显示（无用户价值，少一个决策）。
  *  goalGuide：任务引导 HUD 总开关（HUD 上「不再引导」写入同一偏好）。 */
 const SETTINGS_TOGGLES = [
   ['flowAnim', 'settings.flowAnim', 'settings.flowAnimDesc'],
@@ -5759,8 +5759,8 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(state.appVersion || '—')}</code></div>
           <div class="st-kv"><span>${t('settings.core')}</span><code>${hw.available ? (hw.started ? t('settings.coreRunning', { rate: hw.rate ?? '' }) : t('settings.coreIdle')) : t('settings.coreUnavailable')}${hw.version != null ? ` · ${t('settings.coreProto')} v${esc(String(hw.version))}` : ''}</code></div>
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
-          <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/wavway</code></div>
-          <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/wavway/daemon.log</code></div>
+          <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/sonicanvas</code></div>
+          <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/sonicanvas/daemon.log</code></div>
           <div class="st-row plain">
             <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
             <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>
@@ -5820,7 +5820,7 @@ async function requestPermission(kind) {
     toast(t('perm.waitingOther', { name: permName(permRequesting) }), { err: true });
     return;
   }
-  const shell = window.webkit?.messageHandlers?.wavwayShell;
+  const shell = window.webkit?.messageHandlers?.sonicanvasShell;
   if (kind === 'audioCapture' && shell) {
     permRequesting = kind;
     updatePermRows();
@@ -5885,15 +5885,15 @@ async function boot() {
   setLang(settings.lang);
   applyLang();
   applyTheme();
-  // 统一标题栏（Wavway.app 壳内）：壳已 fullSizeContentView + 透明标题栏，网页 topbar 即工具栏。
+  // 统一标题栏（Sonicanvas.app 壳内）：壳已 fullSizeContentView + 透明标题栏，网页 topbar 即工具栏。
   // 探测壳消息桥 → 打 app-shell 标记（CSS 留红绿灯位/禁换行）；空白处按下 = 拖动移窗，双击 = 缩放。
-  const shell = window.webkit?.messageHandlers?.wavwayShell;
+  const shell = window.webkit?.messageHandlers?.sonicanvasShell;
   // 命令入口无条件暴露（壳内 WKWebView evaluateJavaScript 调用；浏览器模式无人触发，
   // gui-test 借它直接驱动 handleShellCommand 断言菜单命令行为）
   window.__shellCommand = (cmd) => { handleShellCommand(cmd).catch(() => {}); };
   if (shell) {
     document.documentElement.classList.add('app-shell');
-    window.__WAVWAY_APP_SHELL__ = true;
+    window.__SONICANVAS_APP_SHELL__ = true;
     const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action]');
     $('#topbar')?.addEventListener('pointerdown', (e) => {
       if (e.isPrimary && e.button === 0 && blank(e)) shell.postMessage({ cmd: 'windowDrag' });
@@ -5928,7 +5928,7 @@ async function boot() {
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）。
   // 用户点过「Later」的会话内不再自动弹（sessionStorage 记忆）—— 手动入口（齿轮红点）保留。
-  if (permsMissing() && settings.autoOnboard && !sessionStorage.getItem('wavway-perms-later')) {
+  if (permsMissing() && settings.autoOnboard && !sessionStorage.getItem('sonicanvas-perms-later')) {
     openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
     autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
@@ -6058,7 +6058,7 @@ function renderInspector() {
 /* ================= Guided 层（方案 B 融合）：任务引导 HUD =================
  * 模板即任务：任务卡建图 → HUD 左上角常驻步骤清单，步骤按图状态自动打勾
  * （纯前端推导，不改服务端语义）。泳道表头不随融合引入 —— 自由画布不加空间限制。 */
-const GOAL_KEY = 'wavway-goal';
+const GOAL_KEY = 'sonicanvas-goal';
 const goalStore = (() => { try { return JSON.parse(localStorage.getItem(GOAL_KEY) || '{}'); } catch { return {}; } })();
 const saveGoals = () => { try { localStorage.setItem(GOAL_KEY, JSON.stringify(goalStore)); } catch { /* 隐私模式 */ } };
 const getGoal = (pid) => goalStore[pid] || null;

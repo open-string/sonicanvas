@@ -1,4 +1,4 @@
-export const DEFAULT_URL = process.env.WAVWAY_URL || 'http://127.0.0.1:7788';
+export const DEFAULT_URL = process.env.SONICANVAS_URL || 'http://127.0.0.1:7788';
 
 export class ApiError extends Error {
   constructor(message, { status } = {}) {
@@ -17,7 +17,7 @@ export async function api(path, { method = 'GET', body, baseUrl = DEFAULT_URL } 
     });
   } catch (err) {
     throw new ApiError(
-      `cannot reach wavway daemon at ${baseUrl} — start it with: wavway serve (${err.cause?.code || err.message})`
+      `cannot reach sonicanvas daemon at ${baseUrl} — start it with: sonicanvas serve (${err.cause?.code || err.message})`
     );
   }
   let json = null;

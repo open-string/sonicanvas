@@ -188,11 +188,11 @@ test('compileGraph：plugin 节点编译出 kind=plugin + plugin/pluginParams（
   assert.equal(cn.inChannels, 2);
 });
 
-/* ---------------- PluginCatalog（注入假 ww-audio 扫描脚本） ---------------- */
+/* ---------------- PluginCatalog（注入假 sc-audio 扫描脚本） ---------------- */
 
 test('PluginCatalog：经 helper 子进程扫描 + TTL 缓存 + 并发去重 + 超时降级', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'wavway-plug-'));
-  const helper = join(dir, 'ww-audio');
+  const dir = mkdtempSync(join(tmpdir(), 'sonicanvas-plug-'));
+  const helper = join(dir, 'sc-audio');
   writeFileSync(helper, '#!/bin/sh\nif [ "$1" = plugin-scan ]; then echo \'{"plugins":[' + JSON.stringify(FAKE_PLUGIN).replace(/'/g, "'\\''") + ']}\'\nexit 0\nfi\nexit 1\n', { mode: 0o755 });
   const cat = new PluginCatalog({ helper, dirs: ['/nonexistent'] });
   const r1 = await cat.list();
@@ -209,7 +209,7 @@ test('PluginCatalog：经 helper 子进程扫描 + TTL 缓存 + 并发去重 + �
     helper: null, // 占位，下面用慢 helper
     dirs: ['/nonexistent'],
   });
-  cat2.helper = join(dir, 'ww-audio');
+  cat2.helper = join(dir, 'sc-audio');
   const [a, b] = await Promise.all([cat2.list(), cat2.list()]);
   assert.deepEqual(a.plugins, b.plugins);
   rmSync(dir, { recursive: true, force: true });
@@ -225,10 +225,10 @@ let webRoot;
 let refreshCount = 0;
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-plugin-api-'));
-  webRoot = mkdtempSync(join(tmpdir(), 'wavway-plugin-web-'));
-  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>wavway</title>');
-  const catalog = new PluginCatalog({ helper: '/nonexistent/ww-audio', ttlMs: 60000 });
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-plugin-api-'));
+  webRoot = mkdtempSync(join(tmpdir(), 'sonicanvas-plugin-web-'));
+  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>sonicanvas</title>');
+  const catalog = new PluginCatalog({ helper: '/nonexistent/sc-audio', ttlMs: 60000 });
   // 注入假扫描（绕过子进程）：直接改内部缓存
   catalog._scan = async () => {
     refreshCount += 1;
@@ -311,7 +311,7 @@ test('POST node(plugin) + PATCH pluginParams 全链路（REST）', async () => {
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
-const HELPER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ww-audio');
+const HELPER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'sc-audio');
 const HALL = join(process.env.HOME || '', 'Library/Audio/Plug-Ins/CLAP/DragonflyHallReverb.clap');
 const HALL_LV2 = join(process.env.HOME || '', 'Library/Audio/Plug-Ins/LV2/DragonflyHallReverb.lv2');
 const AU_LOWPASS = 'aufx:lpas:appl'; // Apple AULowpass（macOS 系统自带，恒存在）

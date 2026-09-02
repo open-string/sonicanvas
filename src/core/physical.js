@@ -43,22 +43,22 @@ export function isSoundcardDevice(d) {
 }
 
 function nativeHelper() {
-  if (process.env.WAVWAY_AUDIO_HELPER) return process.env.WAVWAY_AUDIO_HELPER;
-  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'ww-audio');
+  if (process.env.SONICANVAS_AUDIO_HELPER) return process.env.SONICANVAS_AUDIO_HELPER;
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'sc-audio');
   return existsSync(bin) ? bin : null;
 }
 
-/** hw-audio 设备 JSON（ww-audio list / core.devices 同构）→ GUI 设备表。
+/** hw-audio 设备 JSON（sc-audio list / core.devices 同构）→ GUI 设备表。
  *  虚拟双向设备不再拆两行走 inputs/outputs，而是单条进 cards（GUI 合一节点形态）。
- *  managed = wavway 虚拟声卡驱动创建（WavwayVA_ uid 前缀，节点上可改通道数）。 */
+ *  managed = sonicanvas 虚拟声卡驱动创建（SonicanvasVA_ uid 前缀，节点上可改通道数）。 */
 export function mapNativeDevices(devices) {
   const inputs = [];
   const outputs = [];
   const cards = [];
   for (const d of devices) {
-    const isVirtual = /blackhole|loopback|wavway|weave|aggregate/i.test(d.name || '') || !!d.virtual;
+    const isVirtual = /blackhole|loopback|sonicanvas|weave|aggregate/i.test(d.name || '') || !!d.virtual;
     if (isSoundcardDevice(d)) {
-      const managed = typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_');
+      const managed = typeof d.uid === 'string' && d.uid.startsWith('SonicanvasVA_');
       cards.push({
         id: slug(d.name), hwId: d.id, uid: d.uid || null, name: d.name, kind: 'soundcard',
         virtual: true, managed,
@@ -80,7 +80,7 @@ export function mapNativeDevices(devices) {
   return { inputs, outputs, cards };
 }
 
-/** Real CoreAudio device list via the native helper (bin/ww-audio list). */
+/** Real CoreAudio device list via the native helper (bin/sc-audio list). */
 async function detectNative() {
   const helper = nativeHelper();
   if (!helper) return null;

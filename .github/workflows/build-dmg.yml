@@ -46,15 +46,15 @@ jobs:
 
       - name: Sanity check（产物名带架构 + ad-hoc 签名校验）
         run: |
-          DMG=$(ls dist/Wavway_*_"${{ matrix.arch }}".dmg)
+          DMG=$(ls dist/Sonicanvas_*_"${{ matrix.arch }}".dmg)
           echo "DMG=$DMG"
-          codesign --verify dist/Wavway.app
+          codesign --verify dist/Sonicanvas.app
           test -s "$DMG"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Wavway-dmg-${{ matrix.arch }}
+          name: Sonicanvas-dmg-${{ matrix.arch }}
           path: dist/*.dmg
           if-no-files-found: error
 
@@ -81,5 +81,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/*.dmg \
-              --title "Wavway $GITHUB_REF_NAME" --generate-notes
+              --title "Sonicanvas $GITHUB_REF_NAME" --generate-notes
           fi

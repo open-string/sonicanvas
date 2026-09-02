@@ -35,7 +35,7 @@ const REVERB = {
   ],
 };
 
-const home = mkdtempSync(join(tmpdir(), 'wavway-shot-'));
+const home = mkdtempSync(join(tmpdir(), 'sonicanvas-shot-'));
 const HELPER = [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')];
 const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
 catalog._scan = async () => {
@@ -75,7 +75,7 @@ for (const s of shots) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 820 }, deviceScaleFactor: 2 });
   const page = await ctx.newPage();
   await page.addInitScript(([l, th]) => {
-    localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
+    localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
   }, [s.lang, s.theme]);
   await page.goto(url, { waitUntil: 'networkidle' });
   await page.waitForTimeout(1800); // 电平/流动动画就位

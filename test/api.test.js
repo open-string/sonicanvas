@@ -11,9 +11,9 @@ let home;
 let webRoot;
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-api-'));
-  webRoot = mkdtempSync(join(tmpdir(), 'wavway-web-'));
-  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>wavway</title>');
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-api-'));
+  webRoot = mkdtempSync(join(tmpdir(), 'sonicanvas-web-'));
+  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>sonicanvas</title>');
   ({ server, url: base } = await startServer({ port: 0, home, webRoot, useHardware: false }));
 });
 
@@ -51,7 +51,7 @@ test('static GUI served at /', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/html/);
   const text = await res.text();
-  assert.match(text, /wavway/);
+  assert.match(text, /sonicanvas/);
 });
 
 test('profile CRUD over HTTP + 生效（全局唯一）', async () => {
@@ -310,7 +310,7 @@ test('GUI 日志上报：POST /api/log 恒 ok（fire-and-forget 端点）', asyn
 });
 
 test('POST /api/apps/pick {path}：解析 .app 路径（CFBundleExecutable，回退 bundle 名）', async () => {
-  const home2 = mkdtempSync(join(tmpdir(), 'wavway-pick-'));
+  const home2 = mkdtempSync(join(tmpdir(), 'sonicanvas-pick-'));
   // XML plist（plutil 可读）
   const appDir = join(home2, 'FakePick.app');
   mkdirSync(join(appDir, 'Contents'), { recursive: true });

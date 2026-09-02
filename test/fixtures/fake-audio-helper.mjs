@@ -20,15 +20,15 @@ const DEVICES = [
   { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0, defaultInput: true, defaultOutput: false, runningInput: true, runningOutput: false, inputMuted: false, outMuted: false, inVolume: null, outVolume: null },
   { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2, defaultInput: false, defaultOutput: true, runningInput: false, runningOutput: true, inputMuted: false, outMuted: false, inVolume: null, outVolume: 0.8 },
   { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1 },
-  { id: 53, name: 'WavwayVA Fake Card', inputs: 6, outputs: 6, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'WavwayVA_FAKEUID0001_UID' },
-  { id: 54, name: 'Loopback Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'FakeLoopback_UID' }, // 非托管虚拟卡（无 WavwayVA uid → 不可删）
+  { id: 53, name: 'SonicanvasVA Fake Card', inputs: 6, outputs: 6, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'SonicanvasVA_FAKEUID0001_UID' },
+  { id: 54, name: 'Loopback Fake', inputs: 2, outputs: 2, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid: 'FakeLoopback_UID' }, // 非托管虚拟卡（无 SonicanvasVA uid → 不可删）
 ];
 const PROCESSES = [
   // bundle 指向真实系统应用：/api/apps/icon 端到端测试（icns → iconutil 提取链路密闭可跑）
   { pid: 4242, name: 'FakeMusic', audioActive: true, playing: true, recording: false, isApp: true, devices: [51], inputDevices: [], outputDevices: [51], inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: 'com.fake.music', bundle: '/System/Applications/Calculator.app' },
   { pid: 4243, name: 'FakeCall', audioActive: true, playing: false, recording: true, isApp: false, devices: [50], inputDevices: [50], outputDevices: [], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [], bundleId: null },
-  // wavway 自身模块（常驻核，播放+录音中）—— 必须被过滤，不作为应用显示
-  { pid: 9999, name: 'ww-audio', audioActive: true, playing: true, recording: true, devices: [50, 51, 52], inputDevices: [50], outputDevices: [51], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: null },
+  // sonicanvas 自身模块（常驻核，播放+录音中）—— 必须被过滤，不作为应用显示
+  { pid: 9999, name: 'sc-audio', audioActive: true, playing: true, recording: true, devices: [50, 51, 52], inputDevices: [50], outputDevices: [51], inputDeviceInfo: [{ id: 50, name: 'Fake Mic', channels: 2, rate: 48000 }], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2, rate: 48000 }], bundleId: null },
 ];
 
 function streamSine(channels, rate) {
@@ -59,7 +59,7 @@ async function runFakeCore() {
   const mutedInputs = new Set(); // device.inputMute / device.control 维护的输入静音设备
   const devState = new Map(); // device.control 维护的音量/静音（`${id}:${scope}` -> {volume, mute}）
   let graph = { nodes: [], edges: [] };
-  const vadevices = () => DEVICES.filter((d) => d.virtual && typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')).map((d) => ({ uid: d.uid, name: d.name, channels: d.inputs, id: d.id }));
+  const vadevices = () => DEVICES.filter((d) => d.virtual && typeof d.uid === 'string' && d.uid.startsWith('SonicanvasVA_')).map((d) => ({ uid: d.uid, name: d.name, channels: d.inputs, id: d.id }));
   const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   const respond = (id, result, error) => (error ? emit({ id, ok: false, error }) : emit({ id, ok: true, result }));
 
@@ -193,7 +193,7 @@ async function runFakeCore() {
         const ch = Math.round(Number(params.channels || 2));
         if (!name || !Number.isInteger(ch) || ch < 1 || ch > 64) return respond(id, null, 'invalid name/channels');
         if (vadevices().length >= 16) return respond(id, null, 'driver rejected create (limit reached?)');
-        const uid = `WavwayVA_${Date.now().toString(16)}${Math.floor(Math.random() * 0xfffff).toString(16).padStart(5, '0')}_UID`;
+        const uid = `SonicanvasVA_${Date.now().toString(16)}${Math.floor(Math.random() * 0xfffff).toString(16).padStart(5, '0')}_UID`;
         DEVICES.push({ id: 100 + DEVICES.length, name, inputs: ch, outputs: ch, defaultInput: false, defaultOutput: false, runningInput: false, runningOutput: false, inputMuted: false, outMuted: false, inVolume: 1, outVolume: 1, virtual: true, uid });
         emit({ event: 'devices.changed', data: { devices: DEVICES } });
         respond(id, { uid, name, channels: ch, id: DEVICES[DEVICES.length - 1].id });
@@ -284,7 +284,7 @@ async function runFakeCore() {
 async function main() {
   if (mode === 'core') { await runFakeCore(); return; }
   if (mode === 'perm-status') {
-    // 密闭环境权限态恒为未决定（授权按钮可见）；真实协议见 native/ww-audio.swift
+    // 密闭环境权限态恒为未决定（授权按钮可见）；真实协议见 native/sc-audio.swift
     console.log(JSON.stringify({ mic: 'notDetermined', audioCapture: 'notDetermined' }));
     return;
   }
@@ -299,8 +299,8 @@ async function main() {
 
   if (mode === 'default' || mode === 'default-input') {
     const file = mode === 'default'
-      ? join(tmpdir(), 'ww-fake-default-output')
-      : join(tmpdir(), 'ww-fake-default-input');
+      ? join(tmpdir(), 'sc-fake-default-output')
+      : join(tmpdir(), 'sc-fake-default-input');
     if (args[1]) {
       writeFileSync(file, args[1]);
       console.log(`${mode} set to ${args[1]}`);

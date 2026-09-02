@@ -100,9 +100,9 @@ const FAKE_AU = {
 if (!daemonUrl) {
   const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
   const { PluginCatalog } = await import(pathToFileURL(join(ROOT, 'src', 'core', 'plugins.js')).href);
-  const home = mkdtempSync(join(tmpdir(), 'wavway-gui-'));
+  const home = mkdtempSync(join(tmpdir(), 'sonicanvas-gui-'));
   const HELPER = [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')];
-  // 密闭插件目录：注入假扫描（真实扫描要 spawn bin/ww-audio，密闭环境不走）
+  // 密闭插件目录：注入假扫描（真实扫描要 spawn bin/sc-audio，密闭环境不走）
   const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
   catalog._scan = async () => {
     const result = { plugins: [FAKE_PLUGIN, FAKE_AU, FAKE_VST3, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
@@ -159,7 +159,7 @@ page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resourc
 
 async function openWith({ lang, theme }) {
   await page.addInitScript(([l, th]) => {
-    localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
+    localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
   }, [lang, theme]);
   await page.goto(daemonUrl, { waitUntil: 'networkidle' });
   await page.waitForTimeout(1200);
@@ -515,7 +515,7 @@ await page.waitForTimeout(400);
 ok('[设备 tab] 输出/输入分组头', (await page.locator('.pop-body .pop-group').count()) === 2
   && /(output devices|输出设备)/i.test(await page.locator('.pop-body .pop-group').first().innerText())
   && /(input devices|输入设备)/i.test(await page.locator('.pop-body .pop-group').nth(1).innerText()));
-ok('[设备 tab] 无「新建虚拟声卡」设备行', (await page.locator('.pop-item').filter({ hasText: /New wavway virtual device|新建 wavway 虚拟声卡/ }).count()) === 0);
+ok('[设备 tab] 无「新建虚拟声卡」设备行', (await page.locator('.pop-item').filter({ hasText: /New sonicanvas virtual device|新建 sonicanvas 虚拟声卡/ }).count()) === 0);
 ok('[设备 tab] 底部指路条（驱动在）', (await page.locator('.pop-foot-hint').count()) === 1);
 await page.click('.pop-foot-hint'); // 指路条 → 切到虚拟声卡 tab
 await page.waitForTimeout(400);
@@ -1335,7 +1335,7 @@ await page.evaluate(() => fetch('/api/preferences', {
 await page.waitForTimeout(600);
 const page2 = await ctx.newPage();
 await page2.addInitScript(() => {
-  localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: false, autoOnboard: false, selfNode: false, theme: 'dark', lang: 'zh' }));
+  localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: false, autoOnboard: false, selfNode: false, theme: 'dark', lang: 'zh' }));
 });
 await page2.goto(daemonUrl, { waitUntil: 'networkidle' });
 await page2.waitForTimeout(900);
@@ -1352,7 +1352,7 @@ ok('[多端] 偏好 SSE 同步（第二页电平条显隐跟随）', before === 
   await page2.evaluate(async () => {
     const mk = await (await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'GoalSync' }) })).json();
     await fetch(`/api/profiles/${mk.data.id}/activate`, { method: 'POST' });
-    localStorage.setItem('wavway-goal', JSON.stringify({ [mk.data.id]: 'podcast' }));
+    localStorage.setItem('sonicanvas-goal', JSON.stringify({ [mk.data.id]: 'podcast' }));
     window.__goalSyncPid = mk.data.id;
   });
   await page2.reload({ waitUntil: 'networkidle' });

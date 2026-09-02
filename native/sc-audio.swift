@@ -1,8 +1,8 @@
-// ww-audio — CoreAudio helper for wavway.
+// sc-audio — CoreAudio helper for sonicanvas.
 // Modes:
-//   ww-audio list
-//   ww-audio capture <deviceId> <channels> <rate>     (writes f32le interleaved PCM to stdout)
-//   ww-audio play <deviceId> <channels> <rate>        (reads f32le interleaved PCM from stdin)
+//   sc-audio list
+//   sc-audio capture <deviceId> <channels> <rate>     (writes f32le interleaved PCM to stdout)
+//   sc-audio play <deviceId> <channels> <rate>        (reads f32le interleaved PCM from stdin)
 import Foundation
 import CoreAudio
 import AudioUnit
@@ -35,7 +35,7 @@ func die(_ msg: String) -> Never {
 }
 
 func check(_ err: OSStatus, _ what: String) {
-    if err != noErr { die("ww-audio: \(what) failed (OSStatus \(err))") }
+    if err != noErr { die("sc-audio: \(what) failed (OSStatus \(err))") }
 }
 
 
@@ -164,11 +164,11 @@ func deviceListFull() -> [[String: Any]] {
 }
 
 
-// ===================== Wavway 虚拟声卡驱动控制（HAL 插件自定义属性 'wvcg'） =====================
+// ===================== Sonicanvas 虚拟声卡驱动控制（HAL 插件自定义属性 'wvcg'） =====================
 
-let kVAPluginBundleID = "audio.wavway.virtualaudio"
+let kVAPluginBundleID = "audio.sonicanvas.virtualaudio"
 let kVAConfigSelector: AudioObjectPropertySelector = 0x77766367 // 'wvcg'
-let kVAUIDPrefix = "WavwayVA_"
+let kVAUIDPrefix = "SonicanvasVA_"
 
 func deviceStringProp(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String {
     var a = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -186,7 +186,7 @@ func deviceUIDString(_ id: AudioDeviceID) -> String {
     return cf as String
 }
 
-/// 找到 WavwayVirtualAudio 插件对象（按 bundle id 匹配）。找不到 = 驱动未安装。
+/// 找到 SonicanvasVirtualAudio 插件对象（按 bundle id 匹配）。找不到 = 驱动未安装。
 func findVAPluginObjectID() -> AudioObjectID? {
     var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyPlugInList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     var size: UInt32 = 0
@@ -374,7 +374,7 @@ func runCapture(deviceID: AudioDeviceID, channels: UInt32, rate: Float64) {
         componentManufacturer: kAudioUnitManufacturer_Apple,
         componentFlags: 0,
         componentFlagsMask: 0)
-    guard let comp = AudioComponentFindNext(nil, &desc) else { die("ww-audio: HALOutput component not found") }
+    guard let comp = AudioComponentFindNext(nil, &desc) else { die("sc-audio: HALOutput component not found") }
     var unit: AudioUnit?
     check(AudioComponentInstanceNew(comp, &unit), "AudioComponentInstanceNew")
     captureUnit = unit
@@ -397,7 +397,7 @@ func runCapture(deviceID: AudioDeviceID, channels: UInt32, rate: Float64) {
     check(AudioUnitInitialize(unit!), "AudioUnitInitialize capture")
     check(AudioOutputUnitStart(unit!), "AudioOutputUnitStart capture")
 
-    FileHandle.standardError.write("ww-audio: capturing device \(deviceID) \(channels)ch @ \(Int(rate))Hz\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio: capturing device \(deviceID) \(channels)ch @ \(Int(rate))Hz\n".data(using: .utf8)!)
     signal(SIGINT, SIG_IGN)
     while true { pause() }
 }
@@ -491,7 +491,7 @@ let renderCallback: @convention(c) (
     }
     if Date().timeIntervalSince(lastReport) > 2.0 {
         lastReport = Date()
-        FileHandle.standardError.write("ww-audio: rendered \(renderedFrames) frames, nonZero=\(nonZeroSamples)\n".data(using: .utf8)!)
+        FileHandle.standardError.write("sc-audio: rendered \(renderedFrames) frames, nonZero=\(nonZeroSamples)\n".data(using: .utf8)!)
     }
     return noErr
 }
@@ -503,7 +503,7 @@ func runPlay(deviceID: AudioDeviceID, channels: UInt32, rate: Float64) {
         componentManufacturer: kAudioUnitManufacturer_Apple,
         componentFlags: 0,
         componentFlagsMask: 0)
-    guard let comp = AudioComponentFindNext(nil, &desc) else { die("ww-audio: HALOutput component not found") }
+    guard let comp = AudioComponentFindNext(nil, &desc) else { die("sc-audio: HALOutput component not found") }
     var unit: AudioUnit?
     check(AudioComponentInstanceNew(comp, &unit), "AudioComponentInstanceNew")
     var dev = deviceID
@@ -517,7 +517,7 @@ func runPlay(deviceID: AudioDeviceID, channels: UInt32, rate: Float64) {
 
     check(AudioUnitInitialize(unit!), "AudioUnitInitialize play")
     check(AudioOutputUnitStart(unit!), "AudioOutputUnitStart play")
-    FileHandle.standardError.write("ww-audio: playing to device \(deviceID) \(channels)ch @ \(Int(rate))Hz\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio: playing to device \(deviceID) \(channels)ch @ \(Int(rate))Hz\n".data(using: .utf8)!)
 
     // feed stdin into the ring, pacing reads by the ring water level so long
     // inputs stream in real time instead of truncating to the ring capacity
@@ -549,7 +549,7 @@ func runPlay(deviceID: AudioDeviceID, channels: UInt32, rate: Float64) {
 
 
 /* ============================ persistent audio core ============================
- * `ww-audio core` — a single resident process owning every CoreAudio stream.
+ * `sc-audio core` — a single resident process owning every CoreAudio stream.
  * Protocol: JSON lines on stdin (requests), JSON lines on stdout (responses + events).
  * The real-time path (tap/capture IOProc -> ring -> 10ms mix thread -> play IOProc)
  * never leaves the process; Node only manages the routing graph.
@@ -849,7 +849,7 @@ final class RecordState {
     private var flushBuf: [Float32] = [] // writer 队列复用：flush 与 pending 整体 swap，容量跨轮保留
     private let ioLock = UnfairLock() // 音频线程 enqueue vs writer 队列 swap：短持 + 优先级捐赠
     private let handle: FileHandle
-    private let writer = DispatchQueue(label: "wavway.rec.write")
+    private let writer = DispatchQueue(label: "sonicanvas.rec.write")
     private var writeError: String?
 
     init(key: String, device: String, bus: String, file: String, channels: Int) throws {
@@ -1035,7 +1035,7 @@ final class CoreSession: @unchecked Sendable {
                 "defaults": ["input": Int(defaultDevice(true)), "output": Int(defaultDevice(false))],
             ])
         case "core.processes":
-            // 进程表在核内查询（供 Node 调和 / GUI 轮询 —— 不必另起 ww-audio processes 子进程）
+            // 进程表在核内查询（供 Node 调和 / GUI 轮询 —— 不必另起 sc-audio processes 子进程）
             respond(id, result: ["processes": collectAudioProcesses()])
         case "core.devices":
             respond(id, result: ["devices": deviceListFull()])
@@ -1133,7 +1133,7 @@ final class CoreSession: @unchecked Sendable {
             retiredGraphs.append(old) // 释放时序见 retiredGraphs 声明注释
             if retiredGraphs.count > 2 { retiredGraphs.removeFirst(retiredGraphs.count - 2) }
             // MIDI 路由（图外带内容）：midi 节点（硬件源 uniqueID / 键盘）→ 乐器插件实例
-            // + MIDI 输出（"virtual" = wavway 虚拟源 / destination uniqueID）
+            // + MIDI 输出（"virtual" = sonicanvas 虚拟源 / destination uniqueID）
             var midiEntries: [(nodeKey: String, midiId: String, targets: [GraphPluginInstance], outs: [String])] = []
             if let midiRaw = params["midi"] as? [[String: Any]], !midiRaw.isEmpty {
                 var instByKey: [String: GraphPluginInstance] = [:]
@@ -1158,7 +1158,7 @@ final class CoreSession: @unchecked Sendable {
             let key = params["key"] as? String ?? "rec"
             let device = params["device"] as? String ?? ""
             let bus = params["bus"] as? String ?? "device"
-            let file = params["file"] as? String ?? "/tmp/wavway-rec.wav"
+            let file = params["file"] as? String ?? "/tmp/sonicanvas-rec.wav"
             let ch = (params["channels"] as? NSNumber)?.intValue ?? 2
             // RecordState.init 做三次文件系统调用（create + open + 写 44B 头）。driveMix 进
             // 渲染回调第一件事就是取这把 lock —— 在锁内建构造会让「点下录音」这一刻的
@@ -1939,7 +1939,7 @@ final class CoreSession: @unchecked Sendable {
     }
 
     /* ---------- 被动输入电平（ambient input meters） ----------
-     输入设备正被其他进程录音、而 wavway 图未采集时，开只读 IOProc 量 RMS——
+     输入设备正被其他进程录音、而 sonicanvas 图未采集时，开只读 IOProc 量 RMS——
      设备节点（麦克风等）据此显示能量条（与应用节点一致），不产生任何图内数据流。
      累计字典为 static：@convention(c) IOProc 闭包不能捕获 self。 */
 
@@ -1984,8 +1984,8 @@ final class CoreSession: @unchecked Sendable {
             guard (d["inputs"] as? Int ?? 0) > 0, let id = d["id"] as? Int else { continue }
             let hw = UInt32(id)
             if busy.contains(hw) { continue }
-            // wavway 自建的私有聚合（tap/权限探针）一律不做被动电平
-            if let name = d["name"] as? String, name.lowercased().hasPrefix("wavway") { continue }
+            // sonicanvas 自建的私有聚合（tap/权限探针）一律不做被动电平
+            if let name = d["name"] as? String, name.lowercased().hasPrefix("sonicanvas") { continue }
             if deviceRunningSomewhereInput(AudioDeviceID(hw)) { wanted.insert(hw) }
         }
         // 表快照（短锁）决定开/关集合 —— HAL 的 Create/Start/Stop/Destroy 是毫秒级阻塞
@@ -2301,7 +2301,7 @@ final class CoreSession: @unchecked Sendable {
                 }
                 // 聚合健康（audit C8）：tap 的私有聚合以创建时的默认输出为 master，
                 // master 切换/消失（AirPods 断开最典型）后 IOProc 停摆 —— 应用继续出声、
-                // wavway 这一路永久无声。进程存活检查抓不到它；按「持续 3 秒零回调」上报，
+                // sonicanvas 这一路永久无声。进程存活检查抓不到它；按「持续 3 秒零回调」上报，
                 // 控制面收到 source.stalled 重建 tap。
                 // 时钟差必须夹紧到非负：now 是本轮巡检开头的一次性快照，逐源 HAL 查询
                 // 期间采集回调仍在刷新 lastDataHostTime —— 时间戳比快照新时 `&-` 回绕成
@@ -2348,8 +2348,8 @@ extension CoreSession {
         src.inRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 48000
         guard let master = tapDefaultOutputUID() else { throw NSError(domain: "core", code: 3, userInfo: [NSLocalizedDescriptionKey: "no default output"]) }
         let aggDesc: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "wavway core tap",
-            kAudioAggregateDeviceUIDKey: "wavway.core." + UUID().uuidString,
+            kAudioAggregateDeviceNameKey: "sonicanvas core tap",
+            kAudioAggregateDeviceUIDKey: "sonicanvas.core." + UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
@@ -2496,7 +2496,7 @@ extension CoreSession {
         src.ended = false
         lock.lock(); sources[key] = src; lock.unlock()
         let thread = Thread { [weak self] in self?.playerFeedLoop(src: src, file: af) }
-        thread.name = "wavway-player"
+        thread.name = "sonicanvas-player"
         thread.start()
         emit(["event": "log", "data": ["msg": "player \(key) \(URL(fileURLWithPath: file).lastPathComponent) sr \(Int(src.inRate)) loop=\(loop)"]])
     }
@@ -2880,7 +2880,7 @@ func collectAudioProcesses() -> [[String: Any]] {
 func runCore() {
     let session = CoreSession()
     coreSessionRef = session
-    FileHandle.standardError.write("ww-audio core: ready (JSON lines on stdin/stdout)\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio core: ready (JSON lines on stdin/stdout)\n".data(using: .utf8)!)
     // SIGTERM/SIGINT：抢救录音（回填 WAV 头）再退。signal handler 内做文件 IO 不是
     // async-signal-safe —— 经 DispatchSource 转到队列上处理。
     signal(SIGTERM, SIG_IGN)
@@ -2892,9 +2892,9 @@ func runCore() {
     sigInt.setEventHandler { session.salvageAllRecordings(); exit(0) }
     sigInt.resume()
     let mixThread = Thread { session.mixLoop() }
-    mixThread.name = "wavway-mix"; mixThread.start()
+    mixThread.name = "sonicanvas-mix"; mixThread.start()
     let watchThread = Thread { session.watchLoop() }
-    watchThread.name = "wavway-watch"; watchThread.start()
+    watchThread.name = "sonicanvas-watch"; watchThread.start()
     // 原生插件编辑器需要 AppKit 主线程事件循环：有图形会话时 stdin 命令循环挪到
     // 后台线程（控制面仍单线程），主线程跑 NSApp（.accessory = 无 Dock 图标，窗口
     // 照常可见可交互）。无图形会话（SSH/CI/LaunchDaemon）保持旧行为 —— 主线程直接
@@ -2910,7 +2910,7 @@ func runCore() {
         pluginGuiAvailable = true
         session.wirePluginGuiEvents()
         let stdinThread = Thread { coreStdinLoop(session) }
-        stdinThread.name = "wavway-stdin"; stdinThread.start()
+        stdinThread.name = "sonicanvas-stdin"; stdinThread.start()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.run()
@@ -2951,7 +2951,7 @@ private func coreStdinLoop(_ session: CoreSession) {
 func runGraphSelftest() {
     let stdinData = FileHandle.standardInput.readDataToEndOfFile()
     guard let obj = (try? JSONSerialization.jsonObject(with: stdinData)) as? [String: Any] else {
-        die("ww-audio: graph-selftest expects a JSON graph on stdin")
+        die("sc-audio: graph-selftest expects a JSON graph on stdin")
     }
     let session = CoreSession()
     coreSessionRef = session
@@ -3037,7 +3037,7 @@ func permStatusDict() -> [String: String] {
 
 func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
     guard #available(macOS 14.2, *) else {
-        FileHandle.standardError.write("ww-audio: process taps require macOS 14.2+\n".data(using: .utf8)!)
+        FileHandle.standardError.write("sc-audio: process taps require macOS 14.2+\n".data(using: .utf8)!)
         return false
     }
     // 0. 已决状态直接返回
@@ -3096,7 +3096,7 @@ func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
     }
     if createdTap == kAudioObjectUnknown {
         // tap 创建本身被拒 = 权限被拒
-        FileHandle.standardError.write("ww-audio: 无法创建触发 tap（\(targetErr)）— preflight=\(tccPreflightAudioCapture())\n".data(using: .utf8)!)
+        FileHandle.standardError.write("sc-audio: 无法创建触发 tap（\(targetErr)）— preflight=\(tccPreflightAudioCapture())\n".data(using: .utf8)!)
         if let u = bootUnit { AudioComponentInstanceDispose(u) }
         return tccPreflightAudioCapture() == 0
     }
@@ -3106,8 +3106,8 @@ func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
     var aggID = AudioObjectID(kAudioObjectUnknown)
     if let master = tapDefaultOutputUID() {
         let aggDesc: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "wavway perm probe",
-            kAudioAggregateDeviceUIDKey: "wavway.permprobe." + UUID().uuidString,
+            kAudioAggregateDeviceNameKey: "sonicanvas perm probe",
+            kAudioAggregateDeviceUIDKey: "sonicanvas.permprobe." + UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
@@ -3123,10 +3123,10 @@ func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
             }
             let attach = tapUID.isEmpty ? -1 : tapSetCFArrayProperty(aggID, kAudioAggregateDevicePropertyTapList, [tapUID])
             if attach != noErr {
-                FileHandle.standardError.write("ww-audio: 激活聚合附加 tap 失败（\(attach)）\n".data(using: .utf8)!)
+                FileHandle.standardError.write("sc-audio: 激活聚合附加 tap 失败（\(attach)）\n".data(using: .utf8)!)
             }
         } else {
-            FileHandle.standardError.write("ww-audio: 创建激活聚合失败\n".data(using: .utf8)!)
+            FileHandle.standardError.write("sc-audio: 创建激活聚合失败\n".data(using: .utf8)!)
         }
     }
 
@@ -3146,7 +3146,7 @@ func requestTapPermissionViaTapCreation(timeout: TimeInterval = 600) -> Bool {
     }
 
     // 5. 弹窗已出现：轮询 preflight 等用户应答（保持 run loop 活跃供 TCC 回调）
-    FileHandle.standardError.write("ww-audio: 已请求系统音频录制权限 —— 若见弹窗请点「允许」…\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio: 已请求系统音频录制权限 —— 若见弹窗请点「允许」…\n".data(using: .utf8)!)
     let deadline = Date().addingTimeInterval(timeout)
     var result = false
     while Date() < deadline {
@@ -3183,7 +3183,7 @@ func tapProcessObjectID(forPID pid: Int32) throws -> AudioObjectID {
     var size: UInt32 = 0
     _ = AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size)
     let count = Int(size) / MemoryLayout<AudioObjectID>.size
-    guard count > 0 else { throw NSError(domain: "ww-audio", code: 1) }
+    guard count > 0 else { throw NSError(domain: "sc-audio", code: 1) }
     var ids = [AudioObjectID](repeating: 0, count: count)
     _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids)
     for id in ids {
@@ -3194,7 +3194,7 @@ func tapProcessObjectID(forPID pid: Int32) throws -> AudioObjectID {
             return id
         }
        }
-    throw NSError(domain: "ww-audio", code: 2)
+    throw NSError(domain: "sc-audio", code: 2)
 }
 
 func tapDefaultOutputUID() -> String? {
@@ -3265,7 +3265,7 @@ let tapIOProc: @convention(c) (
     }
     tapCallbackCount += 1
     if tapCallbackCount % 100 == 1 {
-        FileHandle.standardError.write("ww-audio: ioproc callbacks=\(tapCallbackCount)\n".data(using: .utf8)!)
+        FileHandle.standardError.write("sc-audio: ioproc callbacks=\(tapCallbackCount)\n".data(using: .utf8)!)
     }
     return noErr
 }
@@ -3423,13 +3423,13 @@ final class PopResampler: @unchecked Sendable {
 let tapResampler = TapResampler()
 
 func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
-    guard #available(macOS 14.2, *) else { die("ww-audio: process taps require macOS 14.2+") }
+    guard #available(macOS 14.2, *) else { die("sc-audio: process taps require macOS 14.2+") }
     // 1. resolve the pid in Core Audio's process list
     let procID: AudioObjectID
     do {
         procID = try tapProcessObjectID(forPID: pid)
     } catch {
-        die("ww-audio: process \(pid) not found in Core Audio process list (is it playing audio?)")
+        die("sc-audio: process \(pid) not found in Core Audio process list (is it playing audio?)")
     }
 
     // 2. create the tap (TCC-gated) — stereo mixdown, private, unmuted
@@ -3442,7 +3442,7 @@ func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
     let tapErr = AudioHardwareCreateProcessTap(desc, &newTap)
     guard tapErr == noErr, newTap != kAudioObjectUnknown else {
         let perm = tccPreflightAudioCapture()
-        die("ww-audio: AudioHardwareCreateProcessTap failed (\(tapErr))" + (perm == 1 ? " — System Audio Recording 权限被拒绝（系统设置 → 隐私与安全性）" : perm == 0 ? "" : " — 可用 `ww-audio tap-permission` 请求授权"))
+        die("sc-audio: AudioHardwareCreateProcessTap failed (\(tapErr))" + (perm == 1 ? " — System Audio Recording 权限被拒绝（系统设置 → 隐私与安全性）" : perm == 0 ? "" : " — 可用 `sc-audio tap-permission` 请求授权"))
     }
 
     // 3. read format + UID (the tap's native rate drives on-the-fly resampling)
@@ -3458,18 +3458,18 @@ func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
     var usz = UInt32(MemoryLayout<CFString>.size)
     _ = withUnsafeMutablePointer(to: &uidCF) { AudioObjectGetPropertyData(newTap, &uidAddr, 0, nil, &usz, $0) }
     let tapUID = uidCF as String
-    FileHandle.standardError.write("ww-audio: tap pid=\(pid) ch=\(asbd.mChannelsPerFrame) sr=\(asbd.mSampleRate) -> out=\(tapOutRate)\(tapResampleActive ? " (resampling)" : "") muteSrc=\(muteOriginal)\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio: tap pid=\(pid) ch=\(asbd.mChannelsPerFrame) sr=\(asbd.mSampleRate) -> out=\(tapOutRate)\(tapResampleActive ? " (resampling)" : "") muteSrc=\(muteOriginal)\n".data(using: .utf8)!)
 
     // 4. private aggregate device, built empty first then configured via properties
     //    (inline sub-device dictionaries yield an aggregate with no streams — see weave's
     //     TapSource notes; property-setting is the reliable path for CLI processes)
     guard let master = tapDefaultOutputUID() else {
         AudioHardwareDestroyProcessTap(newTap)
-        die("ww-audio: no default output device for aggregate master")
+        die("sc-audio: no default output device for aggregate master")
     }
     let aggDesc: [String: Any] = [
-        kAudioAggregateDeviceNameKey: "wavway app tap",
-        kAudioAggregateDeviceUIDKey: "wavway.tap." + UUID().uuidString,
+        kAudioAggregateDeviceNameKey: "sonicanvas app tap",
+        kAudioAggregateDeviceUIDKey: "sonicanvas.tap." + UUID().uuidString,
         kAudioAggregateDeviceIsPrivateKey: true,
         kAudioAggregateDeviceIsStackedKey: false,
         kAudioAggregateDeviceTapAutoStartKey: true,
@@ -3478,7 +3478,7 @@ func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
     let aggErr = AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &aggID)
     guard aggErr == noErr else {
         AudioHardwareDestroyProcessTap(newTap)
-        die("ww-audio: create aggregate failed (\(aggErr))")
+        die("sc-audio: create aggregate failed (\(aggErr))")
     }
     _ = tapSetCFArrayProperty(aggID, kAudioAggregateDevicePropertyFullSubDeviceList, [master])
     // prefer the tap's actual UID as exposed by the HAL
@@ -3494,7 +3494,7 @@ func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
     guard tapStatus == noErr else {
         AudioHardwareDestroyAggregateDevice(aggID)
         AudioHardwareDestroyProcessTap(newTap)
-        die("ww-audio: attach tap to aggregate failed (\(tapStatus))")
+        die("sc-audio: attach tap to aggregate failed (\(tapStatus))")
     }
 
     // 5. wait for the aggregate to expose input streams
@@ -3509,7 +3509,7 @@ func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
     guard ready else {
         AudioHardwareDestroyAggregateDevice(aggID)
         AudioHardwareDestroyProcessTap(newTap)
-        die("ww-audio: aggregate never exposed input streams")
+        die("sc-audio: aggregate never exposed input streams")
     }
 
     // 6. run the IOProc; captured app audio flows to stdout
@@ -3518,16 +3518,16 @@ func runProcessTap(pid: Int32, muteOriginal: Bool = true) {
     guard cErr == noErr, let proc = ioProc else {
         AudioHardwareDestroyAggregateDevice(aggID)
         AudioHardwareDestroyProcessTap(newTap)
-        die("ww-audio: create IOProc failed (\(cErr))")
+        die("sc-audio: create IOProc failed (\(cErr))")
     }
     let sErr = AudioDeviceStart(aggID, proc)
     guard sErr == noErr else {
         AudioDeviceDestroyIOProcID(aggID, proc)
         AudioHardwareDestroyAggregateDevice(aggID)
         AudioHardwareDestroyProcessTap(newTap)
-        die("ww-audio: start failed (\(sErr))")
+        die("sc-audio: start failed (\(sErr))")
     }
-    FileHandle.standardError.write("ww-audio: capturing app pid \(pid)\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio: capturing app pid \(pid)\n".data(using: .utf8)!)
     signal(SIGINT, SIG_IGN)
     while true { pause() }
 }
@@ -3595,10 +3595,10 @@ func runLoopbackTest(deviceID: AudioDeviceID) {
     check(AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &ic, UInt32(MemoryLayout.size(ofValue: ic))), "input cb")
     check(AudioUnitInitialize(unit!), "init")
     check(AudioOutputUnitStart(unit!), "start")
-    FileHandle.standardError.write("ww-audio: loop test running on device \(deviceID)…\n".data(using: .utf8)!)
+    FileHandle.standardError.write("sc-audio: loop test running on device \(deviceID)…\n".data(using: .utf8)!)
     for _ in 0..<10 {
         Thread.sleep(forTimeInterval: 1.0)
-        FileHandle.standardError.write("ww-audio: input seen frames=\(loopSeen.frames) nonZero=\(loopSeen.nonZero)\n".data(using: .utf8)!)
+        FileHandle.standardError.write("sc-audio: input seen frames=\(loopSeen.frames) nonZero=\(loopSeen.nonZero)\n".data(using: .utf8)!)
     }
     AudioOutputUnitStop(unit!)
     exit(0)
@@ -3607,45 +3607,45 @@ func runLoopbackTest(deviceID: AudioDeviceID) {
 /* -------------------------------- main -------------------------------- */
 
 @main
-enum WavwayCli {
+enum SonicanvasCli {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
         let args = CommandLine.arguments
-        guard args.count >= 2 else { die("usage: ww-audio <list|processes|perm-status|tap|tap-permission|capture|play|check|vol|fmt|default|loop> ...") }
+        guard args.count >= 2 else { die("usage: sc-audio <list|processes|perm-status|tap|tap-permission|capture|play|check|vol|fmt|default|loop> ...") }
         switch args[1] {
         case "list":
             listDevices()
         case "va":
-            // ww-audio va list | add <name> <channels> | setch <uid> <channels> | remove <uid>
-            guard args.count >= 3 else { die("usage: ww-audio va <list|add|setch|remove> ...") }
-            guard vaDriverDevices() != nil else { die("WavwayVirtualAudio driver not installed") }
+            // sc-audio va list | add <name> <channels> | setch <uid> <channels> | remove <uid>
+            guard args.count >= 3 else { die("usage: sc-audio va <list|add|setch|remove> ...") }
+            guard vaDriverDevices() != nil else { die("SonicanvasVirtualAudio driver not installed") }
             switch args[2] {
             case "list":
                 if let data = try? JSONSerialization.data(withJSONObject: vaDeviceListFull(), options: [.prettyPrinted]) {
                     print(String(data: data, encoding: .utf8) ?? "[]")
                 }
             case "add":
-                guard args.count >= 5, let ch = Int(args[4]), ch >= 1, ch <= 64 else { die("usage: ww-audio va add <name> <channels 1..64>") }
+                guard args.count >= 5, let ch = Int(args[4]), ch >= 1, ch <= 64 else { die("usage: sc-audio va add <name> <channels 1..64>") }
                 let uid = kVAUIDPrefix + UUID().uuidString + "_UID"
                 guard vaDriverApply(["action": "add", "uid": uid, "name": args[3], "channels": ch]) else { die("driver rejected add") }
                 guard let found = waitForVADevice(uid: uid, channels: ch) else { die("device did not appear") }
                 print("{\"uid\":\"\(uid)\",\"id\":\(found.id),\"channels\":\(ch)}")
             case "setch":
-                guard args.count >= 5, let ch = Int(args[4]), ch >= 1, ch <= 64 else { die("usage: ww-audio va setch <uid> <channels>") }
+                guard args.count >= 5, let ch = Int(args[4]), ch >= 1, ch <= 64 else { die("usage: sc-audio va setch <uid> <channels>") }
                 guard vaDriverApply(["action": "update", "uid": args[3], "channels": ch]) else { die("driver rejected update") }
                 guard waitForVADevice(uid: args[3], channels: ch) != nil else { die("device did not reconfigure") }
                 print("OK \(args[3]) -> \(ch)ch")
             case "remove":
-                guard args.count >= 4 else { die("usage: ww-audio va remove <uid>") }
+                guard args.count >= 4 else { die("usage: sc-audio va remove <uid>") }
                 guard vaDriverApply(["action": "remove", "uid": args[3]]) else { die("driver rejected remove") }
                 guard waitForVADevice(uid: args[3], gone: true) != nil else { die("device still present") }
                 print("OK removed \(args[3])")
             default:
-                die("usage: ww-audio va <list|add|setch|remove> ...")
+                die("usage: sc-audio va <list|add|setch|remove> ...")
             }
         case "capture":
             guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
-                die("usage: ww-audio capture <deviceId> <channels> <rate>")
+                die("usage: sc-audio capture <deviceId> <channels> <rate>")
             }
             runCapture(deviceID: AudioDeviceID(id), channels: ch, rate: rate)
         case "request-av":
@@ -3657,9 +3657,9 @@ enum WavwayCli {
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 180)
-            FileHandle.standardError.write(granted ? "ww-audio: 麦克风权限已授予 ✓\n".data(using: .utf8)!
-                                                  : "ww-audio: 麦克风权限被拒绝/超时\n".data(using: .utf8)!)
-            try? (granted ? "GRANTED\n" : "DENIED\n").write(toFile: "/tmp/ww-perm-result.txt", atomically: true, encoding: .utf8)
+            FileHandle.standardError.write(granted ? "sc-audio: 麦克风权限已授予 ✓\n".data(using: .utf8)!
+                                                  : "sc-audio: 麦克风权限被拒绝/超时\n".data(using: .utf8)!)
+            try? (granted ? "GRANTED\n" : "DENIED\n").write(toFile: "/tmp/sc-perm-result.txt", atomically: true, encoding: .utf8)
             print(granted ? "GRANTED" : "DENIED")
             exit(granted ? 0 : 1)
         case "request-permission":
@@ -3668,7 +3668,7 @@ enum WavwayCli {
             var defIn = AudioDeviceID(0)
             var sz = UInt32(MemoryLayout<AudioDeviceID>.size)
             _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &sz, &defIn)
-            FileHandle.standardError.write("ww-audio: 等待麦克风权限（若见弹窗请点“允许”）…\n".data(using: .utf8)!)
+            FileHandle.standardError.write("sc-audio: 等待麦克风权限（若见弹窗请点“允许”）…\n".data(using: .utf8)!)
             for attempt in 0..<60 {
                 var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
                 guard let comp = AudioComponentFindNext(nil, &desc) else { die("no HALOutput") }
@@ -3680,13 +3680,13 @@ enum WavwayCli {
                 let e = AudioUnitSetProperty(unit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4)
                 AudioComponentInstanceDispose(unit!)
                 if e == noErr {
-                    FileHandle.standardError.write("ww-audio: 麦克风权限已授予 ✓ (attempt \(attempt + 1))\n".data(using: .utf8)!)
+                    FileHandle.standardError.write("sc-audio: 麦克风权限已授予 ✓ (attempt \(attempt + 1))\n".data(using: .utf8)!)
                     print("GRANTED")
                     exit(0)
                 }
                 Thread.sleep(forTimeInterval: 2.0)
             }
-            FileHandle.standardError.write("ww-audio: 120 秒内未获得权限\n".data(using: .utf8)!)
+            FileHandle.standardError.write("sc-audio: 120 秒内未获得权限\n".data(using: .utf8)!)
             print("DENIED")
             exit(1)
         case "perm-status":
@@ -3703,18 +3703,18 @@ enum WavwayCli {
             switch tccPreflightAudioCapture() {
             case 0:
                 print("AUTHORIZED")
-                FileHandle.standardError.write("ww-audio: System Audio Recording 权限已授予 ✓\n".data(using: .utf8)!)
+                FileHandle.standardError.write("sc-audio: System Audio Recording 权限已授予 ✓\n".data(using: .utf8)!)
                 exit(0)
             case 1:
                 print("DENIED")
-                FileHandle.standardError.write("ww-audio: System Audio Recording 权限已被拒绝 — 请到 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 打开开关\n".data(using: .utf8)!)
+                FileHandle.standardError.write("sc-audio: System Audio Recording 权限已被拒绝 — 请到 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 打开开关\n".data(using: .utf8)!)
                 exit(1)
             default:
                 break
             }
             let ok = requestTapPermissionViaTapCreation()
             print(ok ? "GRANTED" : "DENIED")
-            FileHandle.standardError.write((ok ? "ww-audio: 已授权 ✓\n" : "ww-audio: 未授权 ✗（被拒绝或超时）\n").data(using: .utf8)!)
+            FileHandle.standardError.write((ok ? "sc-audio: 已授权 ✓\n" : "sc-audio: 未授权 ✗（被拒绝或超时）\n").data(using: .utf8)!)
             exit(ok ? 0 : 1)
         case "processes":
             let procList = collectAudioProcesses()
@@ -3727,24 +3727,24 @@ enum WavwayCli {
             runGraphSelftest()
         case "plugin-scan":
             // 多格式插件目录扫描（CLAP/LV2 目录文件 + AU 系统组件；逐条子进程探测，崩溃隔离）：
-            // JSON 到 stdout。usage: ww-audio plugin-scan [dir ...]（缺省标准 CLAP/LV2 目录 + ~/.wavway/plugins）
+            // JSON 到 stdout。usage: sc-audio plugin-scan [dir ...]（缺省标准 CLAP/LV2 目录 + ~/.sonicanvas/plugins）
             runPluginScan(dirs: Array(args.count > 2 ? args[2...] : []))
         case "plugin-probe":
             // 单插件探测（被 plugin-scan spawn）：描述符/端口/参数/延迟。
-            // usage: ww-audio plugin-probe <path.clap> [--params]
-            //        ww-audio plugin-probe --au <type> <subtype> <manuf> [--params]
-            //        ww-audio plugin-probe --lv2 <bundle> [uri] [--params]
-            guard args.count >= 3 else { die("usage: ww-audio plugin-probe <path.clap> | --au <t> <s> <m> | --lv2 <bundle> [uri]") }
+            // usage: sc-audio plugin-probe <path.clap> [--params]
+            //        sc-audio plugin-probe --au <type> <subtype> <manuf> [--params]
+            //        sc-audio plugin-probe --lv2 <bundle> [uri] [--params]
+            guard args.count >= 3 else { die("usage: sc-audio plugin-probe <path.clap> | --au <t> <s> <m> | --lv2 <bundle> [uri]") }
             runPluginProbe(args: Array(args[2...]))
         case "tap":
             // Per-app audio capture via Core Audio Process Taps (macOS 14.2+).
-            // usage: ww-audio tap <pid> [channels] [targetRate] [muteSrc 0|1] — f32le at targetRate.
-            guard args.count >= 3, let pid = Int32(args[2]) else { die("usage: ww-audio tap <pid>") }
+            // usage: sc-audio tap <pid> [channels] [targetRate] [muteSrc 0|1] — f32le at targetRate.
+            guard args.count >= 3, let pid = Int32(args[2]) else { die("usage: sc-audio tap <pid>") }
             if args.count >= 5, let r = Float64(args[4]) { tapOutRate = r }
             let muteSrc = args.count >= 6 ? (args[5] == "1" || args[5] == "true") : true
             runProcessTap(pid: pid, muteOriginal: muteSrc)
         case "vol":
-            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio vol <deviceId> [0..1]") }
+            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: sc-audio vol <deviceId> [0..1]") }
             let devid = AudioDeviceID(id)
             var vol: Float32 = -1
             var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
@@ -3795,7 +3795,7 @@ enum WavwayCli {
                 print("default output = \(dev)")
             }
         case "fmt":
-            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio fmt <deviceId>") }
+            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: sc-audio fmt <deviceId>") }
             let devid = AudioDeviceID(id)
             var rate: Float64 = 0
             var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -3816,11 +3816,11 @@ enum WavwayCli {
             }
         case "loop":
             // same-process duplex test: play a sine to the device and capture it back
-            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: ww-audio loop <deviceId>") }
+            guard args.count >= 3, let id = UInt32(args[2]) else { die("usage: sc-audio loop <deviceId>") }
             runLoopbackTest(deviceID: AudioDeviceID(id))
         case "play":
             guard args.count >= 5, let id = UInt32(args[2]), let ch = UInt32(args[3]), let rate = Float64(args[4]) else {
-                die("usage: ww-audio play <deviceId> <channels> <rate>")
+                die("usage: sc-audio play <deviceId> <channels> <rate>")
             }
             runPlay(deviceID: AudioDeviceID(id), channels: ch, rate: rate)
         default:

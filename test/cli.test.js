@@ -10,7 +10,7 @@ import { startServer } from '../src/api/server.js';
 
 const exec = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
-const BIN = join(HERE, '..', 'bin', 'wavway.js');
+const BIN = join(HERE, '..', 'bin', 'sonicanvas.js');
 const HELPER = [process.execPath, join(HERE, 'fixtures', 'fake-audio-helper.mjs')];
 
 let server;
@@ -19,12 +19,12 @@ let env;
 let base;
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-cli-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-cli-'));
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
-  process.env.WAVWAY_AUDIO_HELPER = wrapper;
+  process.env.SONICANVAS_AUDIO_HELPER = wrapper;
   ({ server, url: base } = await startServer({ port: 0, home, webRoot: join(home, 'noweb'), helperCmd: HELPER, autolife: false }));
-  env = { ...process.env, WAVWAY_URL: base, NO_COLOR: '1' };
+  env = { ...process.env, SONICANVAS_URL: base, NO_COLOR: '1' };
 });
 
 after(async () => {
@@ -223,9 +223,9 @@ test('errors: unknown profile, bad flags, unreachable daemon, unknown command', 
   const e5 = await cliFails(['device', 'list']); // v1 命令组提示已移除：同 unknown command
   assert.match(e5.stderr, /unknown command/);
 
-  const e6 = await exec('node', [BIN, 'status'], { env: { ...env, WAVWAY_URL: 'http://127.0.0.1:1' } }).catch((e) => e);
+  const e6 = await exec('node', [BIN, 'status'], { env: { ...env, SONICANVAS_URL: 'http://127.0.0.1:1' } }).catch((e) => e);
   assert.notEqual(e6.code, 0);
-  assert.match(e6.stderr, /wavway serve/);
+  assert.match(e6.stderr, /sonicanvas serve/);
 });
 
 test('graph 输出音频流拓扑图（profile 图 + 系统实时归因）', async () => {

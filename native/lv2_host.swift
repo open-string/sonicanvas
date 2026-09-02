@@ -1,4 +1,4 @@
-// LV2 插件宿主 —— wavway 图内第三方 LV2 bundle 节点的运行时。
+// LV2 插件宿主 —— sonicanvas 图内第三方 LV2 bundle 节点的运行时。
 // 设计要点（与 clap_host/au_host 对称）：
 //   · 纯 C ABI：dlopen(bundle 内 lv2:binary) → lv2_descriptor(index) 匹配 URI →
 //     instantiate/connect_port/activate/run。LV2_Descriptor 等结构直接以 Swift 定义
@@ -810,7 +810,7 @@ final class Lv2Instance: @unchecked Sendable {
             workerCtx.inst = self
             let ctx = workerCtx
             let thread = Thread { Lv2Instance.workerMain(ctx) }
-            thread.name = "wavway.lv2.worker"
+            thread.name = "sonicanvas.lv2.worker"
             thread.start()
             workerThread = thread
         }

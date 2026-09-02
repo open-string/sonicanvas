@@ -1,7 +1,7 @@
 /*
      File: virtual-audio.c
 
-     WavwayVirtualAudio — a dynamic multi-device virtual audio driver (AudioServerPlugIn / HAL plugin).
+     SonicanvasVirtualAudio — a dynamic multi-device virtual audio driver (AudioServerPlugIn / HAL plugin).
 
      Architecture (plan "A" refactor of the BlackHole approach):
        - one plug-in bundle, one box, N runtime-configured devices (max 16)
@@ -56,7 +56,7 @@
 #define	WAVYVA_DEBUG	0
 
 #if WAVYVA_DEBUG
-    #define    DebugMsg(inFormat, ...)    syslog(LOG_NOTICE, "WavwayVA: " inFormat, ## __VA_ARGS__)
+    #define    DebugMsg(inFormat, ...)    syslog(LOG_NOTICE, "SonicanvasVA: " inFormat, ## __VA_ARGS__)
     #define    FailIf(inCondition, inHandler, inMessage)                           \
     if(inCondition)                                                                \
     {                                                                              \
@@ -93,11 +93,11 @@
 #pragma mark Constants and object IDs
 //==================================================================================================
 
-#define kPlugIn_BundleID        "audio.wavway.virtualaudio"
-#define kManufacturer_Name      "wavway"
-#define kBox_UID                "WavwayVA_Box_UID"
-#define kDevice_ModelUID        "WavwayVA_Model_UID"
-#define kDevice_UID_Prefix      "WavwayVA_"
+#define kPlugIn_BundleID        "audio.sonicanvas.virtualaudio"
+#define kManufacturer_Name      "sonicanvas"
+#define kBox_UID                "SonicanvasVA_Box_UID"
+#define kDevice_ModelUID        "SonicanvasVA_Model_UID"
+#define kDevice_UID_Prefix      "SonicanvasVA_"
 #define kDevice_UID_Suffix      "_UID"
 
 #define kMax_Devices            16
@@ -153,7 +153,7 @@ typedef struct VADevice
 {
     //	`inUse` and `channels` are written while BOTH locks are held and read under
     //	either one, so the IO path can validate a slot and its geometry with only
-    //	gIO_Mutex (see WavwayVA_DoIOOperation).
+    //	gIO_Mutex (see SonicanvasVA_DoIOOperation).
     Boolean         inUse;
     AudioObjectID   id;             //	device object ID (block base)
     CFStringRef     uid;            //	retained, persistent
@@ -179,7 +179,7 @@ typedef struct VADevice
 
 //	Lock order is always gState_Mutex → gIO_Mutex. The IO path takes gIO_Mutex only:
 //	the control path builds CF objects and calls WriteToStorage under gState_Mutex,
-//	and holding that on the render thread stalls every wavway device system-wide.
+//	and holding that on the render thread stalls every sonicanvas device system-wide.
 static pthread_mutex_t              gState_Mutex                 = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t              gIO_Mutex                    = PTHREAD_MUTEX_INITIALIZER;
 static UInt32                       gPlugIn_RefCount             = 0;
@@ -207,29 +207,29 @@ static UInt32                       gIO_ActiveDevices            = 0;
 #pragma mark Prototypes
 //==================================================================================================
 
-void*   WavwayVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID);
-static HRESULT     WavwayVA_QueryInterface(void* inDriver, REFIID inUUID, LPVOID* outInterface);
-static ULONG       WavwayVA_AddRef(void* inDriver);
-static ULONG       WavwayVA_Release(void* inDriver);
-static OSStatus    WavwayVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost);
-static OSStatus    WavwayVA_CreateDevice(AudioServerPlugInDriverRef inDriver, CFDictionaryRef inDescription, const AudioServerPlugInClientInfo* inClientInfo, AudioObjectID* outDeviceObjectID);
-static OSStatus    WavwayVA_DestroyDevice(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID);
-static OSStatus    WavwayVA_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo);
-static OSStatus    WavwayVA_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo);
-static OSStatus    WavwayVA_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo);
-static OSStatus    WavwayVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo);
-static Boolean     WavwayVA_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
-static OSStatus    WavwayVA_IsPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
-static OSStatus    WavwayVA_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
-static OSStatus    WavwayVA_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
-static OSStatus    WavwayVA_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
-static OSStatus    WavwayVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID);
-static OSStatus    WavwayVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID);
-static OSStatus    WavwayVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed);
-static OSStatus    WavwayVA_WillDoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, Boolean* outWillDo, Boolean* outWillDoInPlace);
-static OSStatus    WavwayVA_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo);
-static OSStatus    WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo, void* ioMainBuffer, void* ioSecondaryBuffer);
-static OSStatus    WavwayVA_EndIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo);
+void*   SonicanvasVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID);
+static HRESULT     SonicanvasVA_QueryInterface(void* inDriver, REFIID inUUID, LPVOID* outInterface);
+static ULONG       SonicanvasVA_AddRef(void* inDriver);
+static ULONG       SonicanvasVA_Release(void* inDriver);
+static OSStatus    SonicanvasVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost);
+static OSStatus    SonicanvasVA_CreateDevice(AudioServerPlugInDriverRef inDriver, CFDictionaryRef inDescription, const AudioServerPlugInClientInfo* inClientInfo, AudioObjectID* outDeviceObjectID);
+static OSStatus    SonicanvasVA_DestroyDevice(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID);
+static OSStatus    SonicanvasVA_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo);
+static OSStatus    SonicanvasVA_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo);
+static OSStatus    SonicanvasVA_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo);
+static OSStatus    SonicanvasVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo);
+static Boolean     SonicanvasVA_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
+static OSStatus    SonicanvasVA_IsPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
+static OSStatus    SonicanvasVA_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize);
+static OSStatus    SonicanvasVA_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData);
+static OSStatus    SonicanvasVA_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData);
+static OSStatus    SonicanvasVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID);
+static OSStatus    SonicanvasVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID);
+static OSStatus    SonicanvasVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed);
+static OSStatus    SonicanvasVA_WillDoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, Boolean* outWillDo, Boolean* outWillDoInPlace);
+static OSStatus    SonicanvasVA_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo);
+static OSStatus    SonicanvasVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo, void* ioMainBuffer, void* ioSecondaryBuffer);
+static OSStatus    SonicanvasVA_EndIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo);
 
 static Boolean     VA_HasPlugInProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress);
 static OSStatus    VA_IsPlugInPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable);
@@ -268,28 +268,28 @@ static OSStatus    VA_SetControlPropertyData(AudioServerPlugInDriverRef inDriver
 static AudioServerPlugInDriverInterface    gAudioServerPlugInDriverInterface =
 {
     NULL,
-    WavwayVA_QueryInterface,
-    WavwayVA_AddRef,
-    WavwayVA_Release,
-    WavwayVA_Initialize,
-    WavwayVA_CreateDevice,
-    WavwayVA_DestroyDevice,
-    WavwayVA_AddDeviceClient,
-    WavwayVA_RemoveDeviceClient,
-    WavwayVA_PerformDeviceConfigurationChange,
-    WavwayVA_AbortDeviceConfigurationChange,
-    WavwayVA_HasProperty,
-    WavwayVA_IsPropertySettable,
-    WavwayVA_GetPropertyDataSize,
-    WavwayVA_GetPropertyData,
-    WavwayVA_SetPropertyData,
-    WavwayVA_StartIO,
-    WavwayVA_StopIO,
-    WavwayVA_GetZeroTimeStamp,
-    WavwayVA_WillDoIOOperation,
-    WavwayVA_BeginIOOperation,
-    WavwayVA_DoIOOperation,
-    WavwayVA_EndIOOperation
+    SonicanvasVA_QueryInterface,
+    SonicanvasVA_AddRef,
+    SonicanvasVA_Release,
+    SonicanvasVA_Initialize,
+    SonicanvasVA_CreateDevice,
+    SonicanvasVA_DestroyDevice,
+    SonicanvasVA_AddDeviceClient,
+    SonicanvasVA_RemoveDeviceClient,
+    SonicanvasVA_PerformDeviceConfigurationChange,
+    SonicanvasVA_AbortDeviceConfigurationChange,
+    SonicanvasVA_HasProperty,
+    SonicanvasVA_IsPropertySettable,
+    SonicanvasVA_GetPropertyDataSize,
+    SonicanvasVA_GetPropertyData,
+    SonicanvasVA_SetPropertyData,
+    SonicanvasVA_StartIO,
+    SonicanvasVA_StopIO,
+    SonicanvasVA_GetZeroTimeStamp,
+    SonicanvasVA_WillDoIOOperation,
+    SonicanvasVA_BeginIOOperation,
+    SonicanvasVA_DoIOOperation,
+    SonicanvasVA_EndIOOperation
 };
 static AudioServerPlugInDriverInterface*    gAudioServerPlugInDriverInterfacePtr    = &gAudioServerPlugInDriverInterface;
 static AudioServerPlugInDriverRef           gAudioServerPlugInDriverRef             = &gAudioServerPlugInDriverInterfacePtr;
@@ -384,7 +384,7 @@ static UInt32 device_count(void)
     return n;
 }
 
-//	Valid UIDs look like WavwayVA_<1..32 chars of [A-Za-z0-9-]>_UID
+//	Valid UIDs look like SonicanvasVA_<1..32 chars of [A-Za-z0-9-]>_UID
 static Boolean valid_uid(CFStringRef uid)
 {
     if(uid == NULL || CFGetTypeID(uid) != CFStringGetTypeID())
@@ -556,7 +556,7 @@ static UInt32 deserialize_devices(CFArrayRef array)
 //	small dictionaries) but hands the actual WriteToStorage to a background queue:
 //	that call reaches coreaudiod's storage layer and can take milliseconds, and every
 //	millisecond spent holding gState_Mutex here is a millisecond of stalled IO on
-//	every wavway device (add/remove/rename/channel changes all land in this path).
+//	every sonicanvas device (add/remove/rename/channel changes all land in this path).
 static void persist_devices(void)
 {
     if(gPlugIn_Host == NULL)
@@ -566,7 +566,7 @@ static void persist_devices(void)
     //	serial: back-to-back snapshots must reach storage in the order they were taken
     static dispatch_once_t once;
     static dispatch_queue_t queue;
-    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.wavway.va.persist", DISPATCH_QUEUE_SERIAL); });
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.sonicanvas.va.persist", DISPATCH_QUEUE_SERIAL); });
 
     CFArrayRef array = serialize_devices();
     if(array != NULL)
@@ -689,7 +689,7 @@ static Float32 volume_from_scalar(Float32 scalar)
 //==================================================================================================
 
 __attribute__((visibility("default")))
-void*	WavwayVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID)
+void*	SonicanvasVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID)
 {
     #pragma unused(inAllocator)
     void* theAnswer = NULL;
@@ -700,16 +700,16 @@ void*	WavwayVA_Create(CFAllocatorRef inAllocator, CFUUIDRef inRequestedTypeUUID)
     return theAnswer;
 }
 
-static HRESULT	WavwayVA_QueryInterface(void* inDriver, REFIID inUUID, LPVOID* outInterface)
+static HRESULT	SonicanvasVA_QueryInterface(void* inDriver, REFIID inUUID, LPVOID* outInterface)
 {
     HRESULT theAnswer = 0;
     CFUUIDRef theRequestedUUID = NULL;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_QueryInterface: bad driver reference");
-    FailWithAction(outInterface == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_QueryInterface: no place to store the returned interface");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_QueryInterface: bad driver reference");
+    FailWithAction(outInterface == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_QueryInterface: no place to store the returned interface");
 
     theRequestedUUID = CFUUIDCreateFromUUIDBytes(NULL, inUUID);
-    FailWithAction(theRequestedUUID == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_QueryInterface: failed to create the CFUUIDRef");
+    FailWithAction(theRequestedUUID == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_QueryInterface: failed to create the CFUUIDRef");
 
     if(CFEqual(theRequestedUUID, IUnknownUUID) || CFEqual(theRequestedUUID, kAudioServerPlugInDriverInterfaceUUID))
     {
@@ -729,10 +729,10 @@ Done:
     return theAnswer;
 }
 
-static ULONG	WavwayVA_AddRef(void* inDriver)
+static ULONG	SonicanvasVA_AddRef(void* inDriver)
 {
     ULONG theAnswer = 0;
-    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "WavwayVA_AddRef: bad driver reference");
+    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "SonicanvasVA_AddRef: bad driver reference");
     pthread_mutex_lock(&gState_Mutex);
     if(gPlugIn_RefCount < UINT32_MAX)
     {
@@ -745,10 +745,10 @@ Done:
     return theAnswer;
 }
 
-static ULONG	WavwayVA_Release(void* inDriver)
+static ULONG	SonicanvasVA_Release(void* inDriver)
 {
     ULONG theAnswer = 0;
-    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "WavwayVA_Release: bad driver reference");
+    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "SonicanvasVA_Release: bad driver reference");
     pthread_mutex_lock(&gState_Mutex);
     if(gPlugIn_RefCount > 0)
     {
@@ -765,11 +765,11 @@ Done:
 #pragma mark Basic Operations
 //==================================================================================================
 
-static OSStatus	WavwayVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost)
+static OSStatus	SonicanvasVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPlugInHostRef inHost)
 {
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_Initialize: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_Initialize: bad driver reference");
 
     gPlugIn_Host = inHost;
 
@@ -794,7 +794,7 @@ static OSStatus	WavwayVA_Initialize(AudioServerPlugInDriverRef inDriver, AudioSe
 
     if(gBox_Name == NULL)
     {
-        gBox_Name = CFSTR("Wavway Virtual Audio");
+        gBox_Name = CFSTR("Sonicanvas Virtual Audio");
     }
 
     //	device table
@@ -821,34 +821,34 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_CreateDevice(AudioServerPlugInDriverRef inDriver, CFDictionaryRef inDescription, const AudioServerPlugInClientInfo* inClientInfo, AudioObjectID* outDeviceObjectID)
+static OSStatus	SonicanvasVA_CreateDevice(AudioServerPlugInDriverRef inDriver, CFDictionaryRef inDescription, const AudioServerPlugInClientInfo* inClientInfo, AudioObjectID* outDeviceObjectID)
 {
     #pragma unused(inDescription, inClientInfo, outDeviceObjectID)
     //	Only transport managers implement this.
     OSStatus theAnswer = kAudioHardwareUnsupportedOperationError;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_CreateDevice: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_CreateDevice: bad driver reference");
 
 Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_DestroyDevice(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID)
+static OSStatus	SonicanvasVA_DestroyDevice(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID)
 {
     #pragma unused(inDeviceObjectID)
     OSStatus theAnswer = kAudioHardwareUnsupportedOperationError;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_DestroyDevice: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_DestroyDevice: bad driver reference");
 
 Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
+static OSStatus	SonicanvasVA_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
 {
     #pragma unused(inClientInfo)
     OSStatus theAnswer = 0;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_AddDeviceClient: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_AddDeviceClient: bad driver reference");
     pthread_mutex_lock(&gState_Mutex);
-    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_AddDeviceClient: bad device ID");
+    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "SonicanvasVA_AddDeviceClient: bad device ID");
 Done_unlock:
     pthread_mutex_unlock(&gState_Mutex);
 
@@ -856,13 +856,13 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
+static OSStatus	SonicanvasVA_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
 {
     #pragma unused(inClientInfo)
     OSStatus theAnswer = 0;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_RemoveDeviceClient: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_RemoveDeviceClient: bad driver reference");
     pthread_mutex_lock(&gState_Mutex);
-    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_RemoveDeviceClient: bad device ID");
+    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "SonicanvasVA_RemoveDeviceClient: bad device ID");
 Done_unlock:
     pthread_mutex_unlock(&gState_Mutex);
 
@@ -870,18 +870,18 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
+static OSStatus	SonicanvasVA_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
 {
     //	The HAL guarantees IO is stopped while this runs. It re-reads the affected
     //	properties afterwards.
     #pragma unused(inChangeInfo)
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_PerformDeviceConfigurationChange: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_PerformDeviceConfigurationChange: bad driver reference");
 
     pthread_mutex_lock(&gState_Mutex);
     VADevice* dev = find_device_by_id(inDeviceObjectID);
-    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_PerformDeviceConfigurationChange: bad device ID");
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "SonicanvasVA_PerformDeviceConfigurationChange: bad device ID");
 
     switch(inChangeAction)
     {
@@ -955,11 +955,11 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
+static OSStatus	SonicanvasVA_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
 {
     #pragma unused(inChangeInfo)
     OSStatus theAnswer = 0;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_AbortDeviceConfigurationChange: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_AbortDeviceConfigurationChange: bad driver reference");
 
     //	the change never happened: drop what was staged for it, otherwise the next
     //	unrelated config change would commit a stale request
@@ -988,11 +988,11 @@ Done:
 #pragma mark Property Operations (dispatch)
 //==================================================================================================
 
-static Boolean	WavwayVA_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
+static Boolean	SonicanvasVA_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress)
 {
     Boolean theAnswer = false;
-    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "WavwayVA_HasProperty: bad driver reference");
-    FailIf(inAddress == NULL, Done, "WavwayVA_HasProperty: no address");
+    FailIf(inDriver != gAudioServerPlugInDriverRef, Done, "SonicanvasVA_HasProperty: bad driver reference");
+    FailIf(inAddress == NULL, Done, "SonicanvasVA_HasProperty: no address");
 
     pthread_mutex_lock(&gState_Mutex);
     if(inObjectID == kObjectID_PlugIn)
@@ -1029,12 +1029,12 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_IsPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
+static OSStatus	SonicanvasVA_IsPropertySettable(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, Boolean* outIsSettable)
 {
     OSStatus theAnswer = kAudioHardwareBadObjectError;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_IsPropertySettable: bad driver reference");
-    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_IsPropertySettable: no address");
-    FailWithAction(outIsSettable == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_IsPropertySettable: no place to put the return value");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_IsPropertySettable: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_IsPropertySettable: no address");
+    FailWithAction(outIsSettable == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_IsPropertySettable: no place to put the return value");
 
     pthread_mutex_lock(&gState_Mutex);
     if(inObjectID == kObjectID_PlugIn)
@@ -1071,12 +1071,12 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
+static OSStatus	SonicanvasVA_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32* outDataSize)
 {
     OSStatus theAnswer = kAudioHardwareBadObjectError;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetPropertyDataSize: bad driver reference");
-    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyDataSize: no address");
-    FailWithAction(outDataSize == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyDataSize: no place to put the return value");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_GetPropertyDataSize: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_GetPropertyDataSize: no address");
+    FailWithAction(outDataSize == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_GetPropertyDataSize: no place to put the return value");
 
     pthread_mutex_lock(&gState_Mutex);
     if(inObjectID == kObjectID_PlugIn)
@@ -1113,13 +1113,13 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
+static OSStatus	SonicanvasVA_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, UInt32* outDataSize, void* outData)
 {
     OSStatus theAnswer = kAudioHardwareBadObjectError;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetPropertyData: bad driver reference");
-    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyData: no address");
-    FailWithAction(outDataSize == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyData: no place to put the return value size");
-    FailWithAction(outData == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_GetPropertyData: no place to put the return value");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_GetPropertyData: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_GetPropertyData: no address");
+    FailWithAction(outDataSize == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_GetPropertyData: no place to put the return value size");
+    FailWithAction(outData == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_GetPropertyData: no place to put the return value");
 
     pthread_mutex_lock(&gState_Mutex);
     if(inObjectID == kObjectID_PlugIn)
@@ -1156,11 +1156,11 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
+static OSStatus	SonicanvasVA_SetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObjectID inObjectID, pid_t inClientProcessID, const AudioObjectPropertyAddress* inAddress, UInt32 inQualifierDataSize, const void* inQualifierData, UInt32 inDataSize, const void* inData)
 {
     OSStatus theAnswer = kAudioHardwareBadObjectError;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_SetPropertyData: bad driver reference");
-    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "WavwayVA_SetPropertyData: no address");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_SetPropertyData: bad driver reference");
+    FailWithAction(inAddress == NULL, theAnswer = kAudioHardwareIllegalOperationError, Done, "SonicanvasVA_SetPropertyData: no address");
 
     pthread_mutex_lock(&gState_Mutex);
     if(inObjectID == kObjectID_PlugIn)
@@ -1401,7 +1401,7 @@ static OSStatus	VA_GetPlugInPropertyData(AudioServerPlugInDriverRef inDriver, Au
 
         case kAudioPlugInPropertyResourceBundle:
             FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioPlugInPropertyResourceBundle");
-            *((CFStringRef*)outData) = CFSTR("WavwayVirtualAudio");
+            *((CFStringRef*)outData) = CFSTR("SonicanvasVirtualAudio");
             *outDataSize = sizeof(CFStringRef);
             break;
 
@@ -1755,13 +1755,13 @@ static OSStatus	VA_GetBoxPropertyData(AudioServerPlugInDriverRef inDriver, Audio
 
         case kAudioObjectPropertyModelName:
             FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyModelName");
-            *((CFStringRef*)outData) = CFSTR("Wavway Virtual Audio");
+            *((CFStringRef*)outData) = CFSTR("Sonicanvas Virtual Audio");
             *outDataSize = sizeof(CFStringRef);
             break;
 
         case kAudioObjectPropertySerialNumber:
             FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertySerialNumber");
-            *((CFStringRef*)outData) = CFSTR("WavwayVA-1");
+            *((CFStringRef*)outData) = CFSTR("SonicanvasVA-1");
             *outDataSize = sizeof(CFStringRef);
             break;
 
@@ -1858,7 +1858,7 @@ static OSStatus	VA_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver, Audio
     switch(inAddress->mSelector)
     {
         case kAudioObjectPropertyIdentify:
-            syslog(LOG_NOTICE, "WavwayVA: the identify property has been set on the box");
+            syslog(LOG_NOTICE, "SonicanvasVA: the identify property has been set on the box");
             break;
 
         case kAudioBoxPropertyAcquired:
@@ -2951,19 +2951,19 @@ Done:
 #pragma mark IO Operations
 //==================================================================================================
 
-static OSStatus	WavwayVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID)
+static OSStatus	SonicanvasVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID)
 {
     #pragma unused(inClientID)
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_StartIO: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_StartIO: bad driver reference");
 
     pthread_mutex_lock(&gState_Mutex);
     VADevice* dev = find_device_by_id(inDeviceObjectID);
-    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "WavwayVA_StartIO: bad device ID");
+    FailWithAction(dev == NULL, theAnswer = kAudioHardwareBadObjectError, Done_state, "SonicanvasVA_StartIO: bad device ID");
 
     pthread_mutex_lock(&gIO_Mutex);
-    FailWithAction(dev->ioRunning == UINT64_MAX, theAnswer = kAudioHardwareIllegalOperationError, Done_io, "WavwayVA_StartIO: overflow error");
+    FailWithAction(dev->ioRunning == UINT64_MAX, theAnswer = kAudioHardwareIllegalOperationError, Done_io, "SonicanvasVA_StartIO: overflow error");
     if(dev->ioRunning == 0)
     {
         if(dev->ring != NULL && dev->ringChannels != dev->channels)
@@ -2975,7 +2975,7 @@ static OSStatus	WavwayVA_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjec
         if(dev->ring == NULL)
         {
             dev->ring = calloc(kRing_Buffer_Frames * dev->channels, sizeof(Float32));
-            FailWithAction(dev->ring == NULL, theAnswer = kAudioHardwareUnspecifiedError, Done_io, "WavwayVA_StartIO: could not allocate the ring buffer");
+            FailWithAction(dev->ring == NULL, theAnswer = kAudioHardwareUnspecifiedError, Done_io, "SonicanvasVA_StartIO: could not allocate the ring buffer");
             dev->ringChannels = dev->channels;
         }
         dev->ringCleared = true;
@@ -3002,12 +3002,12 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID)
+static OSStatus	SonicanvasVA_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID)
 {
     #pragma unused(inClientID)
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_StopIO: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_StopIO: bad driver reference");
 
     pthread_mutex_lock(&gState_Mutex);
     //	Deliberately a slot lookup, not find_device_by_id: when a device is removed
@@ -3049,12 +3049,12 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed)
+static OSStatus	SonicanvasVA_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed)
 {
     #pragma unused(inClientID)
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_GetZeroTimeStamp: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_GetZeroTimeStamp: bad driver reference");
 
     //	realtime path: gIO_Mutex only, same rationale as DoIOOperation
     pthread_mutex_lock(&gIO_Mutex);
@@ -3087,15 +3087,15 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_WillDoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, Boolean* outWillDo, Boolean* outWillDoInPlace)
+static OSStatus	SonicanvasVA_WillDoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, Boolean* outWillDo, Boolean* outWillDoInPlace)
 {
     #pragma unused(inClientID)
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_WillDoIOOperation: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_WillDoIOOperation: bad driver reference");
 
     pthread_mutex_lock(&gState_Mutex);
-    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "WavwayVA_WillDoIOOperation: bad device ID");
+    FailWithAction(find_device_by_id(inDeviceObjectID) == NULL, theAnswer = kAudioHardwareBadObjectError, Done_unlock, "SonicanvasVA_WillDoIOOperation: bad device ID");
     pthread_mutex_unlock(&gState_Mutex);
 
     bool willDo = false;
@@ -3125,28 +3125,28 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo)
+static OSStatus	SonicanvasVA_BeginIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo)
 {
     #pragma unused(inClientID, inOperationID, inIOBufferFrameSize, inIOCycleInfo)
     OSStatus theAnswer = 0;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_BeginIOOperation: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_BeginIOOperation: bad driver reference");
 
 Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo, void* ioMainBuffer, void* ioSecondaryBuffer)
+static OSStatus	SonicanvasVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, AudioObjectID inStreamObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo, void* ioMainBuffer, void* ioSecondaryBuffer)
 {
     #pragma unused(inDriver, inClientID, ioSecondaryBuffer)
     OSStatus theAnswer = 0;
 
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_DoIOOperation: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_DoIOOperation: bad driver reference");
 
     //	IO takes gIO_Mutex only. Everything it reads (inUse / channels / ring) is
     //	published while both locks are held, so this stays coherent — while no longer
     //	waiting behind the control path, which builds CF objects and persists the
     //	device table under gState_Mutex. Holding that here meant every add / remove /
-    //	rename / channel change froze the audio of every wavway device system-wide.
+    //	rename / channel change froze the audio of every sonicanvas device system-wide.
     pthread_mutex_lock(&gIO_Mutex);
 
     VADevice* dev = find_slot_by_id(inDeviceObjectID);
@@ -3253,11 +3253,11 @@ Done:
     return theAnswer;
 }
 
-static OSStatus	WavwayVA_EndIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo)
+static OSStatus	SonicanvasVA_EndIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt32 inClientID, UInt32 inOperationID, UInt32 inIOBufferFrameSize, const AudioServerPlugInIOCycleInfo* inIOCycleInfo)
 {
     #pragma unused(inClientID, inOperationID, inIOBufferFrameSize, inIOCycleInfo)
     OSStatus theAnswer = 0;
-    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "WavwayVA_EndIOOperation: bad driver reference");
+    FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "SonicanvasVA_EndIOOperation: bad driver reference");
 
 Done:
     return theAnswer;

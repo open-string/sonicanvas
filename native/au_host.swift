@@ -1,4 +1,4 @@
-// AU（AudioUnit v2）插件宿主 —— wavway 图内系统/第三方 AU 效果节点的运行时。
+// AU（AudioUnit v2）插件宿主 —— sonicanvas 图内系统/第三方 AU 效果节点的运行时。
 // 设计要点（与 clap_host 对称）：
 //   · 系统框架 AudioToolbox：AudioComponentFindNext 枚举 + AudioComponentInstanceNew 实例化，
 //     无需 vendor 头文件与 SDK；AU 是 macOS 事实标准（Apple 自带 20+ 效果器零成本可用）。

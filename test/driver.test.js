@@ -10,19 +10,19 @@ import { setupBundledDriver } from '../src/api/server.js';
 function mkDriver(root, bin) {
   const dir = join(root, DRIVER_NAME, 'Contents/MacOS');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'WavwayVirtualAudio'), bin);
+  writeFileSync(join(dir, 'SonicanvasVirtualAudio'), bin);
   return join(root, DRIVER_NAME);
 }
 
 test('checkBundledDriver：absent（源码树无随包驱动 → 开发模式 no-op）', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ww-drv-'));
+  const root = mkdtempSync(join(tmpdir(), 'sc-drv-'));
   try {
     assert.equal(checkBundledDriver(root, join(root, 'hal')), 'absent');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('checkBundledDriver：current（已装同版）/ needs-install（缺失·异版·残缺）', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ww-drv-'));
+  const root = mkdtempSync(join(tmpdir(), 'sc-drv-'));
   const hal = join(root, 'hal');
   try {
     mkDriver(root, 'BIN-v1');
@@ -42,7 +42,7 @@ test('checkBundledDriver：current（已装同版）/ needs-install（缺失·�
 });
 
 test('driverDigest / bundledDriverPath：指纹随二进制内容变化', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ww-drv-'));
+  const root = mkdtempSync(join(tmpdir(), 'sc-drv-'));
   try {
     const p = mkDriver(root, 'A');
     assert.equal(bundledDriverPath(root), p);
@@ -54,7 +54,7 @@ test('driverDigest / bundledDriverPath：指纹随二进制内容变化', () => 
 });
 
 test('installBundledDriver：absent/current 幂等，不触发安装命令', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ww-drv-'));
+  const root = mkdtempSync(join(tmpdir(), 'sc-drv-'));
   const hal = join(root, 'hal');
   let calls = 0;
   const run = async () => { calls++; return { code: 0, err: '' }; };
@@ -70,7 +70,7 @@ test('installBundledDriver：absent/current 幂等，不触发安装命令', asy
 });
 
 test('installBundledDriver：needs-install → osascript 管理员安装（installed/canceled/failed）', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ww-drv-'));
+  const root = mkdtempSync(join(tmpdir(), 'sc-drv-'));
   const hal = join(root, 'hal');
   try {
     mkDriver(root, 'v1');

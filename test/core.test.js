@@ -14,7 +14,7 @@ import {
 } from '../src/core/model.js';
 
 function tempHome() {
-  return mkdtempSync(join(tmpdir(), 'wavway-test-'));
+  return mkdtempSync(join(tmpdir(), 'sonicanvas-test-'));
 }
 
 /* ---------------- 模型：节点与端口 ---------------- */
@@ -488,15 +488,15 @@ test('applyApps：helper 归并后按宿主名与旧 helper 名都能解析 pid�
   assert.equal(rows.length, 1, '应用表只剩宿主一行');
 });
 
-test('applyApps：wavway 家族自过滤 —— 原始 ww-audio 行与归并后 wavway 行都不上应用表', () => {
+test('applyApps：sonicanvas 家族自过滤 —— 原始 sc-audio 行与归并后 sonicanvas 行都不上应用表', () => {
   const core = new AudioCore({ profiles: new Map() }, { helperCmd: null });
   core.applyApps([
-    // 已安装 Wavway.app 实例：核在播 + 壳的 WebKit GPU 行（归并后名字变 wavway）
-    { pid: 900, name: 'ww-audio', playing: true, recording: false, audioActive: true, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [], hostPid: 890, hostName: 'wavway', hostBundle: '/Applications/Wavway.app' },
-    { pid: 901, name: 'com.apple.WebKit.GPU', bundleId: 'com.apple.WebKit.GPU', playing: false, recording: false, audioActive: false, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [], hostPid: 890, hostName: 'wavway', hostBundle: '/Applications/Wavway.app' },
+    // 已安装 Sonicanvas.app 实例：核在播 + 壳的 WebKit GPU 行（归并后名字变 sonicanvas）
+    { pid: 900, name: 'sc-audio', playing: true, recording: false, audioActive: true, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [], hostPid: 890, hostName: 'sonicanvas', hostBundle: '/Applications/Sonicanvas.app' },
+    { pid: 901, name: 'com.apple.WebKit.GPU', bundleId: 'com.apple.WebKit.GPU', playing: false, recording: false, audioActive: false, inputDevices: [], inputDeviceInfo: [], outputDeviceInfo: [], hostPid: 890, hostName: 'sonicanvas', hostBundle: '/Applications/Sonicanvas.app' },
     CHROME_HELPER(202, true), CHROME_MAIN(),
   ]);
-  assert.ok(!core.appList.some((a) => /^(wavway|ww-audio)$/i.test(a.name)), 'wavway 家族不出现在应用表');
+  assert.ok(!core.appList.some((a) => /^(sonicanvas|sc-audio)$/i.test(a.name)), 'sonicanvas 家族不出现在应用表');
   assert.equal(core.appPids.get('Google Chrome'), 202, '其他应用归并不受影响');
 });
 

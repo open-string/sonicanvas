@@ -1,11 +1,11 @@
-// wavway-app — Wavway.app 壳（AppKit + WKWebView）
+// sonicanvas-app — Sonicanvas.app 壳（AppKit + WKWebView）
 //
-// 职责（全部实时音频仍在 ww-audio 核内，本壳零音频代码）：
+// 职责（全部实时音频仍在 sc-audio 核内，本壳零音频代码）：
 //   1. 拉起 Node 控制面（Resources/node … serve --no-open，stdout 重定向 daemon.log）
 //   2. 轮询 /api/health 就绪后加载 Web GUI
 //   3. 退出时 SIGTERM 守护进程（其内部再停音频核），超时 SIGKILL
 //
-// 本地开发（不经 .app 打包）：./bin/wavway-app --root <repo> [--node /path/node] [--port N]
+// 本地开发（不经 .app 打包）：./bin/sonicanvas-app --root <repo> [--node /path/node] [--port N]
 //   --root 指向仓库根（含 src/ web/ bin/）；缺省从 Bundle Resources/app 解析。
 
 import AppKit
@@ -16,9 +16,9 @@ import AudioToolbox
 // ---------------- 启动参数 ----------------
 
 struct Launch {
-    var root: String        // 应用树根（含 bin/wavway.js、src/、web/、bin/ww-audio）
+    var root: String        // 应用树根（含 bin/sonicanvas.js、src/、web/、bin/sc-audio）
     var nodeBin: String     // node 可执行文件
-    var port: UInt16 = 7788 // 默认口：CLI（wavway 命令）可用同一 daemon
+    var port: UInt16 = 7788 // 默认口：CLI（sonicanvas 命令）可用同一 daemon
     var reuseExisting = true
 }
 
@@ -66,8 +66,8 @@ func findFreePort() -> UInt16? {
     return UInt16(bigEndian: got.sin_port)
 }
 
-/** 该端口是否已有 wavway daemon（/api/health 信封 {ok:true}）。 */
-func daemonIsWavway(_ port: UInt16) -> Bool {
+/** 该端口是否已有 sonicanvas daemon（/api/health 信封 {ok:true}）。 */
+func daemonIsSonicanvas(_ port: UInt16) -> Bool {
     guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { return false }
     let sem = DispatchSemaphore(value: 0)
     var ok = false
@@ -104,7 +104,7 @@ func portIsFree(_ port: UInt16) -> Bool {
 // ---------------- TCC System Audio Recording（必须由 .app 本体进程请求）----------------
 // kTCCServiceAudioCapture 的弹窗策略：请求进程需有效签名身份 —— 裸二进制 helper（InvalidCode）
 // 的请求被 tccd 拒绝弹窗（"Platform binary prompting is Deny"），静默失败；麦克风无此门槛。
-// 故 GUI 的授权按钮经 WKWebView 消息桥发到壳进程，由壳（com.wavway.app）代为请求。
+// 故 GUI 的授权按钮经 WKWebView 消息桥发到壳进程，由壳（com.sonicanvas.app）代为请求。
 
 typealias TCCPreflightFunc = @convention(c) (CFString, CFDictionary?) -> Int
 typealias TCCRequestFunc = @convention(c) (CFString, CFDictionary?, @escaping (Bool) -> Void) -> Void
@@ -184,8 +184,8 @@ func shellTriggerTapFallback() -> Bool {
     guard !masterUID.isEmpty else { return false }
 
     let aggDesc: [String: Any] = [
-        kAudioAggregateDeviceNameKey: "wavway perm probe",
-        kAudioAggregateDeviceUIDKey: "wavway.shellperm." + UUID().uuidString,
+        kAudioAggregateDeviceNameKey: "sonicanvas perm probe",
+        kAudioAggregateDeviceUIDKey: "sonicanvas.shellperm." + UUID().uuidString,
         kAudioAggregateDeviceIsPrivateKey: true,
         kAudioAggregateDeviceIsStackedKey: false,
         kAudioAggregateDeviceTapAutoStartKey: true,
@@ -280,8 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let app = NSApplication.shared
         let main = NSMenu(title: "Main")
 
-        let appMenu = NSMenu(title: "wavway")
-        appMenu.addItem(withTitle: "关于 wavway", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let appMenu = NSMenu(title: "sonicanvas")
+        appMenu.addItem(withTitle: "关于 sonicanvas", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "设置…", action: #selector(cmdSettings(_:)), keyEquivalent: ",")
         appMenu.addItem(withTitle: "权限引导…", action: #selector(cmdPerms(_:)), keyEquivalent: "")
@@ -290,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "H")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 wavway", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 sonicanvas", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let appItem = NSMenuItem(); appItem.submenu = appMenu; main.addItem(appItem)
 
         // 配置菜单：Profile 移入菜单栏（工具栏腾空）—— 静态命令 + 动态列表
@@ -314,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let editItem = NSMenuItem(); editItem.submenu = editMenu; main.addItem(editItem)
 
         // 显示：偏好开关（服务端同步）+ 缩放 + 重载
-        // （selfNode 项已随 UI 简化移除：wavway 自身节点恒不显示，GUI 启动时推 selfNode:false 对齐）
+        // （selfNode 项已随 UI 简化移除：sonicanvas 自身节点恒不显示，GUI 启动时推 selfNode:false 对齐）
         let viewMenu = NSMenu(title: "显示")
         viewMenu.addItem(withTitle: "添加节点…", action: #selector(cmdAddNode(_:)), keyEquivalent: "N")
         viewMenu.addItem(.separator())
@@ -389,8 +389,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func makeWindow() {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(self, name: "wavwayShell") // GUI ↔ 壳消息桥（权限请求等）
-        if ProcessInfo.processInfo.environment["WAVWAY_DEV"] != nil {
+        config.userContentController.add(self, name: "sonicanvasShell") // GUI ↔ 壳消息桥（权限请求等）
+        if ProcessInfo.processInfo.environment["SONICANVAS_DEV"] != nil {
             config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         }
         let wv = ShellWebView(frame: .zero, configuration: config)
@@ -400,17 +400,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let win = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         // 统一标题栏：原生标题栏隐去（标题/背景），网页 topbar 顶到窗口上沿充当工具栏，
         // 红绿灯浮在工具栏留白上；窗口标题仍保留（Mission Control 使用）
-        win.title = "wavway"
+        win.title = "sonicanvas"
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         // 代码创建的单例窗口：红灯关闭只是藏起（对象保留）。默认 releasedWhenClosed=true
         // 会在 close 时 release 窗口 → strong 引用变僵尸 → 再点 Dock（reopen）即崩
-        //（Wavway-*.ips 两起 SIGSEGV 栈：applicationShouldHandleReopen → objc_retain）。
+        //（Sonicanvas-*.ips 两起 SIGSEGV 栈：applicationShouldHandleReopen → objc_retain）。
         win.isReleasedWhenClosed = false
         win.minSize = minSize
         win.contentView = wv
         win.delegate = self
-        win.setFrameAutosaveName("WavwayMainWindow")
+        win.setFrameAutosaveName("SonicanvasMainWindow")
         win.centeredMakeKeyAndVisible()
         window = win
         webView = wv
@@ -441,8 +441,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     // ----- daemon 生命周期 -----
 
     func bootDaemon() {
-        // 默认口已有 wavway daemon（如终端里 serve）→ 直接复用（权限归责该宿主）
-        if launch.reuseExisting, launch.port != 0, daemonIsWavway(launch.port) {
+        // 默认口已有 sonicanvas daemon（如终端里 serve）→ 直接复用（权限归责该宿主）
+        if launch.reuseExisting, launch.port != 0, daemonIsSonicanvas(launch.port) {
             daemonPort = launch.port
             logLine("attach to existing daemon on \(launch.port)")
             loadGUIWhenReady()
@@ -453,9 +453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func spawnDaemon(port: UInt16) {
-        let jsEntry = launch.root + "/bin/wavway.js"
+        let jsEntry = launch.root + "/bin/sonicanvas.js"
         guard !launch.nodeBin.isEmpty, FileManager.default.fileExists(atPath: jsEntry) else {
-            failAlert("未找到应用资源", "缺少 node 或 bin/wavway.js（--root/--node 参数或 .app 资源不完整）")
+            failAlert("未找到应用资源", "缺少 node 或 bin/sonicanvas.js（--root/--node 参数或 .app 资源不完整）")
             return
         }
         let proc = Process()
@@ -463,12 +463,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         proc.arguments = [jsEntry, "serve", "--port", String(port), "--no-open"]
         proc.currentDirectoryURL = URL(fileURLWithPath: launch.root)
         var env = ProcessInfo.processInfo.environment
-        let homeDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/wavway")
+        let homeDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/sonicanvas")
         try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
-        env["WAVWAY_HOME"] = homeDir
-        env["WAVWAY_SUPERVISED"] = "1"
+        env["SONICANVAS_HOME"] = homeDir
+        env["SONICANVAS_SUPERVISED"] = "1"
         proc.environment = env
-        // 守护进程日志 → Application Support/wavway/daemon.log（排查问题用）
+        // 守护进程日志 → Application Support/sonicanvas/daemon.log（排查问题用）
         let logPath = homeDir + "/daemon.log"
         FileManager.default.createFile(atPath: logPath, contents: nil, attributes: nil)
         if let fh = FileHandle(forWritingAtPath: logPath) {
@@ -520,7 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 self.spawnDaemon(port: port)
             }
         } else {
-            failAlert("后台服务已退出", "wavway daemon 已自动重启 \(daemonRestarts - 1) 次仍退出（状态码 \(p.terminationStatus)）。可选择再次重启；日志见 ~/Library/Application Support/wavway/daemon.log", offerRestart: true)
+            failAlert("后台服务已退出", "sonicanvas daemon 已自动重启 \(daemonRestarts - 1) 次仍退出（状态码 \(p.terminationStatus)）。可选择再次重启；日志见 ~/Library/Application Support/sonicanvas/daemon.log", offerRestart: true)
         }
     }
 
@@ -533,13 +533,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let deadline = Date().addingTimeInterval(25)
             var healthOK = false
             while Date() < deadline {
-                if daemonIsWavway(port) { healthOK = true; break }
+                if daemonIsSonicanvas(port) { healthOK = true; break }
                 Thread.sleep(forTimeInterval: 0.25)
             }
             DispatchQueue.main.async {
                 guard let self, !self.terminating else { return }
                 if healthOK { self.loadGUI() }
-                else { self.failAlert("后台服务启动超时", "25 秒内未就绪。日志见 ~/Library/Application Support/wavway/daemon.log", offerRestart: true) }
+                else { self.failAlert("后台服务启动超时", "25 秒内未就绪。日志见 ~/Library/Application Support/sonicanvas/daemon.log", offerRestart: true) }
             }
         }
     }
@@ -619,7 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func logLine(_ msg: String, to fh: FileHandle? = nil) {
-        NSLog("wavway-app: %@", msg)
+        NSLog("sonicanvas-app: %@", msg)
         if let fh { fh.write(Data((msg + "\n").utf8)) }
     }
 }
@@ -663,7 +663,7 @@ animation:r .8s linear infinite}@keyframes r{to{transform:rotate(360deg)}}
 p{margin:4px 0}.dim{font-size:12px;color:#5c6672}
 </style></head><body><div class="box">
 <div class="mark"><div class="spinner"></div></div>
-<p>正在启动 wavway 音频引擎…</p><p class="dim">首次启动需要加载设备与权限状态，稍候片刻</p>
+<p>正在启动 sonicanvas 音频引擎…</p><p class="dim">首次启动需要加载设备与权限状态，稍候片刻</p>
 </div></body></html>
 """
 

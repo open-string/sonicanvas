@@ -19,7 +19,7 @@
 | 事项 | 依赖 | 说明 |
 |---|---|---|
 | `git push` + 合并 | 仓库写权限 | 两轮整改都在 `audit-fixes` 分支（第一轮 7 提交 + 第二轮低优先级修复），本地 main 与 origin/main 同步；push 分支后走 PR 或直接合 main，`test.yml` 首跑即出徽章 |
-| 转公开 + description/topics | **仓库 owner**（本机 gh 账号 `nolangz` 无 `xiongyihui/wavway` 管理权限） | `gh repo edit xiongyihui/wavway --visibility public --accept-visibility-change-consequences --description "Open-source audio routing studio for macOS — per-app capture, virtual sound cards, mixing, AU/CLAP/LV2/VST3 effects, and recording on a node canvas. A free Loopback alternative." --add-topic macos --add-topic audio-routing --add-topic core-audio --add-topic virtual-audio-device --add-topic blackhole-alternative --add-topic clap --add-topic vst3` |
+| 转公开 + description/topics | **仓库 owner**（本机 gh 账号 `nolangz` 无 `xiongyihui/sonicanvas` 管理权限） | `gh repo edit xiongyihui/sonicanvas --visibility public --accept-visibility-change-consequences --description "Open-source audio routing studio for macOS — per-app capture, virtual sound cards, mixing, AU/CLAP/LV2/VST3 effects, and recording on a node canvas. A free Loopback alternative." --add-topic macos --add-topic audio-routing --add-topic core-audio --add-topic virtual-audio-device --add-topic blackhole-alternative --add-topic clap --add-topic vst3` |
 | Developer ID 公证（O4 本体） | Apple Developer 账号（$99/年） | 「要管理员密码装音频驱动」的品类里公证是转化率基础设施；也解锁 Homebrew cask 主库与 macOS 15 正常打开体验。README 的 Gatekeeper 引导已先按 macOS 15 流程改对 |
 | Homebrew cask | 公证完成后 | 提交到 homebrew-cask（未公证包主库不收） |
 | 30 秒演示 GIF 置顶 | 录屏 | 审计建议的一镜到底：「音乐 App 自动跳上画布 → 拉线进 AU 混响 → 连到录音机 → 电平流起来」——相对 BlackHole 类项目唯一性最强的画面。`scripts/readme-shot.mjs` 的密闭 harness 可扩展成逐帧驱动 |
@@ -93,7 +93,7 @@
   POST 出线一条 400「源端口越界」即由此来）。若保留 mono 设计，建议：卡片上加
   「mono 总线」徽标/说明；若走向立体声总线，需评估 per-input fader 语义与
   端口模型（1 出 → 2 出）的迁移。
-- **doctor 压垮在跑真核**：`wavway doctor` 对 live daemon 全速压测时，真核曾出现
+- **doctor 压垮在跑真核**：`sonicanvas doctor` 对 live daemon 全速压测时，真核曾出现
   连续 3 次 mix.set 超时 → 看门狗杀核重启（音频瞬断）。看门狗自愈符合设计，但
   doctor 与日常使用并发时宜降速/隔离（独立 config 已做，音频核是共享的）。
 - **服务端事件文案 i18n**：pushEvent 文案（系统声音采集已开启/插件扫描失败…）

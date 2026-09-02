@@ -24,7 +24,7 @@ function loadPlaywright() {
 }
 
 const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
-const home = mkdtempSync(join(tmpdir(), 'ww-polish-'));
+const home = mkdtempSync(join(tmpdir(), 'sc-polish-'));
 const { server, url, engine } = await startServer({
   port: 0, home, webRoot: join(ROOT, 'web'),
   helperCmd: [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')],
@@ -37,8 +37,8 @@ const ctx = await browser.newContext({ viewport: { width: 1440, height: 820 }, d
 let page = await ctx.newPage();
 const openWith = async (lang, theme) => {
   await page.addInitScript(([l, th]) => {
-    localStorage.setItem('wavway-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
-    localStorage.removeItem('wavway-goal');
+    localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
+    localStorage.removeItem('sonicanvas-goal');
   }, [lang, theme]);
 };
 const shot = (name) => page.screenshot({ path: join(OUT, name) });

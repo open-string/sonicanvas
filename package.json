@@ -1,5 +1,5 @@
 {
-  "name": "wavway",
+  "name": "sonicanvas",
   "version": "1.0.0",
   "description": "macOS audio routing studio: virtual audio devices, per-app capture, mixing, effects. Web GUI + CLI.",
   "keywords": [
@@ -19,25 +19,25 @@
   "author": "Yihui Xiong",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiongyihui/wavway.git"
+    "url": "git+https://github.com/xiongyihui/sonicanvas.git"
   },
-  "homepage": "https://github.com/xiongyihui/wavway#readme",
+  "homepage": "https://github.com/xiongyihui/sonicanvas#readme",
   "bugs": {
-    "url": "https://github.com/xiongyihui/wavway/issues"
+    "url": "https://github.com/xiongyihui/sonicanvas/issues"
   },
   "type": "module",
   "bin": {
-    "wavway": "bin/wavway.js"
+    "sonicanvas": "bin/sonicanvas.js"
   },
   "scripts": {
-    "serve": "node bin/wavway.js serve",
+    "serve": "node bin/sonicanvas.js serve",
     "test": "node --test test/core.test.js test/dsp.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/autolife.test.js test/sysroute.test.js test/placement.test.js test/plugin.test.js test/soundcard.test.js test/undo.test.js test/exchange.test.js test/driver.test.js test/perms.test.js test/i18n.test.js",
     "test:core": "node --test test/core.test.js",
     "test:dsp": "node --test test/dsp.test.js",
     "test:api": "node --test test/api.test.js",
     "test:cli": "node --test test/cli.test.js",
     "test:gui": "node scripts/gui-test.mjs",
-    "build:native": "swiftc -swift-version 5 -O -I native/clap -o bin/ww-audio native/ww-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift && codesign -f -s - bin/ww-audio",
+    "build:native": "swiftc -swift-version 5 -O -I native/clap -o bin/sc-audio native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift && codesign -f -s - bin/sc-audio",
     "build:dmg": "scripts/build-dmg.sh"
   },
   "engines": {

@@ -40,10 +40,10 @@ const waitFor = async (fn, ms = 8000) => {
 };
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-life-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-life-'));
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
-  process.env.WAVWAY_AUDIO_HELPER = wrapper;
+  process.env.SONICANVAS_AUDIO_HELPER = wrapper;
   ({ server, url: base } = await startServer({
     port: 0,
     home,
@@ -153,7 +153,7 @@ test('用户删除的 auto 节点本会话不再自动重建', async () => {
 let idleServer; let idleBase; let idleHome;
 
 test.before(async () => {
-  idleHome = mkdtempSync(join(tmpdir(), 'wavway-pin-'));
+  idleHome = mkdtempSync(join(tmpdir(), 'sonicanvas-pin-'));
   const wrapper = join(idleHome, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
   ({ server: idleServer, url: idleBase } = await startServer({
@@ -218,10 +218,10 @@ test('手动节点 unpin 且无连线：与自动节点同一规则 —— 活�
   assert.ok(nodeOf(cur2, (n) => n.id === spk.id), '手动/自动来源一致：活动在 → unpin 也保留');
 });
 
-test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不上画布，开启后出现', async () => {
+test('偏好 selfNode：sonicanvas 自身进程（node/sonicanvas/sc-audio）默认不上画布，开启后出现', async () => {
   const { RoutingEngine } = await import('../src/core/engine.js');
   const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
-  const home2 = mkdtempSync(join(tmpdir(), 'wavway-self-'));
+  const home2 = mkdtempSync(join(tmpdir(), 'sonicanvas-self-'));
   const engine = new RoutingEngine({ home: home2 });
   const p = engine.addProfile({ name: 'Self', active: true });
   const core = {
@@ -233,14 +233,14 @@ test('偏好 selfNode：wavway 自身进程（node/wavway/ww-audio）默认不�
     defaults: { output: 51 },
     appList: [
       { name: 'node', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
-      { name: 'Wavway', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
+      { name: 'Sonicanvas', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
       { name: 'RealApp', audioActive: true, playing: true, recording: false, inputDeviceInfo: [], outputDeviceInfo: [{ id: 51, name: 'Fake Speakers', channels: 2 }] },
     ],
   };
   const life = new AutoLifeCls(engine, core);
   await life.reconcile();
   let cur = engine.getProfile(p.id);
-  assert.ok(!cur.nodes.some((n) => n.kind === 'application' && /^(node|wavway)$/i.test(n.ref.name)), '自身进程被服务端过滤');
+  assert.ok(!cur.nodes.some((n) => n.kind === 'application' && /^(node|sonicanvas)$/i.test(n.ref.name)), '自身进程被服务端过滤');
   assert.ok(cur.nodes.some((n) => n.kind === 'application' && n.ref.name === 'RealApp'), '真实应用保留');
   assert.ok(cur.nodes.some((n) => n.kind === 'device' && n.ref.id === 'hw_fake_speakers_out'), '播放去向设备保留');
 
@@ -333,7 +333,7 @@ test('AutoLife 自动节点不覆盖既有节点（落位扫描空位）', async
 test('停用配置上活动停止的 auto 节点仍被回收（保留≠永久）', async () => {
   const { RoutingEngine } = await import('../src/core/engine.js');
   const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
-  const home2 = mkdtempSync(join(tmpdir(), 'wavway-inactive-'));
+  const home2 = mkdtempSync(join(tmpdir(), 'sonicanvas-inactive-'));
   const engine = new RoutingEngine({ home: home2 });
   const p = engine.addProfile({ name: 'Inact', active: true });
   const core = {
@@ -360,7 +360,7 @@ test('停用配置上活动停止的 auto 节点仍被回收（保留≠永久�
 test('删光 Profile 后画布仍动态响应：活动在 → 自动补建未激活 Profile 承载动态节点', async () => {
   const { RoutingEngine } = await import('../src/core/engine.js');
   const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
-  const home2 = mkdtempSync(join(tmpdir(), 'wavway-noprofile-'));
+  const home2 = mkdtempSync(join(tmpdir(), 'sonicanvas-noprofile-'));
   const engine = new RoutingEngine({ home: home2 });
   const core = {
     ready: true,
@@ -404,7 +404,7 @@ test('删光 Profile 后画布仍动态响应：活动在 → 自动补建未激
 test('唯一 Profile 未激活：全新空图保持干净（等用户首次动作），有内容的图仍承载动态节点', async () => {
   const { RoutingEngine } = await import('../src/core/engine.js');
   const { AutoLife: AutoLifeCls } = await import('../src/core/autolife.js');
-  const home2 = mkdtempSync(join(tmpdir(), 'wavway-sole-inactive-'));
+  const home2 = mkdtempSync(join(tmpdir(), 'sonicanvas-sole-inactive-'));
   const engine = new RoutingEngine({ home: home2 });
   const core = {
     ready: true,

@@ -1,13 +1,13 @@
 #!/bin/bash
-# Build the WavwayVirtualAudio HAL driver bundle (dynamic multi-device virtual audio).
+# Build the SonicanvasVirtualAudio HAL driver bundle (dynamic multi-device virtual audio).
 #
-# Output: build/WavwayVirtualAudio.driver  (install: sudo cp -R into /Library/Audio/Plug-Ins/HAL + killall coreaudiod)
+# Output: build/SonicanvasVirtualAudio.driver  (install: sudo cp -R into /Library/Audio/Plug-Ins/HAL + killall coreaudiod)
 # Requires: clang (Xcode CLT). No code signing identity needed (ad-hoc).
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-OUT="build/WavwayVirtualAudio.driver"
+OUT="build/SonicanvasVirtualAudio.driver"
 rm -rf "$OUT"
 mkdir -p "$OUT/Contents/MacOS"
 
@@ -16,7 +16,7 @@ clang -O2 -Wall -Wextra -Wno-unused-parameter \
     -dynamiclib \
     native/virtual-audio.c \
     -framework CoreAudio -framework CoreFoundation \
-    -o "$OUT/Contents/MacOS/WavwayVirtualAudio"
+    -o "$OUT/Contents/MacOS/SonicanvasVirtualAudio"
 
 cp native/virtual-audio.plist "$OUT/Contents/Info.plist"
 

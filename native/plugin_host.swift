@@ -129,10 +129,10 @@ final class RetiredBox {
 /// mix.set 附带的 midi 路由表驱动：硬件源按 uniqueID 连 CoreMIDI 输入口，
 /// 事件在 CoreMIDI 接收线程解析（UMP MIDI-1.0）后按源分发到乐器实例的音符队列；
 /// 键盘虚拟源没有 CoreMIDI 端点 —— GUI 的按键经 RPC midi.note 走同一张路由表。
-/// MIDI 路由目的地：乐器实例之外，还可以是 wavway 虚拟 MIDI 源（其他 App 可见）
+/// MIDI 路由目的地：乐器实例之外，还可以是 sonicanvas 虚拟 MIDI 源（其他 App 可见）
 /// 或硬件 MIDI 输出端口（外接合成器等）。
 enum MidiOutTarget {
-    case virtualSource // wavway 对外发布的虚拟 MIDI 源（DAW 在输入列表里看到「wavway」）
+    case virtualSource // sonicanvas 对外发布的虚拟 MIDI 源（DAW 在输入列表里看到「sonicanvas」）
     case destination(MIDIEndpointRef) // CoreMIDI destination（硬件/其他 App 的虚拟入口）
 }
 
@@ -161,23 +161,23 @@ final class MidiManager {
         lock.lock(); defer { lock.unlock() }
         guard !started else { return }
         started = true
-        MIDIClientCreateWithBlock("wavway" as CFString, &client) { [weak self] notify in
+        MIDIClientCreateWithBlock("sonicanvas" as CFString, &client) { [weak self] notify in
             switch notify.pointee.messageID {
             case .msgObjectAdded, .msgObjectRemoved, .msgSetupChanged: self?.onDevicesChanged?()
             default: break
             }
         }
-        MIDIInputPortCreateWithProtocol(client, "wavway-in" as CFString, ._1_0, &inPort) { [weak self] evtList, refCon in
+        MIDIInputPortCreateWithProtocol(client, "sonicanvas-in" as CFString, ._1_0, &inPort) { [weak self] evtList, refCon in
             self?.receive(evtList, refCon: refCon)
         }
-        MIDIOutputPortCreate(client, "wavway-out" as CFString, &outPort)
+        MIDIOutputPortCreate(client, "sonicanvas-out" as CFString, &outPort)
     }
 
-    /// 对外虚拟 MIDI 源（其他 App 的输入列表里出现「wavway」）。懒创建，进程生命周期存续。
+    /// 对外虚拟 MIDI 源（其他 App 的输入列表里出现「sonicanvas」）。懒创建，进程生命周期存续。
     private func ensureVirtualSource() {
         guard virtualSrc == 0 else { return }
         startIfNeeded()
-        if MIDISourceCreateWithProtocol(client, "wavway" as CFString, ._1_0, &virtualSrc) == noErr {
+        if MIDISourceCreateWithProtocol(client, "sonicanvas" as CFString, ._1_0, &virtualSrc) == noErr {
             MIDIObjectGetIntegerProperty(virtualSrc, kMIDIPropertyUniqueID, &virtualUID)
         }
     }
@@ -214,7 +214,7 @@ final class MidiManager {
     }
 
     /// mix.set 后整表替换 + 硬件源连接收敛（uniqueID → endpoint）。控制线程。
-    /// outs：目的地描述（"virtual" = wavway 虚拟源 / 数字串 = destination uniqueID）。
+    /// outs：目的地描述（"virtual" = sonicanvas 虚拟源 / 数字串 = destination uniqueID）。
     func sync(entries: [(nodeKey: String, midiId: String, targets: [GraphPluginInstance], outs: [String])]) {
         if !entries.isEmpty { startIfNeeded() }
         var byUnique: [Int32: MidiRoute] = [:]
@@ -478,10 +478,10 @@ final class PluginInstanceCache {
 
 // MARK: - 扫描 / 探测（子进程执行；三格式聚合）
 
-/// 默认扫描目录（标准 CLAP/LV2 安装位 + wavway 用户位；WAVWAY_PLUGIN_DIRS 可覆盖，冒号分隔）。
+/// 默认扫描目录（标准 CLAP/LV2 安装位 + sonicanvas 用户位；SONICANVAS_PLUGIN_DIRS 可覆盖，冒号分隔）。
 /// AU 无目录概念（系统组件管理器枚举），不在此列。
 func defaultPluginDirs() -> [String] {
-    if let env = ProcessInfo.processInfo.environment["WAVWAY_PLUGIN_DIRS"], !env.isEmpty {
+    if let env = ProcessInfo.processInfo.environment["SONICANVAS_PLUGIN_DIRS"], !env.isEmpty {
         return env.split(separator: ":").map(String.init).filter { !$0.isEmpty }
     }
     let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -492,7 +492,7 @@ func defaultPluginDirs() -> [String] {
         "/Library/Audio/Plug-Ins/LV2",
         "\(home)/Library/Audio/Plug-Ins/VST3",
         "/Library/Audio/Plug-Ins/VST3",
-        "\(home)/.wavway/plugins",
+        "\(home)/.sonicanvas/plugins",
     ]
 }
 

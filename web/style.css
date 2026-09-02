@@ -1,5 +1,5 @@
 /* ============================================================
-   wavway — Studio Console UI（方案 A：专业控制台）
+   sonicanvas — Studio Console UI（方案 A：专业控制台）
    概念：录音棚控制室硬件台面 —— 近黑面板、琥珀信号色、LED 段电平表、
    1px 精确边框、大写微标签、等宽数字。信息密度与键盘效率优先，
    配套：底部状态栏（恒在）+ 右侧检查器（选中即出）+ 快捷键速查（?）。
@@ -91,7 +91,7 @@
   --r-card: 8px;
   --r-input: 5px;
   --r-btn: 6px;
-  --topbar-h: 44px; /* 紧凑工具栏；app 壳内即窗口标题栏（壳内红绿灯中线 = 高度一半，见 wavway-app.swift centerTrafficLights） */
+  --topbar-h: 44px; /* 紧凑工具栏；app 壳内即窗口标题栏（壳内红绿灯中线 = 高度一半，见 sonicanvas-app.swift centerTrafficLights） */
   --statusbar-h: 26px;
 
   /* motion */
@@ -204,7 +204,7 @@ body {
 .brand-mark svg { display: block; }
 .brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; line-height: 1; }
 
-/* 统一标题栏（Wavway.app 壳内）：topbar 即窗口标题栏 —— 红绿灯浮在左端留白上，
+/* 统一标题栏（Sonicanvas.app 壳内）：topbar 即窗口标题栏 —— 红绿灯浮在左端留白上，
  * 空白处可拖动移窗（JS 消息桥 windowDrag）/ 双击缩放（windowZoom），故单行不换行 */
 html.app-shell #topbar {
   flex-wrap: nowrap;
@@ -1053,7 +1053,7 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .vd-form .vd-name { flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px; }
 .vd-form .vd-ch { padding: 5px 4px; font-size: 12px; }
 
-/* 添加弹层行内第二操作位（wavway 虚拟声卡删除） */
+/* 添加弹层行内第二操作位（sonicanvas 虚拟声卡删除） */
 .pop-item .pi-extra { flex: none; margin-left: auto; }
 .pop-item .pi-extra svg { opacity: 0.75; }
 .pop-item .pi-extra:hover svg { opacity: 1; }

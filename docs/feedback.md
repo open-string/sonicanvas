@@ -60,7 +60,7 @@
 >   纳入浮层矩形）、保存 toast 长路径断行（只显文件名 title 全路径）、「录音中 ×N」歧义、
 >   默认节点名中文落库英文界面显示中文（SERVER_DEFAULT_NAMES 归一 + 九处源卡标题绕过
 >   nodeLabel 收敛）。
-> - **核二进制陈旧坑（环境）**：仓库 bin/ww-audio 落后源码一个特性代（player.start 不存在），
+> - **核二进制陈旧坑（环境）**：仓库 bin/sc-audio 落后源码一个特性代（player.start 不存在），
 >   GUI 对核侧失败又无提示 → 「按播放无声零反馈」。提示链路本轮已补（source-error toast）；
 >   开发流程注意 rebuild 后再走查。
 > - **顺带验证为设计而非缺陷**：混音器 mono 总线（4入/1出，backlog 记认知陷阱与立体声
@@ -140,7 +140,7 @@
 >   自带）；`expandBlocks` 编译前纯数据展开（`blockId/internalId` 命名空间）—— 核完全
 >   无感知，插件采纳/PDC/MIDI 免费复用；静音 Block 不展开。电平：编译记别名 →
 >   `_pushLevels` 按总线合并到 Block 卡。编辑 v1 = 解散回画布（新 id + 外部线按端口
->   映射改接，⌘Z 可逆）；`.wwblock` 导入导出（端口重推导不信任外来端口表、重名加序号）。
+>   映射改接，⌘Z 可逆）；`.scblock` 导入导出（端口重推导不信任外来端口表、重名加序号）。
 > - **存量缺陷顺手修**：node-head 上 Shift 加选永远失效 —— pointerdown 的 preventDefault
 >   并不吞 click（Chromium 实测照发），pointerup 与 click 各 toggle 一次双翻转抵消；
 >   置一次性 headClickConsumed 标记让合成 click 跳过卡片选中分支。
@@ -168,10 +168,10 @@
 >   冒烟：44.1k 单声道文件全链 rms=0.354 精确命中 amp/√2（重采样+声道复制在链上）。
 > - **MIDI 补全**：①CC/弯音/触后透传 —— CLAP 非音符消息转 CLAP_EVENT_MIDI 原始
 >   事件（延音踏板/mod wheel 可用；AU 本就全透传）；②MIDI 输出节点（kind midiout）——
->   wavway **虚拟 MIDI 源**（MIDISourceCreateWithProtocol，其他 App/DAW 的输入列表
->   看到「wavway」）+ 硬件 destination 发送（MIDISendEventList，UMP MIDI-1.0）；
+>   sonicanvas **虚拟 MIDI 源**（MIDISourceCreateWithProtocol，其他 App/DAW 的输入列表
+>   看到「sonicanvas」）+ 硬件 destination 发送（MIDISendEventList，UMP MIDI-1.0）；
 >   路由表 outs 与乐器 targets 并行，键盘/硬件源都可直通输出；自身虚拟源从输入
->   列表滤掉防自环。冒烟：第二个核进程的 midi.list 看到「wavway」源。
+>   列表滤掉防自环。冒烟：第二个核进程的 midi.list 看到「sonicanvas」源。
 > - 测试：后端 149→152（播放器全链路 / midiout 虚拟端点 / 目的地列表）、dsp 11→12
 >   （PDC）、GUI ALL PASS；真核冒烟 9 项全过。
 
@@ -317,7 +317,7 @@
 > - **新增节点落在视野中央**：placeVisible 列扫描从「左上起」改为「按距视口中心距离排序」，新节点不再贴右边缘/压 toast 区。
 > - **Profile 行操作可发现性**：导出/重命名/删除从 hover 才显示（display:none）改为常显 35% 透明度、悬停全亮（opacity 切换无布局跳动）。
 > - **toast 与弹层互撞**：弹层/设置/权限/确认框打开时 toast 层左移 420px 避让（纯 CSS `~` 兄弟选择器，依赖各 layer 的 aria-hidden 状态）。
-> - **小项**：虚拟声卡行 meta 去掉冗余「wavway」段（名称不再被挤成「Wavway 虚…」，弃用 i18n 键 sc.managed 已清理）；⌘F 搜索占位文本精简（原完整提示被截断）。
+> - **小项**：虚拟声卡行 meta 去掉冗余「sonicanvas」段（名称不再被挤成「Sonicanvas 虚…」，弃用 i18n 键 sc.managed 已清理）；⌘F 搜索占位文本精简（原完整提示被截断）。
 > - **测试**：fake helper 支持 `system.setDefault` + `isApp`；+2 后端用例（路由校验/默认徽标全链路/isApp 透传）→ 144 全绿；gui-test 三处既有抖动加固（Shift 点线命中重试、拖拽源避开头部按钮、minimap 相对断言）→ 连跑 3 次 ALL PASS。
 > - 验证：build:native 编译通过；真机截图逐轮比对；改动未提交。
 
@@ -332,7 +332,7 @@
 > - **空画布引导说明左偏**：.ce-hint max-width 限宽后未 margin:auto，说明文字跑到画布左侧。
 > - **架构（web/app.js 评审 P1）**：① ~550 行点击处理 if 链（53 个 data-action）重构为 ACTIONS 分发表 + EARLY_ACTIONS 保序，handler 收至 ~12 行；② 五处滑杆防抖复制粘贴收敛为 debouncedPatch(el, ms, build)（保留各自原间隔）；③ 修正真实正确性 bug —— 防抖回调在触发时重新 selectedProfile()，用户在防抖窗口内切换配置会把参数 PATCH 到错误的 Profile，改为输入时捕获 profile id。
 > - **CLI `graph` 端口数与 GUI 模型不一致**：录音机显示「2入/2出」，但录音机是纯终点无输出端口 —— chOf 增 recorder 分支只显示输入。
-> - 验证：后端 142/142；GUI 回归 ALL PASS ×3（每轮改动后各一次）；实机截图逐轮比对；`wavway doctor` 真核端到端自检 ALL CHECKS PASSED。
+> - 验证：后端 142/142；GUI 回归 ALL PASS ×3（每轮改动后各一次）；实机截图逐轮比对；`sonicanvas doctor` 真核端到端自检 ALL CHECKS PASSED。
 
 
 > **v12.3.1（设置切 tab 不重建卡片 · 2026-08-18）**：
@@ -465,9 +465,9 @@
 >
 > **v10.10（环境坑实录 · 2026-08-17）**：
 > - **重编译后二进制派生楔死（syspolicyd 校验陷阱，与已知「ad-hoc 签名 TCC 失效」同族）**：
->   `swiftc` 原地覆盖 bin/ww-audio 后，新派生进程（graph-selftest/list）全部卡 U 态
+>   `swiftc` 原地覆盖 bin/sc-audio 后，新派生进程（graph-selftest/list）全部卡 U 态
 >   （uninterruptible，SIGKILL 无效），连带 chromium/python3 等多进程派生一并楔死；
->   已在跑的进程不受影响。**恢复手段：`codesign -f -s - bin/ww-audio` 重签名即解**（刷新
+>   已在跑的进程不受影响。**恢复手段：`codesign -f -s - bin/sc-audio` 重签名即解**（刷新
 >   校验记录）。建议 build:native 后统一补一步重签名；派生楔死时先怀疑签名校验而非代码回归
 >   （本次一度误判为测试/代码挂起）。
 >
@@ -499,7 +499,7 @@
 >   emit() 事件数精确吻合。根因：emit() 从音频 IOProc / mixLoop 线程调 JSONSerialization，
 >   这些线程无 autorelease pool，Foundation 临时对象永久滞留。修复：emit 内包 autoreleasepool；
 >   重编译后 4 分钟 +52KB（原 +11MB/5min，~200 倍改善）。
-> - **修复：\`wavway dsp-test\` 双重失效**。命令表键 dspTest(驼峰) 与调度查找 'dsp-test'(kebab)
+> - **修复：\`sonicanvas dsp-test\` 双重失效**。命令表键 dspTest(驼峰) 与调度查找 'dsp-test'(kebab)
 >   不匹配 —— 命令从未可达（README/帮助均写它）；修好后暴露断言读错计量总线（device=处理前，
 >   应读 output=处理后），滤波抑制/静音归零两条检查自始未真正生效。现 5/5 过（3kHz 经 300Hz
 >   低通 -40dB、静音输出=0 首次被验证）。
@@ -533,7 +533,7 @@
 > - **改进：节点标题两行显示**（原单行省略号截断 "MacBook Pro Spe…"），端口 50% 定位天然适配高度变化。
 > - **改进：最近录音入口**。录音机节点新增文件夹按钮 → 弹层列 recordings 目录（新→旧 20 条，
 >   名称/时间/大小），点击行 Finder 定位；服务端 `GET /api/record/files` + `POST /api/record/reveal`
->   （路径穿越防护）。此前录音保存后只有 toast 一闪、文件深藏 `~/.wavway/recordings` 无法找回。
+>   （路径穿越防护）。此前录音保存后只有 toast 一闪、文件深藏 `~/.sonicanvas/recordings` 无法找回。
 > - **改进：节点拖拽边缘自动滚动**。指针停住在边缘也按帧持续滚动（rAF 循环），节点可拖出
 >   当前可视区、画布随之扩展（虚拟上限 12000×9000）—— 此前节点被钳制在视口内放不下。
 > - **重构：连线渲染改 retained-mode EdgePool**（不一样的内设计）。按 key 复用 `<g>` 只更新
@@ -629,22 +629,22 @@
 >
 > **v9.1 落地（用户反馈轮）**：
 > - **修复：应用节点电平条不动（严重）**。根因在 b0c90cc 引入的被动电平巡检 `managePassiveMeters`：
->   tap 聚合设备（wavway 自建、正在 IO）被当成"被外部使用的输入设备"，巡检在同一聚合上再开只读
+>   tap 聚合设备（sonicanvas 自建、正在 IO）被当成"被外部使用的输入设备"，巡检在同一聚合上再开只读
 >   IOProc，把 tap 的数据回调顶掉 —— tap 建立后 ~0.3s 起 IOProc 不再被调用（应用照常发声、电平恒 0、
->   一次性 tap 命令正常，极具迷惑性）。修复：被动电平跳过本核 capture/tap 已占用设备与 `wavway*`
->   私有聚合（`ww-audio.swift managePassiveMeters`）。诊断手段：IOProc 回调计数 + ring 水位临时日志。
+>   一次性 tap 命令正常，极具迷惑性）。修复：被动电平跳过本核 capture/tap 已占用设备与 `sonicanvas*`
+>   私有聚合（`sc-audio.swift managePassiveMeters`）。诊断手段：IOProc 回调计数 + ring 水位临时日志。
 > - tap 因 mute/pid 变化重建时，停止后留 250ms 拆除缓冲再重建（coreaudiod 异步拆除的竞态余量）。
 > - 偏好默认值对齐：服务端空值不再反向覆盖客户端（flowAnim/meters/autoOnboard 默认 true）——
 >   此前 `/api/preferences` 默认全 false，会把 GUI 的电平条/动画关掉（"电平看不到变化"的另一成因）。
 > - **删除保护**：新增偏好 `allowDeleteActive`（默认关）——正在播放/录音的应用、使用中的设备节点
 >   不可删（服务端 400 + 提示"正在播放/录音，不能删除"），开启后放行（`assertNodeDeletable`）。
 > - **点击连线不再出现大矩形框**：`.flow-hit` 命中区 focus 不着色（选中反馈只加粗可见线条）。
-> - 文案：权限提示简化为「权限授予给 Wavway」「按应用捕获声音所需」；「连线流动动画」→「流动动画」；
+> - 文案：权限提示简化为「权限授予给 Sonicanvas」「按应用捕获声音所需」；「连线流动动画」→「流动动画」；
 >   添加弹层应用 tab 去掉整段说明文本，只留轻量"想要捕获全部系统声音？"入口行（`.pop-sys`）。
 >
 > **v9 落地（本文档驱动）**：
 > - ✅ 偏好下沉 daemon：`GET/PUT /api/preferences`（布尔白名单，随 config.json 持久化）+ SSE `preferences` 广播；
->   GUI 开关双写（本地 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 wavway 自身进程（#一2）
+>   GUI 开关双写（本地 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 sonicanvas 自身进程（#一2）
 > - ✅ GUI 自动化回归固化：`scripts/gui-test.mjs`（密闭 fake-helper daemon + Playwright 无头）+ `npm run test:gui`，
 >   33 项断言（主题/语言/音量行/连线/设置交互/偏好同步/无 JS 错误）+ 截图产出；debug-ui.mjs 标注为弹层冒烟（#一1/#二4）
 > - ✅ UI 错误上报：`POST /api/log`，doAction 捕获的异常 fire-and-forget 落 daemon.log（#一8）
@@ -677,7 +677,7 @@
 | 连线渲染耦合 | ✅ 连线对象化（type ∈ user/vsys/live + 行为表） |
 | 同 ref 重复建节点 | ✅ 引擎同 ref 唯一约束 |
 | 送音默认输入依赖 | ✅ 应用输入连线整体禁用（macOS 无注入 API） |
-| daemon 无宿主管理 | ✅（部分）Wavway.app 壳拉起/SIGTERM 收割 + 孤儿看门狗（`wavway-app.swift` / `main.js`）；v9 补静默退避重启 |
+| daemon 无宿主管理 | ✅（部分）Sonicanvas.app 壳拉起/SIGTERM 收割 + 孤儿看门狗（`sonicanvas-app.swift` / `main.js`）；v9 补静默退避重启 |
 | GUI 状态位冗余（daemon/实时核） | ✅ v7 header 只剩 生效/Profile 胶囊/设置，状态信息进「设置 → 关于」 |
 | GUI 无自动化测试（一1） | ✅ v9 `npm run test:gui`（密闭 daemon + Playwright，见文首） |
 | 设置仅 localStorage（一2） | ✅ v9 `/api/preferences` + SSE + AutoLife selfNode（见文首） |
@@ -699,15 +699,15 @@
    截图产出 `gui-test-screenshots/latest/`）。`debug-ui.mjs` 保留为弹层路径冒烟（定位见其头注释）。
 2. ~~**设置项仅客户端 localStorage**~~ ✅ v9：偏好下沉 daemon —— `GET/PUT /api/preferences`
    （布尔白名单 `flowAnim/meters/selfNode/autoOnboard`，随 config.json 持久化）+ SSE `preferences` 广播；
-   GUI 双写（本地缓存 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 wavway 自身进程
+   GUI 双写（本地缓存 + 服务端），多端即时同步；AutoLife 感知 selfNode，服务端过滤 sonicanvas 自身进程
    （`autolife.js` SELF_APP_RE，与 GUI 同源）。主题/语言仍为客户端观感（本地）。
-3. **被动输入电平的盲区**（`ww-audio.swift` passiveAccum）：无麦克风权限时输入是数字静音
+3. **被动输入电平的盲区**（`sc-audio.swift` passiveAccum）：无麦克风权限时输入是数字静音
    （rms=0），UI 无法区分「静音」与「没权限」；多 buffer 非交错输入只测首 buffer（罕见，可接受）。
    （设置 → 权限分区已展示麦克风授权状态，可作旁证；核内无法进一步区分 —— 平台限制。）
 4. **输出设备「被外部播放」电平是归因近似**（`web/app.js` computeTargets）：取画布应用 tap 电平
-   与 wavway 驱动电平的最大值——硬件输出流本身不可读（macOS 无输出侧旁路采集），不在画布的
+   与 sonicanvas 驱动电平的最大值——硬件输出流本身不可读（macOS 无输出侧旁路采集），不在画布的
    播放应用不计入。 tooltip 已注明，属平台限制。
-5. **RecordState 全量驻内存**（v5 遗留，`ww-audio.swift`）：环形缓冲流式写 WAV 仍值得做。（v9 未动）
+5. **RecordState 全量驻内存**（v5 遗留，`sc-audio.swift`）：环形缓冲流式写 WAV 仍值得做。（v9 未动）
 6. **ambientSweep 全量粒度**（v5 遗留）：被动电平管理挂在 sweep 里（每 500ms 全设备
    `DeviceIsRunningSomewhere` 查询），设备多时可按 devices.changed 差分驱动。（v9 未动）
 7. **分发身份**：ad-hoc 签名每次重编译 cdhash 变化 → TCC 授权全部失效需重弹（v7 反复踩）。
@@ -722,13 +722,13 @@
 10. ~~设备控制无批量接口~~ obsolete：v7 已把双向设备拆成输入/输出两个独立节点，各自一行控件，
     UI 不再有「一次拖动两连发」场景。
 11. `devices.changed` 全量事件（v5 遗留；被动电平使设备表消费方又多一个）。
-12. ~~daemon 崩溃自愈~~ ✅ v9：壳静默退避重启（`wavway-app.swift daemonExited`）——
+12. ~~daemon 崩溃自愈~~ ✅ v9：壳静默退避重启（`sonicanvas-app.swift daemonExited`）——
     意外退出后 1s..5s 逐次重启共 5 次，daemon 就绪即清零计数；连续 5 次失败才弹窗交用户决定。
     GUI 侧 SSE 断线重连（hello → loadAll）自动恢复界面，无需状态点。
 
 ## 二、可简化的代码
 
-1. **`ww-audio` 一次性 CLI 模式仍多**（v5 遗留）：`capture/play/loop/tap/vol/fmt/default*`
+1. **`sc-audio` 一次性 CLI 模式仍多**（v5 遗留）：`capture/play/loop/tap/vol/fmt/default*`
    与核协议重叠；`tap-permission` 是新常驻成员（权限专用）。（v9 未动）
 2. ~~**`add-device` 的 `cap:'both'` 路径成死代码**~~ ✅ v9 已删除（`web/app.js`），
    连带 `toast.addBoth` 词典键；服务端 POST nodes API 保持兼容不受影响。
@@ -752,7 +752,7 @@
 1. **TCC 系统音频录制三坑**（实测 macOS 15，已全部绕过并写入 architecture.md §6）：
    - Info.plist 必须有隐藏键 `NSAudioCaptureUsageDescription`（Xcode 下拉没有）；
    - 请求进程需有效签名身份——裸 helper（InvalidCode）的 TCCAccessRequest 被 tccd 静默吞掉，
-     .app 内走壳进程消息桥（WKWebView `wavwayShell`）；
+     .app 内走壳进程消息桥（WKWebView `sonicanvasShell`）；
    - 无消费者的 tap 会被 coreaudiod 回收，弹窗随之消失——须聚合 auto-start + IOProc 激活。
 2. **ad-hoc 签名的 TCC 失效**：重编译即换 cdhash，麦克风/系统音频录制授权全部重来
    （v7 调试期间反复发生）；终端开发模式归责 Terminal 不受影响。

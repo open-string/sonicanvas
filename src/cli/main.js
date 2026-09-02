@@ -93,13 +93,13 @@ function errExit(err) {
   process.exit(1);
 }
 
-/** .app 首启迁移：打包应用的数据目录是 ~/Library/Application Support/wavway，
- *  若其为空且旧位置 ~/.wavway 有配置，则复制一份过来（仅一次，两目录之后各自独立）。 */
+/** .app 首启迁移：打包应用的数据目录是 ~/Library/Application Support/sonicanvas，
+ *  若其为空且旧位置 ~/.sonicanvas 有配置，则复制一份过来（仅一次，两目录之后各自独立）。 */
 function migrateLegacyHome(home) {
   try {
-    if (!home || home === join(homedir(), '.wavway')) return;
+    if (!home || home === join(homedir(), '.sonicanvas')) return;
     const dst = join(home, 'config.json');
-    const src = join(homedir(), '.wavway', 'config.json');
+    const src = join(homedir(), '.sonicanvas', 'config.json');
     if (!existsSync(dst) && existsSync(src)) {
       mkdirSync(home, { recursive: true });
       copyFileSync(src, dst);
@@ -137,14 +137,14 @@ async function parseNodeRef(profile, ref) {
 }
 
 function helperPath() {
-  if (process.env.WAVWAY_AUDIO_HELPER) return process.env.WAVWAY_AUDIO_HELPER;
-  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'ww-audio');
+  if (process.env.SONICANVAS_AUDIO_HELPER) return process.env.SONICANVAS_AUDIO_HELPER;
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'sc-audio');
   return existsSync(bin) ? bin : null;
 }
 
-/** DSP 自检只认真实 Swift 二进制（WAVWAY_AUDIO_HELPER 可能是测试桩）。 */
+/** DSP 自检只认真实 Swift 二进制（SONICANVAS_AUDIO_HELPER 可能是测试桩）。 */
 function nativePath() {
-  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'ww-audio');
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'sc-audio');
   return existsSync(bin) ? bin : null;
 }
 
@@ -156,9 +156,9 @@ function dirname(p) {
 
 const commands = {
   help() {
-    console.log(`wavway — profile 型音频路由工作室（web GUI + CLI）
+    console.log(`sonicanvas — profile 型音频路由工作室（web GUI + CLI）
 
-usage: wavway <command> [args] [flags]
+usage: sonicanvas <command> [args] [flags]
 
 daemon:
   serve [--port N] [--host H] [--home DIR] [--no-open]   start daemon + web GUI
@@ -197,14 +197,14 @@ hardware & audio tools:
   doctor                   full end-to-end self test
 
 <profile> 匹配 id/前缀/名称；<node> 匹配 id/前缀/序号/名称；:ch 为 1 起始声道号。
-Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
+Environment: SONICANVAS_URL (default ${DEFAULT_URL}), SONICANVAS_HOME (config dir).`);
   },
 
   async serve({ flags }) {
-    const port = Number(flags.port || process.env.WAVWAY_PORT || 7788);
+    const port = Number(flags.port || process.env.SONICANVAS_PORT || 7788);
     const host = flags.host || '127.0.0.1';
-    // 默认落到 ~/.wavway（否则引擎无存储：不加载也不持久化配置）
-    const home = flags.home || process.env.WAVWAY_HOME || join(homedir(), '.wavway');
+    // 默认落到 ~/.sonicanvas（否则引擎无存储：不加载也不持久化配置）
+    const home = flags.home || process.env.SONICANVAS_HOME || join(homedir(), '.sonicanvas');
     migrateLegacyHome(home);
     const webRoot = new URL('../../web/', import.meta.url).pathname;
     const { url, engine, hardware, server } = await startServer({
@@ -214,14 +214,14 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       webRoot,
       useHardware: !flags['no-hardware'],
     });
-    console.log(`wavway daemon listening on ${url}`);
-    console.log(`web GUI: ${url}/   (config: ${home || '~/.wavway'})`);
+    console.log(`sonicanvas daemon listening on ${url}`);
+    console.log(`web GUI: ${url}/   (config: ${home || '~/.sonicanvas'})`);
     if (hardware) {
       const st = hardware.status();
       console.log(`audio core: running — ${st.coreaudioDevices.length} CoreAudio device(s)`);
-      console.log('提示: 内置麦克风需在 系统设置 → 隐私与安全性 → 麦克风 中授权 ww-audio / 终端');
+      console.log('提示: 内置麦克风需在 系统设置 → 隐私与安全性 → 麦克风 中授权 sc-audio / 终端');
     } else {
-      console.log('audio core: unavailable (bin/ww-audio missing — 仅配置模式，无实时音频)');
+      console.log('audio core: unavailable (bin/sc-audio missing — 仅配置模式，无实时音频)');
     }
     console.log('press Ctrl-C to stop');
     if (flags.open !== false && !flags['no-open'] && process.platform === 'darwin') {
@@ -234,9 +234,9 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
-    // 被 .app 壳托管（WAVWAY_SUPERVISED=1）时：壳若被强杀（SIGKILL）本进程会变孤儿，
+    // 被 .app 壳托管（SONICANVAS_SUPERVISED=1）时：壳若被强杀（SIGKILL）本进程会变孤儿，
     // ppid 变 1 —— 轮询自退，避免遗留孤儿 daemon 与音频核。
-    if (process.env.WAVWAY_SUPERVISED === '1') {
+    if (process.env.SONICANVAS_SUPERVISED === '1') {
       const orphanWatch = setInterval(() => {
         if (process.ppid === 1) shutdown();
       }, 3000);
@@ -263,44 +263,44 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
       const profiles = snap.profiles ?? [];
       const activeId = snap.meta?.activeProfileId ?? null;
       if (flags.json) return console.log(JSON.stringify(profiles, null, 2));
-      if (!profiles.length) return console.log('no profiles — create one with: wavway profile create <name>');
+      if (!profiles.length) return console.log('no profiles — create one with: sonicanvas profile create <name>');
       console.log(table([['ID', 'NAME', 'ACTIVE', 'NODES', 'EDGES'], ...profiles.map((p) => [p.id, p.name, p.id === activeId ? '●' : '', p.nodes.length, p.edges.length])]));
     },
     async create({ words, flags }) {
       const [name] = words;
-      if (!name) throw new Error('usage: wavway profile create <name>');
+      if (!name) throw new Error('usage: sonicanvas profile create <name>');
       const p = await api('/api/profiles', { method: 'POST', body: { name } });
       if (flags.json) return console.log(JSON.stringify(p, null, 2));
       console.log(`created ${p.name} id=${p.id}`);
     },
     async info({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway profile info <profile>');
+      if (!key) throw new Error('usage: sonicanvas profile info <profile>');
       const p = await api(`/api/profiles/${encodeURIComponent(key)}`);
       if (flags.json) return console.log(JSON.stringify(p, null, 2));
       printProfile(p);
     },
     async rename({ words }) {
       const [key, name] = words;
-      if (!key || !name) throw new Error('usage: wavway profile rename <profile> <new-name>');
+      if (!key || !name) throw new Error('usage: sonicanvas profile rename <profile> <new-name>');
       const p = await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { name } });
       console.log(`renamed to ${p.name}`);
     },
     async on({ words }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway profile on <profile>');
+      if (!key) throw new Error('usage: sonicanvas profile on <profile>');
       const p = await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { active: true } });
       console.log(`profile 生效中（全局唯一）: ${p.name}`);
     },
     async off({ words }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway profile off <profile>');
+      if (!key) throw new Error('usage: sonicanvas profile off <profile>');
       await api(`/api/profiles/${encodeURIComponent(key)}`, { method: 'PATCH', body: { active: false } });
       console.log('profile 已停止生效（系统路由恢复原状）');
     },
     async rm({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway profile rm <profile> [-y]');
+      if (!key) throw new Error('usage: sonicanvas profile rm <profile> [-y]');
       if (!flags.y) {
         const p = await api(`/api/profiles/${encodeURIComponent(key)}`);
         console.log(`about to delete "${p.name}" — pass -y to confirm`);
@@ -314,14 +314,14 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   node: {
     async list({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway node list <profile>');
+      if (!key) throw new Error('usage: sonicanvas node list <profile>');
       const p = await api(`/api/profiles/${encodeURIComponent(key)}`);
       if (flags.json) return console.log(JSON.stringify(p.nodes, null, 2));
       printProfile(p);
     },
     async add({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--recorder|--tone|--to <hw>)');
+      if (!key) throw new Error('usage: sonicanvas node add <profile> (--input <hw>|--app <name>|--mixer|--filter|--recorder|--tone|--to <hw>)');
       let body = {};
       if (flags.input) {
         const hw = await resolvePhysicalInput(flags.input);
@@ -344,12 +344,12 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
         if (flags.amp !== undefined) body.amp = Number(flags.amp);
         if (flags.on) body.on = true;
       } else if (flags.plugin) {
-        // 按名称/厂商/id 子串从插件目录解析（wavway plugins 查看全表）
+        // 按名称/厂商/id 子串从插件目录解析（sonicanvas plugins 查看全表）
         const q = String(flags.plugin).toLowerCase();
         const res = await api('/api/plugins');
         const usable = (res.plugins || []).filter((p) => (p.inChannels ?? 0) > 0 && (p.outChannels ?? 0) > 0);
         const hit = usable.filter((p) => `${p.name} ${p.vendor} ${p.id}`.toLowerCase().includes(q));
-        if (!hit.length) throw new Error(`未找到匹配「${flags.plugin}」的 CLAP 插件（wavway plugins 查看目录）`);
+        if (!hit.length) throw new Error(`未找到匹配「${flags.plugin}」的 CLAP 插件（sonicanvas plugins 查看目录）`);
         if (hit.length > 1) throw new Error(`匹配到 ${hit.length} 个插件，请更精确：\n${hit.map((p) => `  ${p.name} (${p.id})`).join('\n')}`);
         body = { kind: 'plugin', plugin: hit[0], pluginParams: Object.fromEntries((hit[0].params || []).map((pp) => [String(pp.id), pp.default])) };
       } else if (flags.to) {
@@ -367,7 +367,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     },
     async set({ words, flags }) {
       const [key, nodeKey] = words;
-      if (!key || !nodeKey) throw new Error('usage: wavway node set <profile> <node> [--volume] [--mute|--unmute] ...');
+      if (!key || !nodeKey) throw new Error('usage: sonicanvas node set <profile> <node> [--volume] [--mute|--unmute] ...');
       const body = {};
       if (flags.volume !== undefined) body.volume = Number(flags.volume);
       if (flags.mute) body.muted = true;
@@ -395,7 +395,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     },
     async rm({ words }) {
       const [key, nodeKey] = words;
-      if (!key || !nodeKey) throw new Error('usage: wavway node rm <profile> <node>');
+      if (!key || !nodeKey) throw new Error('usage: sonicanvas node rm <profile> <node>');
       await api(`/api/profiles/${encodeURIComponent(key)}/nodes/${encodeURIComponent(nodeKey)}`, { method: 'DELETE' });
       console.log('node removed (related edges dropped)');
     },
@@ -403,7 +403,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
   async connect({ words }) {
     const [key, fromRef, toRef] = words;
-    if (!key || !fromRef || !toRef) throw new Error('usage: wavway connect <profile> <fromNode[:ch]> <toNode[:ch]>');
+    if (!key || !fromRef || !toRef) throw new Error('usage: sonicanvas connect <profile> <fromNode[:ch]> <toNode[:ch]>');
     const p = await api(`/api/profiles/${encodeURIComponent(key)}`);
     const from = await parseNodeRef(p, fromRef);
     const to = await parseNodeRef(p, toRef);
@@ -430,7 +430,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
   async disconnect({ words }) {
     const [key, fromRef, toRef] = words;
-    if (!key || !fromRef || !toRef) throw new Error('usage: wavway disconnect <profile> <fromNode[:ch]> <toNode[:ch]>');
+    if (!key || !fromRef || !toRef) throw new Error('usage: sonicanvas disconnect <profile> <fromNode[:ch]> <toNode[:ch]>');
     const p = await api(`/api/profiles/${encodeURIComponent(key)}`);
     const from = await parseNodeRef(p, fromRef);
     const to = await parseNodeRef(p, toRef);
@@ -454,7 +454,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     for (const d of phys.outputs) console.log(`  ${d.id.padEnd(24)} ${d.name}${d.virtual ? '  [virtual]' : ''}${d.hwId !== undefined ? `  (coreaudio ${d.hwId})` : ''}`);
   },
 
-  /** CLAP 插件目录（wavway plugins [--refresh] [--json] [filter]）。 */
+  /** CLAP 插件目录（sonicanvas plugins [--refresh] [--json] [filter]）。 */
   async plugins({ flags, words }) {
     const res = await api(`/api/plugins${flags.refresh ? '?refresh=1' : ''}`);
     if (flags.json) return console.log(JSON.stringify(res, null, 2));
@@ -490,15 +490,15 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
     console.log(`  环回设备: ${res.loopback.name} (系统默认输出已切换)`);
     if (res.previousOutput) console.log(`  原输出(已记住): ${res.previousOutput.name}`);
     if (res.wired) console.log(`  已接线: 系统音频 -> ${res.wired.output ? '原输出设备' : '（未找到原输出）'}`);
-    else console.log('  提示: 传入 profile 名可自动接线，如 wavway sysroute "My Profile"');
-    console.log('  恢复: wavway sysroute --off');
+    else console.log('  提示: 传入 profile 名可自动接线，如 sonicanvas sysroute "My Profile"');
+    console.log('  恢复: sonicanvas sysroute --off');
   },
 
   async hardware({ flags }) {
     const status = await api('/api/hardware');
     if (flags.json) return console.log(JSON.stringify(status, null, 2));
     if (!status.available) {
-      console.log('audio core: 不可用（bin/ww-audio 缺失 — 仅配置模式）');
+      console.log('audio core: 不可用（bin/sc-audio 缺失 — 仅配置模式）');
       return;
     }
     console.log(`mode: ${status.mode}   rate: ${status.rate || '-'}   coreaudio devices: ${status.coreaudioDevices.length}`);
@@ -596,7 +596,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   debug: {
     async tone({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway debug tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]');
+      if (!key) throw new Error('usage: sonicanvas debug tone <profile> [--freq 440] [--ms 1000] [--amp 0.9]');
       const res = await api('/api/audio/tone', {
         method: 'POST',
         body: {
@@ -611,7 +611,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
     async tap({ words, flags }) {
       const [key] = words;
-      if (!key) throw new Error('usage: wavway debug tap <profile> [--json]');
+      if (!key) throw new Error('usage: sonicanvas debug tap <profile> [--json]');
       const tap = await api(`/api/audio/tap/${encodeURIComponent(key)}`);
       if (flags.json) return console.log(JSON.stringify(tap, null, 2));
       console.log(`profile: ${key}`);
@@ -622,12 +622,12 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
     async record({ words, flags }) {
       const [key, nodeKey] = words;
-      if (!key || !nodeKey) throw new Error('usage: wavway debug record <profile> <recorderNode> [--ms 3000] [-o out.wav]');
+      if (!key || !nodeKey) throw new Error('usage: sonicanvas debug record <profile> <recorderNode> [--ms 3000] [-o out.wav]');
       const ms = Number(flags.ms || 3000);
       const started = await api('/api/record/start', { method: 'POST', body: { nodeId: nodeKey } });
       console.log(`recording ${started.channels}ch from node ${started.nodeId} for ${ms}ms…`);
       await new Promise((r) => setTimeout(r, ms));
-      const file = flags.o || flags.out || `wavway-${Date.now()}.wav`;
+      const file = flags.o || flags.out || `sonicanvas-${Date.now()}.wav`;
       const res = await api('/api/record/stop', { method: 'POST', body: { nodeId: started.nodeId, file } });
       if (flags.json) return console.log(JSON.stringify({ ...res, wav: res.wav }, null, 2));
       if (!res.wav) throw new Error('no WAV written (pass -o <file>)');
@@ -638,7 +638,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
   /** Swift 核进程内图执行自检：验证真实 DSP（不经过 JS）。 */
   async 'dsp-test'() {
     const helper = nativePath();
-    if (!helper) throw new Error('bin/ww-audio missing — run scripts/build-native / npm run build:native');
+    if (!helper) throw new Error('bin/sc-audio missing — run scripts/build-native / npm run build:native');
     const run = (graph) =>
       new Promise((resolve, reject) => {
         const proc = spawn(helper, ['graph-selftest'], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -780,7 +780,7 @@ Environment: WAVWAY_URL (default ${DEFAULT_URL}), WAVWAY_HOME (config dir).`);
 
     allOk &= await check('DSP selftest (Swift core, in-process)', async () => {
       const helper = nativePath();
-      if (!helper) return 'skipped (no bin/ww-audio)';
+      if (!helper) return 'skipped (no bin/sc-audio)';
       const { spawnSync } = await import('node:child_process');
       const res = spawnSync(helper, ['graph-selftest'], {
         input: JSON.stringify({
@@ -897,7 +897,7 @@ export async function run(argv) {
   return handler({ words: words.slice(1), flags });
 }
 
-if (process.argv[1] && process.argv[1].endsWith('wavway.js')) {
+if (process.argv[1] && process.argv[1].endsWith('sonicanvas.js')) {
   run(process.argv.slice(2)).catch((err) => {
     if (err instanceof ApiError) errExit(err);
     console.error(err.stack || err);

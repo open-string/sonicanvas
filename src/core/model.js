@@ -20,7 +20,7 @@ export const KIND_TYPE = {
   midi: 'source', // MIDI 源：无音频端口，1 个 MIDI 输出端口（连乐器插件）
   player: 'source', // 文件播放器（wav/mp3/m4a/flac… CoreAudio 可解码的都行）
   seq: 'source', // 步进音序器：无音频端口，1 个 MIDI 输出端口（音频时钟驱动）
-  midiout: 'output', // MIDI 输出：wavway 虚拟源（其他 App 可见）或硬件 destination；无音频端口
+  midiout: 'output', // MIDI 输出：sonicanvas 虚拟源（其他 App 可见）或硬件 destination；无音频端口
   mixer: 'processor',
   filter: 'processor',
   recorder: 'processor',
@@ -153,7 +153,7 @@ export function createNode(spec = {}) {
     ref = typeof dev === 'string' ? { id: dev, name: spec.name || dev } : { id: dev.id, name: dev.name };
   } else if (kind === 'soundcard') {
     // 双向声卡（虚拟环回等）：ref.id = 设备基础 slug（无 _in/_out 后缀）；
-    // wavway 管理的虚拟声卡带稳定 uid（驱动重配/核重启后按 uid 重联）。
+    // sonicanvas 管理的虚拟声卡带稳定 uid（驱动重配/核重启后按 uid 重联）。
     const dev = spec.device || spec.ref;
     if (!dev) throw new Error('soundcard node requires a device (id or name)');
     ref = typeof dev === 'string' ? { id: dev, name: spec.name || dev } : { id: dev.id, name: dev.name };
@@ -163,7 +163,7 @@ export function createNode(spec = {}) {
     const app = spec.app || spec.ref?.name || spec.name;
     if (!app) throw new Error('application node requires an app name');
     ref = { id: `app:${app}`, name: app };
-    // 红色系统连线（应用原声）静音开关；节点静音只影响 wavway 路由副本
+    // 红色系统连线（应用原声）静音开关；节点静音只影响 sonicanvas 路由副本
     if (spec.muteOriginal !== undefined) ref.muteOriginal = !!spec.muteOriginal;
   } else if (kind === 'system') {
     ref = spec.ref && spec.ref.id ? { ...spec.ref } : { id: 'system', name: '系统音频' };
@@ -178,10 +178,10 @@ export function createNode(spec = {}) {
     const f = spec.file ? String(spec.file) : null;
     ref = { id: 'player', name: spec.name || (f ? f.split('/').pop() : KIND_LABEL.player) };
   } else if (kind === 'midiout') {
-    // MIDI 输出：virtual = wavway 对外虚拟源（DAW 的输入列表可见）；否则 destination uniqueID
+    // MIDI 输出：virtual = sonicanvas 对外虚拟源（DAW 的输入列表可见）；否则 destination uniqueID
     const dev = spec.device || spec.ref;
     if (spec.virtual === true || dev?.id === 'virtual' || dev?.virtual === true) {
-      ref = { id: 'virtual', name: spec.name || dev?.name || 'wavway MIDI 输出', virtual: true };
+      ref = { id: 'virtual', name: spec.name || dev?.name || 'sonicanvas MIDI 输出', virtual: true };
     } else {
       if (!dev || dev.id === undefined || dev.id === null) throw new Error('midiout node requires a device {id, name} or virtual:true');
       ref = { id: String(dev.id), name: dev.name || String(dev.id) };
@@ -375,6 +375,6 @@ export function deriveBlockPorts(nodes, edges) {
   return { inputs: inputs.slice(0, 8), outputs: outputs.slice(0, 8), midiIns };
 }
 
-/* v1/v2 → v3 迁移已移至 src/core/legacy-migrate.js（一次性工具 wavway migrate-config；
+/* v1/v2 → v3 迁移已移至 src/core/legacy-migrate.js（一次性工具 sonicanvas migrate-config；
  * 运行时只加载当前版本，旧格式在引擎构造时报错指路）。 */
 

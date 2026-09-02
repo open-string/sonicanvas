@@ -8,7 +8,7 @@ import { startServer } from '../src/api/server.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HELPER = [process.execPath, join(HERE, 'fixtures', 'fake-audio-helper.mjs')];
-const FAKE_DEFAULT_FILE = join(tmpdir(), 'ww-fake-default-output');
+const FAKE_DEFAULT_FILE = join(tmpdir(), 'sc-fake-default-output');
 
 let server;
 let base;
@@ -27,10 +27,10 @@ async function api(method, path, body) {
 }
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-sys-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-sys-'));
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
-  process.env.WAVWAY_AUDIO_HELPER = wrapper;
+  process.env.SONICANVAS_AUDIO_HELPER = wrapper;
   writeFileSync(FAKE_DEFAULT_FILE, '51'); // default output = Fake Speakers
   ({ server, url: base, engine } = await startServer({ port: 0, home, helperCmd: HELPER, webRoot: join(home, 'noweb'), autolife: false }));
 });
@@ -44,14 +44,14 @@ after(async () => {
 test('sysroute on: 切换环回并自动接线（system 源 + 原输出 + 声道连线）', async () => {
   const p = await api('POST', '/api/profiles', { name: 'Sys Route' });
   const res = await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
-  assert.equal(res.loopback.name, 'WavwayVA Fake Card', '优先选择 wavway 虚拟声卡（uid 前缀）作为环回');
+  assert.equal(res.loopback.name, 'SonicanvasVA Fake Card', '优先选择 sonicanvas 虚拟声卡（uid 前缀）作为环回');
   assert.ok(res.previousOutput && res.previousOutput.name === 'Fake Speakers');
   assert.equal(readFileSync(FAKE_DEFAULT_FILE, 'utf8').trim(), '53', '默认输出已切到环回 (53)');
 
   const after = await api('GET', `/api/profiles/${p.id}`);
   const sys = after.nodes.find((n) => n.kind === 'system');
   assert.ok(sys, 'system 源节点已创建');
-  assert.equal(sys.ref.id, 'hw_wavwayva_fake_card_in');
+  assert.equal(sys.ref.id, 'hw_sonicanvasva_fake_card_in');
   const out = after.nodes.find((n) => n.kind === 'device');
   assert.ok(out && out.ref.id === 'hw_fake_speakers_out', '原输出已加入输出列');
   // 声道级直连：system out ch → 输出 in ch
@@ -66,7 +66,7 @@ test('sysroute on: 切换环回并自动接线（system 源 + 原输出 + 声道
   const status = await api('GET', '/api/system-audio');
   assert.equal(status.supported, true);
   assert.equal(status.active, true);
-  assert.equal(status.currentDefaultOutput.name, 'WavwayVA Fake Card');
+  assert.equal(status.currentDefaultOutput.name, 'SonicanvasVA Fake Card');
 
   // sysroute on(带 profile) 同时激活该 Profile（全局唯一生效）
   const snap = await api('GET', '/api/profiles');
@@ -115,11 +115,11 @@ test('sysroute 收敛：无环回卡但自研驱动在场 → on 自动创建专
     available: true,
     devices: [{ id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 }],
     findLoopbackDevice() {
-      return this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) || null;
+      return this.devices.find((d) => d.inputs > 0 && d.outputs > 0 && typeof d.uid === 'string' && d.uid.startsWith('SonicanvasVA_')) || null;
     },
     async vaList() { return created.map((c) => ({ ...c })); },
     async vaCreate({ name, channels }) {
-      const card = { uid: 'WavwayVA_TESTUID0001_UID', name, channels, id: 99 };
+      const card = { uid: 'SonicanvasVA_TESTUID0001_UID', name, channels, id: 99 };
       created.push(card);
       this.devices.push({ id: 99, name, inputs: channels, outputs: channels, virtual: true, uid: card.uid });
       return card;
@@ -132,12 +132,12 @@ test('sysroute 收敛：无环回卡但自研驱动在场 → on 自动创建专
   const status0 = await serverMod.__systemAudioStatus(engine, hardware);
   assert.equal(status0.supported, true, '驱动在场即支持（无环回卡也可建）');
   const res = await serverMod.__systemAudioOn(engine, hardware, {});
-  assert.equal(res.loopback.name, 'Wavway System Audio', '自动创建专用 2ch 卡作为环回');
+  assert.equal(res.loopback.name, 'Sonicanvas System Audio', '自动创建专用 2ch 卡作为环回');
   assert.equal(res.loopback.id, 99, '返回 HAL 设备 id');
   assert.equal(hardware.defaultSet, 99, '默认输出已切到新卡');
-  // 幂等：再次 on 复用同一张卡（WavwayVA uid 命中 findLoopbackDevice 第一优先级）
+  // 幂等：再次 on 复用同一张卡（SonicanvasVA uid 命中 findLoopbackDevice 第一优先级）
   const res2 = await serverMod.__systemAudioOn(engine, hardware, {});
-  assert.equal(res2.loopback.name, 'Wavway System Audio');
+  assert.equal(res2.loopback.name, 'Sonicanvas System Audio');
   assert.equal(created.length, 1, '复用既有卡，不重复创建');
 });
 
@@ -149,12 +149,12 @@ test('sysroute off: previous 丢失且默认滞留环回 → 兜底恢复物理�
     devices: [
       { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 },
       { id: 52, name: 'BlackHole Fake', inputs: 2, outputs: 2 },
-      { id: 53, name: 'WavwayVA Fake Card', inputs: 2, outputs: 2, uid: 'WavwayVA_X' },
+      { id: 53, name: 'SonicanvasVA Fake Card', inputs: 2, outputs: 2, uid: 'SonicanvasVA_X' },
     ],
     findLoopbackDevice() {
-      return this.devices.find((d) => typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) || null;
+      return this.devices.find((d) => typeof d.uid === 'string' && d.uid.startsWith('SonicanvasVA_')) || null;
     },
-    async getSystemDefaultOutput() { return { id: 53, name: 'WavwayVA Fake Card' }; },
+    async getSystemDefaultOutput() { return { id: 53, name: 'SonicanvasVA Fake Card' }; },
     async setSystemDefaultOutput(id) { this.defaultSet = id; return true; },
     async setDeviceControl() {},
   };
@@ -173,10 +173,10 @@ test('sysroute off: previous 在场 → 直接恢复 previous（不走兜底）'
     available: true,
     devices: [
       { id: 51, name: 'Fake Speakers', inputs: 0, outputs: 2 },
-      { id: 53, name: 'WavwayVA Fake Card', inputs: 2, outputs: 2, uid: 'WavwayVA_X' },
+      { id: 53, name: 'SonicanvasVA Fake Card', inputs: 2, outputs: 2, uid: 'SonicanvasVA_X' },
     ],
     findLoopbackDevice() {
-      return this.devices.find((d) => typeof d.uid === 'string' && d.uid.startsWith('WavwayVA_')) || null;
+      return this.devices.find((d) => typeof d.uid === 'string' && d.uid.startsWith('SonicanvasVA_')) || null;
     },
     async getSystemDefaultOutput() { return { id: 51, name: 'Fake Speakers' }; },
     async setSystemDefaultOutput(id) { calls.push(id); return true; },

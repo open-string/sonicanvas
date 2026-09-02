@@ -1,4 +1,4 @@
-// make-icon — 渲染 wavway 应用图标（1024px PNG，CoreGraphics，无第三方依赖）
+// make-icon — 渲染 sonicanvas 应用图标（1024px PNG，CoreGraphics，无第三方依赖）
 // 用法：swiftc -O scripts/make-icon.swift -o /tmp/make-icon && /tmp/make-icon out.png
 // 样式与 GUI 品牌 favicon 一致：蓝底圆角方块 + 白色波形折线（微渐变提亮）。
 

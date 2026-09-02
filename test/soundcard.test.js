@@ -33,10 +33,10 @@ async function api(method, path, body) {
 }
 
 before(async () => {
-  home = mkdtempSync(join(tmpdir(), 'wavway-sc-'));
+  home = mkdtempSync(join(tmpdir(), 'sonicanvas-sc-'));
   const wrapper = join(home, 'fake-helper.sh');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${process.execPath} ${join(HERE, 'fixtures', 'fake-audio-helper.mjs')} "$@"\n`, { mode: 0o755 });
-  process.env.WAVWAY_AUDIO_HELPER = wrapper;
+  process.env.SONICANVAS_AUDIO_HELPER = wrapper;
   ({ server, url: base } = await startServer({
     port: 0, home, helperCmd: HELPER, webRoot: join(home, 'noweb'), autolife: false,
   }));
@@ -54,7 +54,7 @@ test('soundcard 节点：输入=输出=通道数端口，同 ref 唯一', async 
   const p = await api('POST', '/api/profiles', { name: 'SC Model' });
   const n = await api('POST', `/api/profiles/${p.id}/nodes`, {
     kind: 'soundcard',
-    device: { id: 'hw_wavwayva_fake_card', name: 'WavwayVA Fake Card', uid: 'WavwayVA_FAKEUID0001_UID' },
+    device: { id: 'hw_sonicanvasva_fake_card', name: 'SonicanvasVA Fake Card', uid: 'SonicanvasVA_FAKEUID0001_UID' },
     channels: 6,
   });
   assert.equal(n.type, 'soundcard');
@@ -62,11 +62,11 @@ test('soundcard 节点：输入=输出=通道数端口，同 ref 唯一', async 
   assert.equal(n.inChannels, 6);
   assert.equal(inPortCount(n), 6);
   assert.equal(outPortCount(n), 6);
-  assert.equal(n.ref.uid, 'WavwayVA_FAKEUID0001_UID');
+  assert.equal(n.ref.uid, 'SonicanvasVA_FAKEUID0001_UID');
   assert.equal(n.ref.virtual, true);
   // 同 ref 唯一
   await assert.rejects(
-    () => api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device: { id: 'hw_wavwayva_fake_card', name: 'dup' } }),
+    () => api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device: { id: 'hw_sonicanvasva_fake_card', name: 'dup' } }),
     /已存在/,
   );
   // 通道数 PATCH 同步两侧端口
@@ -88,7 +88,7 @@ test('模型层：soundcard 两侧端口数跟随通道数', () => {
 test('mapNativeDevices：虚拟双向设备单条进 cards（不再拆两行）', () => {
   const r = mapNativeDevices([
     { id: 50, name: 'Fake Mic', inputs: 2, outputs: 0 },
-    { id: 53, name: 'WavwayVA Fake Card', inputs: 6, outputs: 6, virtual: true, uid: 'WavwayVA_U_UID' },
+    { id: 53, name: 'SonicanvasVA Fake Card', inputs: 6, outputs: 6, virtual: true, uid: 'SonicanvasVA_U_UID' },
   ]);
   assert.equal(r.cards.length, 1);
   assert.equal(r.cards[0].kind, 'soundcard');
@@ -108,7 +108,7 @@ test('compileGraph：soundcard 节点同时建立采集端点与播放端点', a
   const p = await api('POST', '/api/profiles', { name: 'SC Compile', active: true });
   const card = await api('POST', `/api/profiles/${p.id}/nodes`, {
     kind: 'soundcard',
-    device: { id: 'hw_wavwayva_fake_card', name: 'WavwayVA Fake Card', uid: 'WavwayVA_FAKEUID0001_UID' },
+    device: { id: 'hw_sonicanvasva_fake_card', name: 'SonicanvasVA Fake Card', uid: 'SonicanvasVA_FAKEUID0001_UID' },
     channels: 6,
   });
   await new Promise((r) => setTimeout(r, 700));
@@ -127,7 +127,7 @@ test('compileGraph：soundcard 节点同时建立采集端点与播放端点', a
 test('POST /api/vdevices：创建 → 自动上画布 + physical.cards 出现', async () => {
   const p = await api('POST', '/api/profiles', { name: 'VD Create', active: true });
   const created = await api('POST', '/api/vdevices', { name: 'Meeting Loop', channels: 4 });
-  assert.ok(created.uid && created.uid.startsWith('WavwayVA_'));
+  assert.ok(created.uid && created.uid.startsWith('SonicanvasVA_'));
   assert.equal(created.channels, 4);
   assert.equal(created.profileId, p.id, '创建后自动加到生效 Profile 画布');
   const after = await api('GET', `/api/profiles/${p.id}`);
@@ -189,9 +189,9 @@ test('findCard：uid 优先解析（HAL id 变化后仍可联）', () => {
   const engine = new RoutingEngine({});
   const core = new AudioCore(engine, { helperCmd: HELPER });
   core.devices = [
-    { id: 77, name: '改名设备', inputs: 4, outputs: 4, virtual: true, uid: 'WavwayVA_STABLE_UID' },
+    { id: 77, name: '改名设备', inputs: 4, outputs: 4, virtual: true, uid: 'SonicanvasVA_STABLE_UID' },
   ];
-  const hit = core.findCard('hw_old_name', '旧名', 'WavwayVA_STABLE_UID');
+  const hit = core.findCard('hw_old_name', '旧名', 'SonicanvasVA_STABLE_UID');
   assert.ok(hit && hit.id === 77, '按 uid 找到设备（slug 已失效）');
   assert.equal(core.findCard('hw_nope', 'nope', null), null);
 });
@@ -199,7 +199,7 @@ test('findCard：uid 优先解析（HAL id 变化后仍可联）', () => {
 /* ---------------- 首启/新建默认画布（seed） ---------------- */
 
 test('首启引导：全新安装 → 默认画布（声卡+信号发生器+录音机+演示连线）并激活', async () => {
-  const h2 = mkdtempSync(join(tmpdir(), 'wavway-seed-'));
+  const h2 = mkdtempSync(join(tmpdir(), 'sonicanvas-seed-'));
   const s2 = await startServer({ port: 0, home: h2, helperCmd: HELPER, webRoot: join(h2, 'noweb'), autolife: false });
   try {
     const snap = await (await fetch(s2.url + '/api/profiles')).json();

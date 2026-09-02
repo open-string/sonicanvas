@@ -5,12 +5,12 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/* 真实 Swift DSP 密闭测试：bin/ww-audio graph-selftest 在进程内执行节点图
+/* 真实 Swift DSP 密闭测试：bin/sc-audio graph-selftest 在进程内执行节点图
  * （tone 源 → 连线 → mixer/filter/sink），输出各节点 RMS。
  * 不经过任何 JS 音频代码 —— JS 只是控制面。 */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const BIN = join(HERE, '..', 'bin', 'ww-audio');
+const BIN = join(HERE, '..', 'bin', 'sc-audio');
 const HAS_BIN = existsSync(BIN);
 
 function runGraph(graph) {
@@ -30,7 +30,7 @@ const wire = (a, ac, b, bc) => ({ from: { node: a, ch: ac }, to: { node: b, ch: 
 const dev = (m, key, bus) => m.devices?.[key]?.[bus]?.rms ?? 0;
 const devCh = (m, key, bus, c) => m.devices?.[key]?.[bus]?.ch?.[c] ?? 0;
 
-test('bin/ww-audio graph-selftest 可用', { skip: !HAS_BIN }, () => {
+test('bin/sc-audio graph-selftest 可用', { skip: !HAS_BIN }, () => {
   const m = runGraph({
     nodes: [src('s'), sink('o')],
     edges: [wire('s', 0, 'o', 0), wire('s', 1, 'o', 1)],

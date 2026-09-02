@@ -3,13 +3,13 @@ import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 /**
- * 权限（TCC）查询与请求 —— 一次性 `ww-audio` 子进程，不依赖常驻核生命周期。
+ * 权限（TCC）查询与请求 —— 一次性 `sc-audio` 子进程，不依赖常驻核生命周期。
  *
  *  mic          麦克风（kTCCServiceMicrophone，AVFoundation 查询/请求）
  *  audioCapture 系统音频录制（kTCCServiceAudioCapture，按应用捕获 Process Tap 所需；
  *               系统设置 → 隐私与安全性 → 屏幕与系统音频录制）
  *
- * 授权提示归责于 daemon 的宿主进程（Terminal / Wavway.app —— 从 .app 启动时即应用本体）。
+ * 授权提示归责于 daemon 的宿主进程（Terminal / Sonicanvas.app —— 从 .app 启动时即应用本体）。
  */
 
 const REQUEST_TIMEOUT_MS = 620_000; // TCC 弹窗等用户点击（tap-permission 轮询 600s + 余量）
@@ -125,7 +125,7 @@ export function createPerms(helperCmd, getCore = () => null) {
      *  （request-permission，另一条 TCC 归责路径，实测可弹窗成功）。
      *  helper 退出码≠0（被拒/超时）不抛错：返回 granted=false + 最新状态，让 GUI 走引导分支。 */
     async request(kind) {
-      if (!available) throw new Error('需要音频核（bin/ww-audio 缺失或未启动）');
+      if (!available) throw new Error('需要音频核（bin/sc-audio 缺失或未启动）');
       if (kind !== 'mic' && kind !== 'audioCapture') throw new Error('kind must be mic or audioCapture');
       // 同 kind 重复请求合并为一个；不同 kind 等在途请求落定再发起（此前直接复用在途
       // Promise —— mic 等待期间到达的 audioCapture 请求会拿到 mic 的结果且从不触发弹窗）

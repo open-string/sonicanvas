@@ -28,7 +28,7 @@ test('perms: 无 helper → available=false 且 status 全 unknown（不抛错�
 });
 
 test('perms: status() 走 helper 并解析 JSON；openSettings 白名单外抛错', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'wavway-perms-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sonicanvas-perms-'));
   try {
     const helper = makeFakeHelper(dir, 'helper.sh');
     const pm = createPerms([helper]);
@@ -43,7 +43,7 @@ test('perms: status() 走 helper 并解析 JSON；openSettings 白名单外抛�
 });
 
 test('perms: 核在线（getCore.ready）→ core.perms 进程内查询，零子进程', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'wavway-perms-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sonicanvas-perms-'));
   try {
     const helper = makeFakeHelper(dir, 'helper.sh');
     let coreCalls = 0;
@@ -58,7 +58,7 @@ test('perms: 核在线（getCore.ready）→ core.perms 进程内查询，零子
 });
 
 test('perms: 请求互斥 —— 同 kind 合并为一个在途；不同 kind 串行等待', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'wavway-perms-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sonicanvas-perms-'));
   try {
     const helper = makeFakeHelper(dir, 'helper.sh');
     const pm = createPerms([helper], () => null); // 无核 → 走 helper

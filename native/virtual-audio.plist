@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleExecutable</key>
-	<string>WavwayVirtualAudio</string>
+	<string>SonicanvasVirtualAudio</string>
 	<key>CFBundleIdentifier</key>
-	<string>audio.wavway.virtualaudio</string>
+	<string>audio.sonicanvas.virtualaudio</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>WavwayVirtualAudio</string>
+	<string>SonicanvasVirtualAudio</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
@@ -23,7 +23,7 @@
 	<key>CFPlugInFactories</key>
 	<dict>
 		<key>2E8C0F9A-6D5B-4A3E-9C7D-8B1F0A6E4C21</key>
-		<string>WavwayVA_Create</string>
+		<string>SonicanvasVA_Create</string>
 	</dict>
 	<key>CFPlugInTypes</key>
 	<dict>

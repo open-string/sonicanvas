@@ -31,7 +31,7 @@ const FAST_SYNC_PARAMS = new Set(['volume', 'muted', 'freq', 'amp', 'filterType'
 /**
  * 路由引擎 v4 —— 纯控制面。
  *
- * 所有 DSP（混音、滤波、录音、tone）都在 Swift 常驻核（ww-audio core）
+ * 所有 DSP（混音、滤波、录音、tone）都在 Swift 常驻核（sc-audio core）
  * 内执行；本类只负责：profile 图（节点 + 声道级连线）的事实源、
  * 校验（端口越界/成环/重复）、持久化与事件广播。
  *
@@ -744,7 +744,7 @@ export class RoutingEngine extends EventEmitter {
     return def;
   }
 
-  /** 导入 Block 定义（.wwblock JSON）：校验结构与 kinds，端口重推导（不信任外来端口表），
+  /** 导入 Block 定义（.scblock JSON）：校验结构与 kinds，端口重推导（不信任外来端口表），
    *  id 重生成、重名加序号。 */
   importBlockDef(spec = {}) {
     if (!spec || !Array.isArray(spec.nodes) || !Array.isArray(spec.edges)) {

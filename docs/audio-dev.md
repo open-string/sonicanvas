@@ -1,4 +1,4 @@
-# macOS 音频路由开发实录 — wavway 全程经验总结
+# macOS 音频路由开发实录 — sonicanvas 全程经验总结
 
 > 项目：用 Web GUI + CLI 对标专业音频路由工具的全部能力（虚拟设备、多源混音、按应用捕获、监听、录音）。
 > 形态演进：纯 Node 模拟引擎 → Swift CoreAudio 助手 + 逐流子进程 → **Node 控制面 + Swift 常驻实时核**。
@@ -44,7 +44,7 @@
 
 ### 2.2 权限归责（responsible process）
 
-- CLI 子进程的权限**归责于宿主**（Terminal → node → ww-audio 全记在 Terminal 名下）
+- CLI 子进程的权限**归责于宿主**（Terminal → node → sc-audio 全记在 Terminal 名下）
 - GUI app 无 `NSMicrophoneUsageDescription` → 子进程请求被**直接拒绝且不弹窗**；麦克风权限页**没有 "+"**（无法手动添加）
 - `NSSystemAudioUsageDescription` 是系统音频录制的弹窗前提；bundle 化 helper（`open` 启动）可弹窗，但授权落在 bundle 上，**直接执行 bundle 内二进制不继承**（归责仍宿主）
 - **实用解**：① daemon 固定从 Terminal 启动（一次性授权 Terminal 两条权限）；② AudioCap 移植的 TCC 私有 SPI（`dlopen TCC.framework` → `TCCAccessPreflight` / `TCCAccessRequest` + `kTCCServiceAudioCapture`）做检查与主动请求
@@ -64,7 +64,7 @@ AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, ...)
 
 ### 2.4 权限环境自动化：term-agent
 
-测试命令需要 Terminal 权限宿主 → 写了 FIFO 代理（`scripts/term-agent.sh`）：用户在 Terminal 启动一次，ZCode 通过 `echo "seq|cmd" > /tmp/wavway-agent.in` 远程执行并取回结果。**把"请用户粘贴命令"变成 API 调用**，调试节奏提升一个量级。
+测试命令需要 Terminal 权限宿主 → 写了 FIFO 代理（`scripts/term-agent.sh`）：用户在 Terminal 启动一次，ZCode 通过 `echo "seq|cmd" > /tmp/sonicanvas-agent.in` 远程执行并取回结果。**把"请用户粘贴命令"变成 API 调用**，调试节奏提升一个量级。
 
 ---
 
