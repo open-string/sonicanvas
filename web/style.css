@@ -311,7 +311,10 @@ input[type="range"]:disabled { opacity: 0.35; cursor: not-allowed; }
 
 /* ================= main / empty state ================= */
 
-#main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+/* workbench 行布局：画布 + 停靠式引导栏 —— HUD 不再悬浮画布之上（悬浮时 AutoLife
+   左泳道/平移/适配窗口都会把节点滑到 HUD 底下，停靠后遮挡结构性不存在） */
+#workbench { flex: 1; min-height: 0; display: flex; }
+#main { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; }
 
 .empty { margin: auto; max-width: 680px; padding: 40px; text-align: center; }
 .empty .big { font-size: 15px; font-weight: 650; color: var(--text); margin: 14px 0 6px; }
@@ -1308,12 +1311,15 @@ body.insp-open.mm-visible .fab { right: 480px; }
 .template-card .t-step.current-hint { color: var(--text-2); }
 .template-card .t-step.current-hint i { border-color: var(--accent); color: var(--accent); }
 
-/* 任务引导 HUD（左上角常驻；步骤按图状态自动打勾） */
+/* 任务引导 HUD（停靠画布左旁栏；步骤按图状态自动打勾）—— 从「左上角悬浮」改为
+   布局参与件：不覆盖画布坐标域，节点无论谁放置/怎么平移都不可能被盖住 */
 #goal-hud {
-  position: fixed; left: 16px; top: calc(var(--topbar-h) + 12px); z-index: 15;
+  flex: none; align-self: flex-start;
+  margin: 12px 0 12px 12px;
   width: 252px;
+  max-height: calc(100vh - var(--topbar-h) - 36px);
   background: var(--overlay); border: 1px solid var(--line-strong); border-radius: 10px;
-  box-shadow: var(--shadow-1); overflow: hidden;
+  box-shadow: var(--shadow-1); overflow-x: hidden; overflow-y: auto;
   transition: width var(--t-panel), transform var(--t-panel);
 }
 #goal-hud[hidden] { display: none; }

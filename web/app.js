@@ -482,24 +482,9 @@ function nodeRects(p, excludeIds = []) {
 
 /** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列（web/lib/place.js）。 */
 
-/** 引导 HUD 的矩形（field 坐标）：展开且可见时作为落位障碍 —— 新增节点不再落到 HUD 底下。
- *  HUD 是 viewport 固定件，换算需扣掉滚动容器偏移并除以缩放（zoom 原点在内容 0,0）。 */
-function hudFieldRect() {
-  const hud = $('#goal-hud');
-  const sc = $('#canvas-scroll');
-  if (!hud || hud.hidden || hudCollapsed || !sc) return null;
-  const r = hud.getBoundingClientRect();
-  if (!r.width || !r.height) return null;
-  const sr = sc.getBoundingClientRect();
-  return {
-    x: (r.left - sr.left + sc.scrollLeft) / canvasZoom,
-    y: (r.top - sr.top + sc.scrollTop) / canvasZoom,
-    w: r.width / canvasZoom, h: r.height / canvasZoom,
-  };
-}
-
 /** 浮层（toast / 检查器）在画布坐标系里的矩形：新节点落位要避开 —— 此前节点落在
- *  画布顶部中央正好被 toast 盖住、落在右侧正好被检查器盖住（标题不可见，用户以为没加上）。 */
+ *  画布顶部中央正好被 toast 盖住、落在右侧正好被检查器盖住（标题不可见，用户以为没加上）。
+ *  引导 HUD 已停靠画布左旁栏（workbench 行布局），不占画布坐标域，无需在此避让。 */
 function overlayFieldRects() {
   const sc = $('#canvas-scroll');
   if (!sc) return [];
@@ -520,11 +505,9 @@ function overlayFieldRects() {
   return out;
 }
 
-/** 落位障碍 = 既有节点（+ 展开中的 HUD）+ 浮层（toast/检查器）。 */
+/** 落位障碍 = 既有节点 + 浮层（toast/检查器）。 */
 function placeObstacles(p, selfId = null) {
-  const hud = hudFieldRect();
   const rects = nodeRects(p, selfId ? [selfId] : []);
-  if (hud) rects.push({ id: '__hud__', ...hud });
   rects.push(...overlayFieldRects().map((r, i) => ({ id: '__overlay' + i + '__', ...r })));
   return rects;
 }
@@ -1807,9 +1790,9 @@ async function applyTemplate(id) {
       const mic0 = state.physical.inputs.find((x) => !x.virtual) || state.physical.inputs[0];
       const spk = state.physical.outputs.find((x) => !x.virtual) || state.physical.outputs[0];
       if (!mic0 || !spk) throw new Error(t('toast.noPhysical'));
-      // 新 Profile 内累积占位（POST 返回的 p 是快照，不随 addNode 更新）
-      // 第一列起点在 HUD 下方（HUD 常驻左上 ~56..220，任务模板必挂 HUD）——
-      // 否则用户点完任务卡，第一步的麦克风节点正好被引导 HUD 盖住
+      // 新 Profile 内累积占位（POST 返回的 p 是快照，不随 addNode 更新）。
+      // 起点沿用历史坐标（HUD 悬浮时代第一列曾从 y=240 起避开左上浮层；HUD 已停靠
+      // 左旁栏不再覆盖画布，坐标保留只维持模板版式稳定）。
       const placed = [];
       const spot = (x, y, w, h) => { const s = findFreeSpot(x, y, placed, { w, h }); placed.push({ x: s.x, y: s.y, w, h }); return s; };
       const s1 = spot(36, 240, 230, 170);
@@ -6126,7 +6109,7 @@ const GOALS = {
 
 let hudCollapsed = false;
 
-/** 任务 HUD：左上角常驻，跟随当前选中 Profile；全部步骤完成 → 完成态。 */
+/** 任务 HUD：停靠画布左旁栏，跟随当前选中 Profile；全部步骤完成 → 完成态。 */
 function renderGoalHud() {
   const hud = $('#goal-hud');
   if (!hud) return;

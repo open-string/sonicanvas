@@ -1164,7 +1164,7 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   });
   ok('[任务] 任务建图 + HUD 接管（播客：新 Profile 3 节点、生效、三步即成 → 庆祝态）',
     hud.nodes && hud.hasGraph && hud.selected && hud.hudVisible && hud.done && hud.count === '3/3', JSON.stringify(hud));
-  // HUD（展开/庆祝态）不遮挡任何节点 —— 模板第一列与落位算法都要避开 HUD 矩形
+  // HUD（展开/庆祝态）不遮挡任何节点 —— HUD 停靠画布左旁栏，不占画布坐标域
   const hudOverlap = await page.evaluate(() => {
     const hud = document.getElementById('goal-hud');
     if (!hud || hud.hidden) return false;
@@ -1174,7 +1174,29 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
       return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     });
   });
-  ok('[任务] HUD 不遮挡任何节点（模板落位避开）', !hudOverlap);
+  ok('[任务] HUD 不遮挡任何节点（停靠左旁栏，不覆盖画布）', !hudOverlap);
+  // AutoLife 左泳道放置原点 (x=36,y=0) 直落节点 —— HUD 悬浮画布时代这里必被盖住（服务端
+  // 不知道客户端 HUD），停靠后结构性不遮挡；同时验证停靠不改画布坐标语义
+  const laneTop = await page.evaluate(async () => {
+    const snap = await (await fetch('/api/profiles')).json();
+    const p = snap.data.profiles.find((x) => x.id === snap.data.meta.activeProfileId);
+    if (!p) return { err: 'no active profile' };
+    const res = await (await fetch(`/api/profiles/${p.id}/nodes`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'mixer', name: 'lane-top', x: 36, y: 0 }),
+    })).json();
+    const nd = res?.data ?? res;
+    await new Promise((r) => setTimeout(r, 500)); // 等 SSE 增量渲染出卡片
+    const hud = document.getElementById('goal-hud');
+    const a = hud.getBoundingClientRect();
+    const hit = [...document.querySelectorAll('.card, .pnode')].find((el) => {
+      const b = el.getBoundingClientRect();
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    });
+    if (nd?.id) await fetch(`/api/profiles/${p.id}/nodes/${nd.id}`, { method: 'DELETE' });
+    return { hit: !!hit };
+  });
+  ok('[任务] AutoLife 左泳道原点节点(36,0)不被 HUD 遮挡', !laneTop.err && !laneTop.hit, JSON.stringify(laneTop));
   // 折叠交互
   await page.locator('.gh-head').click();
   await page.waitForTimeout(300);
