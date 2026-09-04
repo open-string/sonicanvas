@@ -638,7 +638,9 @@ extension AppDelegate: NSMenuDelegate {
             let it = NSMenuItem(title: (p["name"] as? String) ?? "?", action: #selector(profilePicked(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = p["id"] as? String
-            if (p["active"] as? Bool) == true { it.state = .on }
+            // ☑️ 跟随「当前显示的选中 Profile」（与主 UI/画布一致）：选中 ≠ 激活（新建/浏览
+            // 不激活，生效项保持原配置声音），若标 active，主 UI 已切走、菜单勾还停在旧激活项
+            if (p["id"] as? String) == (uiState?["selectedId"] as? String) { it.state = .on }
             menu.addItem(it)
         }
     }
