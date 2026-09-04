@@ -764,6 +764,10 @@ async function handleShellCommand(cmd) {
         const p = await api('POST', '/api/profiles', { name: t('profile.defaultName', { n: state.profiles.length + 1 }) }); // 创建不激活：首次落节点/连线时 ensureActive 生效
         state.selectedId = p.id;
         toast(t('toast.blankCreated'));
+        // 立即渲染切到新配置：SSE profiles 事件可能在 POST 应答之前到达（服务端在
+        // addProfile 内同步广播），届时 selectedId 还是旧值 —— 不补这次 render 的话
+        // 胶囊（renderTopbar）已切、画布停在旧 Profile，直到下一次无关的配置变更
+        render();
       });
       break;
     case 'toggle-active': {

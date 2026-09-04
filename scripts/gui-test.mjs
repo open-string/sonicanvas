@@ -1423,6 +1423,42 @@ await page2.close();
   ok('[壳命令] 菜单 activate:Profile → 激活且画布跟随切换', r.active === r.id && r.canvasTone === 1, JSON.stringify(r));
 }
 
+/* ---- 壳命令：菜单「新建 Profile」→ 画布立即切到新空 Profile ——
+        SSE 竞态回归（广播可能先于 POST 应答到达，届时 selectedId 还是旧值，
+        缺少补位 render 时胶囊已切、画布停在旧 Profile） ---- */
+{
+  const r = await page.evaluate(async () => {
+    const snap0 = (await (await fetch('/api/profiles')).json()).data;
+    const prevActive = snap0.meta.activeProfileId;
+    // 前置：建一个带节点的 Profile 并切过去（画布上有它的 tone 卡）
+    const mk = await (await fetch('/api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'ShellNewSrc' }) })).json();
+    const pid = mk.data.id;
+    await fetch(`/api/profiles/${pid}/nodes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'tone' }) });
+    window.__shellCommand(`activate:${pid}`);
+    await new Promise((res) => setTimeout(res, 600));
+    const beforeNode = document.querySelectorAll('.card.kind-tone').length;
+    // 被测动作：菜单 新建 Profile
+    window.__shellCommand('new-profile');
+    await new Promise((res) => setTimeout(res, 900));
+    const snap1 = (await (await fetch('/api/profiles')).json()).data;
+    const lastId = snap1.profiles[snap1.profiles.length - 1].id;
+    const ids0 = new Set(snap0.profiles.map((p) => p.id)); // 按 id 集合判新：数量差会被无关变更（如 AutoLife 补建）干扰
+    const out = {
+      beforeNode,
+      afterNode: document.querySelectorAll('.card.kind-tone').length,
+      emptyPage: !!document.querySelector('.canvas-empty, #main .empty'),
+      created: snap1.profiles.some((p) => !ids0.has(p.id)),
+      activeUntouched: snap1.meta.activeProfileId === pid, // 创建不激活：首次落节点时 ensureActive
+    };
+    await fetch(`/api/profiles/${lastId}`, { method: 'DELETE' });
+    await fetch(`/api/profiles/${pid}`, { method: 'DELETE' });
+    if (prevActive && prevActive !== pid) await fetch(`/api/profiles/${prevActive}/activate`, { method: 'POST' });
+    return out;
+  });
+  ok('[壳命令] 菜单 新建 Profile → 画布切到新空 Profile（创建不激活）',
+    r.beforeNode === 1 && r.afterNode === 0 && r.emptyPage && r.created && r.activeUntouched, JSON.stringify(r));
+}
+
 /* ---- v13 交互升级：点线=选中（不静音）/ 双击=静音 / 悬停浮层双按钮 / 右键菜单 /
         一键整理 / 适配缩放（⌘1）/ 快捷键速查 / 数值直改 / 滑杆双击复位 /
         电平悬停 dBFS / 语义缩放（compact）/ 系统流琥珀色 ---- */
