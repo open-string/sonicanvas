@@ -73,7 +73,7 @@ Download the DMG (~42 MB) from [GitHub Releases](https://github.com/xiongyihui/s
 
 > Not sure which:  → About This Mac — "Chip" means Apple silicon, "Processor" means Intel. After a version bump the filename changes; grab the latest from the [Releases page](https://github.com/xiongyihui/sonicanvas/releases/latest).
 
-Open the DMG and drag Sonicanvas.app into Applications. The bundle embeds its own Node runtime and everything else it needs; data lives in `~/Library/Application Support/sonicanvas`.
+Open the DMG and drag Sonicanvas.app into Applications. The bundle is fully native (Swift control plane + audio core + WebKit GUI shell) and self-contained; data lives in `~/Library/Application Support/sonicanvas`.
 
 > **Gatekeeper note** — the app is ad-hoc signed (not yet notarized), so the first launch is blocked:
 > - **macOS 15 (Sequoia) and later**: open the app once (it will be blocked) → System Settings → Privacy & Security → scroll down to *"Sonicanvas.app was blocked…"* → **Open Anyway** → confirm. Right-click → Open no longer bypasses Gatekeeper on macOS 15.
@@ -93,7 +93,8 @@ npm run build:dmg        # → dist/Sonicanvas_<version>_<arch>.dmg (~42 MB)
 git clone https://github.com/xiongyihui/sonicanvas.git
 cd sonicanvas
 npm run build:native     # compile the Swift audio core (needs Xcode Command Line Tools)
-node bin/sonicanvas.js serve # daemon + GUI → http://127.0.0.1:7788
+npm run build:control    # compile the Swift control plane (sonicanvasd + CLI)
+npm run serve            # daemon + GUI → http://127.0.0.1:7788
 ```
 
 In terminal mode the permissions belong to your terminal app: `./bin/sc-audio request-av` prompts for Microphone, `./bin/sc-audio tap-permission` for System Audio Recording.
@@ -208,7 +209,7 @@ sonicanvas doctor                               end-to-end self-check
 Fully local, zero telemetry. Audio samples never leave the Swift core process:
 
 ```
-Sonicanvas.app / browser GUI / CLI ──REST + SSE── Node control plane (config · validation · persistence)
+Sonicanvas.app / browser GUI / CLI ──REST + SSE── native Swift control plane `sonicanvasd` (config · validation · persistence)
                                               │ JSON-lines protocol
                                               ▼
                               sc-audio core (resident Swift process)
@@ -230,7 +231,7 @@ Deep dives: [architecture.md](architecture.md) (modules · protocols · data str
 See [CONTRIBUTING.md](CONTRIBUTING.md). The short version:
 
 ```bash
-npm test              # backend suite — hermetic, runs without audio hardware
+npm test              # control-plane suite (Swift, hermetic) + web i18n checks — no audio hardware needed
 npm run build:native  # compile the Swift core (un-skips the DSP tests)
 npm run test:gui      # Playwright GUI regression (headless; npm i -D playwright first)
 npm run build:dmg     # package Sonicanvas.app → DMG (driver included)

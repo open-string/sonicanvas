@@ -1,12 +1,12 @@
 // sonicanvas-app — Sonicanvas.app 壳（AppKit + WKWebView）
 //
 // 职责（全部实时音频仍在 sc-audio 核内，本壳零音频代码）：
-//   1. 拉起 Node 控制面（Resources/node … serve --no-open，stdout 重定向 daemon.log）
+//   1. 拉起原生控制面 daemon（MacOS/sonicanvasd serve，stdout 重定向 daemon.log）
 //   2. 轮询 /api/health 就绪后加载 Web GUI
 //   3. 退出时 SIGTERM 守护进程（其内部再停音频核），超时 SIGKILL
 //
-// 本地开发（不经 .app 打包）：./bin/sonicanvas-app --root <repo> [--node /path/node] [--port N]
-//   --root 指向仓库根（含 src/ web/ bin/）；缺省从 Bundle Resources/app 解析。
+// 本地开发（不经 .app 打包）：./SonicanvasApp --daemon <repo>/bin/sonicanvasd [--port N]
+//   打包布局：daemon / 音频核 / GUI 全在 bundle 内（MacOS/sonicanvasd + MacOS/sc-audio + Resources/web）。
 
 import AppKit
 import WebKit
@@ -16,8 +16,7 @@ import AudioToolbox
 // ---------------- 启动参数 ----------------
 
 struct Launch {
-    var root: String        // 应用树根（含 bin/sonicanvas.js、src/、web/、bin/sc-audio）
-    var nodeBin: String     // node 可执行文件
+    var daemonBin: String   // 原生控制面 daemon（sonicanvasd）可执行文件
     var port: UInt16 = 7788 // 默认口：CLI（sonicanvas 命令）可用同一 daemon
     var reuseExisting = true
 }
@@ -30,12 +29,8 @@ func parseLaunch() -> Launch {
         if i + 1 < args.count { args.removeSubrange(i...i + 1) } else { args.remove(at: i) }
         return v
     }
-    let res = Bundle.main.resourceURL?.path ?? ""
-    // 打包布局：Resources/app/…（源码树）与 Resources/node（内嵌 Node 运行时）
-    var l = Launch(
-        root: take("--root") ?? (res.isEmpty ? "" : res + "/app"),
-        nodeBin: take("--node") ?? (res.isEmpty ? "" : res + "/node")
-    )
+    let bundleBin = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/sonicanvasd").path
+    var l = Launch(daemonBin: take("--daemon") ?? (FileManager.default.fileExists(atPath: bundleBin) ? bundleBin : ""))
     if let p = take("--port").flatMap({ UInt16($0) }) { l.port = p }
     return l
 }
@@ -453,15 +448,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func spawnDaemon(port: UInt16) {
-        let jsEntry = launch.root + "/bin/sonicanvas.js"
-        guard !launch.nodeBin.isEmpty, FileManager.default.fileExists(atPath: jsEntry) else {
-            failAlert("未找到应用资源", "缺少 node 或 bin/sonicanvas.js（--root/--node 参数或 .app 资源不完整）")
+        guard !launch.daemonBin.isEmpty, FileManager.default.fileExists(atPath: launch.daemonBin) else {
+            failAlert("未找到应用资源", "缺少 sonicanvas daemon（--daemon 参数或 .app 资源不完整）")
             return
         }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: launch.nodeBin)
-        proc.arguments = [jsEntry, "serve", "--port", String(port), "--no-open"]
-        proc.currentDirectoryURL = URL(fileURLWithPath: launch.root)
+        proc.executableURL = URL(fileURLWithPath: launch.daemonBin)
+        proc.arguments = ["serve", "--port", String(port)]
         var env = ProcessInfo.processInfo.environment
         let homeDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/sonicanvas")
         try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
@@ -487,7 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             logLine("daemon pid \(proc.processIdentifier) on \(port)")
             loadGUIWhenReady()
         } catch {
-            failAlert("无法启动后台服务", "\(launch.nodeBin): \(error.localizedDescription)")
+            failAlert("无法启动后台服务", "\(launch.daemonBin): \(error.localizedDescription)")
         }
     }
 

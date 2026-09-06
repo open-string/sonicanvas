@@ -11,3 +11,9 @@ gui-test-screenshots/
 
 # 驱动 bundle 产物(scripts/build-driver.sh)
 build/
+
+# 原生控制面构建产物(native/control SPM / 壳)
+native/control/.build/
+bin/sonicanvasd
+bin/sonicanvas
+bin/SonicanvasApp

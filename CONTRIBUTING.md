@@ -10,15 +10,16 @@ Thanks for your interest! sonicanvas is a macOS audio routing studio: a Swift au
 git clone https://github.com/xiongyihui/sonicanvas.git
 cd sonicanvas
 npm run build:native     # compile the Swift audio core (needs Xcode Command Line Tools)
-node bin/sonicanvas.js serve # daemon + GUI → http://127.0.0.1:7788
+npm run build:control    # compile the Swift control plane (sonicanvasd + CLI)
+npm run serve            # daemon + GUI → http://127.0.0.1:7788
 ```
 
-There are **zero npm runtime dependencies** — `npm install` is only needed for dev tooling (Playwright).
+There are **zero npm runtime dependencies — the app is fully native Swift** (control plane + audio core + shell). `npm` is only a task runner; `npm install` is needed for dev tooling (Playwright, node stub helper).
 
 ## Running the tests
 
 ```bash
-npm test                 # backend suite: hermetic, no audio hardware needed, ~32s
+npm test                 # control-plane suite (Swift) + web i18n checks; hermetic, no audio hardware needed
 ```
 
 Expectations:
@@ -41,10 +42,9 @@ npm run test:gui
 | `native/sc-audio.swift` | resident audio core: capture, mixing, filters, playback, recording, meters |
 | `native/virtual-audio.c` | HAL virtual audio driver (runs inside coreaudiod — highest-risk code in the repo) |
 | `native/*_host.swift` | CLAP / AU / LV2 / VST3 plugin hosts |
-| `src/core/` | Node control plane: engine (graph model), audiocore (core supervisor), driver, permissions |
-| `src/api/` · `src/cli/` | REST+SSE server · CLI |
+| `native/control/` | Native Swift control plane (SPM): SonicanvasKit library (engine, audiocore, autolife, driver, permissions, HTTP/SSE) + `sonicanvasd` daemon + `sonicanvas` CLI + the test runner |
 | `web/` | vanilla-JS GUI (no build step) |
-| `test/` | `node --test` suites; hermetic by design |
+| `test/` | i18n checks (`node --test`) + `fixtures/fake-audio-helper.mjs` (hermetic audio-core stub used by the Swift suite & GUI regression) |
 | `architecture.md` | modules, protocols, data structures — read this first for anything non-trivial |
 
 ## Making changes

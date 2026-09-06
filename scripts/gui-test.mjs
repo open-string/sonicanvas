@@ -4,7 +4,7 @@
  * 用法：npm run test:gui
  *       BASE=http://127.0.0.1:NNNN node scripts/gui-test.mjs   （连已运行的 daemon，不密闭起）
  *
- * 依赖：playwright（devDependency —— npm i -D 安装；运行时依赖仍为零）：
+ * 依赖：playwright 与 node fake helper（均为 devDependency —— 应用运行时零 Node 依赖）：
  *   1) 环境变量 PLAYWRIGHT_MODULE_DIR —— 含 playwright 包的 node_modules 目录
  *   2) 本仓库 node_modules（npm i -D playwright && npx playwright install chromium）
  * 浏览器二进制用 playwright 自带缓存（~/Library/Caches/ms-playwright）。
@@ -12,7 +12,8 @@
  *       设置弹层交互（切主题/语言 + 偏好服务端同步）、添加弹层、无页面 JS 错误。
  * 截图：gui-test-screenshots/latest/（供人工/视觉模型复核）。
  */
-import { mkdtempSync, rmSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, existsSync, writeFileSync, appendFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
@@ -98,53 +99,93 @@ const FAKE_AU = {
 };
 
 if (!daemonUrl) {
-  const { startServer } = await import(pathToFileURL(join(ROOT, 'src', 'api', 'server.js')).href);
-  const { PluginCatalog } = await import(pathToFileURL(join(ROOT, 'src', 'core', 'plugins.js')).href);
+  // 密闭环境：spawn 原生 Swift daemon（bin/sonicanvasd，缺失时现场构建）
   const home = mkdtempSync(join(tmpdir(), 'sonicanvas-gui-'));
-  const HELPER = [process.execPath, join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')];
-  // 密闭插件目录：注入假扫描（真实扫描要 spawn bin/sc-audio，密闭环境不走）
-  const catalog = new PluginCatalog({ helper: '/nonexistent', ttlMs: 60000 });
-  catalog._scan = async () => {
-    const result = { plugins: [FAKE_PLUGIN, FAKE_AU, FAKE_VST3, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }], scannedAt: Date.now(), error: null };
-    catalog._cache = result;
-    return result;
-  };
-  const { server, url, engine } = await startServer({
-    port: 0, home, webRoot: join(ROOT, 'web'), helperCmd: HELPER, plugins: catalog,
-    firstRunSeed: false, // 密闭环境用自带 seedDemo；首启默认画布会另建带 tone 的 Profile，干扰断言
+  const DAEMON_BIN = join(ROOT, 'bin', 'sonicanvasd');
+  if (!existsSync(DAEMON_BIN)) {
+    console.error('bin/sonicanvasd 不存在 — 先构建:npm run build:control');
+    process.exit(2);
+  }
+  // 密闭插件目录:假扫描结果经 SONICANVAS_PLUGIN_SCAN_JSON 注入(不 spawn 真实扫描)
+  const pluginsJson = join(home, 'fake-plugins.json');
+  writeFileSync(pluginsJson, JSON.stringify({
+    plugins: [FAKE_PLUGIN, FAKE_AU, FAKE_VST3, { ...FAKE_PLUGIN, id: 'com.fake.synth', name: 'Fake Synth', inChannels: 0 }],
+  }));
+  const daemonProc = spawn(DAEMON_BIN, ['serve', '--port', '0', '--no-seed'], {
+    env: {
+      ...process.env,
+      SONICANVAS_HOME: home,
+      SONICANVAS_AUDIO_HELPER: `${process.execPath} ${join(ROOT, 'test', 'fixtures', 'fake-audio-helper.mjs')}`,
+      SONICANVAS_PLUGIN_SCAN_JSON: pluginsJson,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  daemonUrl = url;
-  seedDemo(engine);
-  // 密闭 fake helper 的权限态恒为“未授权”——关掉“自动打开权限引导”，
-  // 否则每次加载页面都会按设计自动弹出设置弹层，遮挡画布断言
-  engine.updatePreferences({ autoOnboard: false, allowDeleteActive: true });
+  let urlFound = null;
+  daemonProc.stdout.on('data', (d) => {
+    const m = String(d).match(/listening on (http:\/\/[\d.]+:\d+)/);
+    if (m) urlFound = m[1];
+  });
+  daemonProc.stderr.on('data', (d) => { try { appendFileSync(join(home, 'daemon.err'), d); } catch {} });
+  daemonProc.on('exit', (code, sig) => { try { appendFileSync(join(home, 'daemon.err'), `\n== daemon exit ${code}/${sig} ==\n`); } catch {} });
+  const startedAt = Date.now();
+  while (!urlFound && Date.now() - startedAt < 20000) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (daemonProc.exitCode !== null) { console.error('daemon 提前退出'); process.exit(2); }
+  }
+  if (!urlFound) { console.error('daemon 20s 内未就绪'); process.exit(2); }
+  daemonUrl = urlFound;
+  // REST 种子(密闭环境不用首启默认画布 — 会另建带 tone 的 Profile,干扰断言)
+  await seedDemo(daemonUrl);
+  // 密闭 fake helper 的权限态恒为“未授权”——关掉“自动打开权限引导”,
+  // 否则每次加载页面都会按设计自动弹出设置弹层,遮挡画布断言
+  await rest(daemonUrl, 'PUT', '/api/preferences', { autoOnboard: false, allowDeleteActive: true });
+  await new Promise((r) => setTimeout(r, 300)); // 等偏好事件落地
   cleanupServer = async () => {
-    server.closeAllConnections?.();
-    await server.shutdown().catch(() => {});
+    daemonProc.kill('SIGTERM');
     rmSync(home, { recursive: true, force: true });
   };
 }
 
-/** 种子数据：麦克风 → 混音器 → 输出 + 滤波器 → 录音机 + 未播放应用 → 混音器（fake 设备；激活以反映真实画布）。 */
-function seedDemo(engine) {
-  const p = engine.addProfile({ name: 'Demo', active: true });
-  const mic = engine.addNode(p.id, { kind: 'input', device: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, pinned: true, volume: 0.85, x: 60, y: 80 });
-  const mix = engine.addNode(p.id, { kind: 'mixer', name: 'Main Mix', pinned: true, x: 420, y: 60 });
-  const flt = engine.addNode(p.id, { kind: 'filter', name: 'Low-pass', filterType: 'lowpass', pinned: true, x: 420, y: 300 });
-  const rec = engine.addNode(p.id, { kind: 'recorder', name: 'Recorder', inChannels: 2, pinned: true, x: 420, y: 540 });
-  const out = engine.addNode(p.id, { kind: 'device', device: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' }, pinned: true, volume: 0.9, x: 800, y: 80 });
-  const idleApp = engine.addNode(p.id, { kind: 'application', app: 'IdleApp', pinned: true, x: 60, y: 540 });
-  seedIdleAppId = idleApp.id;
+/** REST 信封客户端({ok,data} → data)。 */
+async function rest(base, method, path, body) {
+  const res = await fetch(base + path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || json?.ok === false) throw new Error(json?.error || `HTTP ${res.status}`);
+  return json?.data ?? json;
+}
+
+/** 种子数据（REST /api/profiles/import —— 不经 withUndo，初始 undoDepth=0）：麦克风 → 混音器 → 输出 + 滤波器 → 录音机 + 未播放应用 → 混音器。 */
+async function seedDemo(base) {
+  const p = await rest(base, 'POST', '/api/profiles/import', { profile: {
+    name: 'Demo',
+    nodes: [
+      { id: 'mic',  kind: 'input',  ref: { id: 'hw_fake_mic_in', name: 'Fake Mic (Input)' }, channels: 2, params: { volume: 0.85, pinned: true }, x: 60, y: 80 },
+      { id: 'mix',  kind: 'mixer',  params: { name: 'Main Mix', pinned: true }, inChannels: 2, channels: 1, x: 420, y: 60 },
+      { id: 'flt',  kind: 'filter', ref: { id: 'filter', name: '滤波器' }, channels: 2, params: { name: 'Low-pass', filterType: 'lowpass', pinned: true }, x: 420, y: 300 },
+      { id: 'rec',  kind: 'recorder', ref: { id: 'recorder', name: '录音机' }, channels: 2, inChannels: 2, params: { name: 'Recorder', pinned: true }, x: 420, y: 540 },
+      { id: 'out',  kind: 'device', ref: { id: 'hw_fake_speakers_out', name: 'Fake Speakers (Output)' }, channels: 2, params: { volume: 0.9, pinned: true }, x: 800, y: 80 },
+      { id: 'idle', kind: 'application', ref: { id: 'app:IdleApp', name: 'IdleApp' }, channels: 2, params: { pinned: true }, x: 60, y: 540 },
+      { id: 'plug', kind: 'plugin', ref: { id: 'clap:/fake/plugins/Gain.clap#com.fake.gain', format: 'clap', name: 'Fake Gain', path: '/fake/plugins/Gain.clap', pluginId: 'com.fake.gain', vendor: 'FakeLabs', version: '1.2.3' }, channels: 2, inChannels: 2, params: { name: 'Fake Gain', pinned: true, pluginParams: { 101: 1, 102: 0.5 } }, x: 420, y: 760 },
+    ],
+    edges: [
+      { id: 'e1', from: { node: 'mic', ch: 0 }, to: { node: 'mix', ch: 0 } },
+      { id: 'e2', from: { node: 'mix', ch: 0 }, to: { node: 'out', ch: 0 } },
+      { id: 'e3', from: { node: 'mix', ch: 0 }, to: { node: 'flt', ch: 0 } },
+      { id: 'e4', from: { node: 'flt', ch: 0 }, to: { node: 'rec', ch: 0 } },
+      { id: 'e5', from: { node: 'idle', ch: 0 }, to: { node: 'mix', ch: 1 } }, // 未播放 → 虚线
+      { id: 'e6', from: { node: 'mic', ch: 1 }, to: { node: 'plug', ch: 0 } }, // mic → 插件上游（有流）
+      { id: 'e7', from: { node: 'plug', ch: 0 }, to: { node: 'mix', ch: 1 } }, // 插件进混音器
+    ],
+  } });
+  await rest(base, 'POST', `/api/profiles/${p.id}/activate`);
+  const full = await rest(base, 'GET', `/api/profiles/${p.id}`);
   seedDemoProfileId = p.id;
-  const plug = engine.addNode(p.id, { kind: 'plugin', plugin: FAKE_PLUGIN, pluginParams: { 101: 1, 102: 0.5 }, pinned: true, x: 420, y: 760 });
-  void rec;
-  engine.addEdge(p.id, { from: { node: mic.id, ch: 0 }, to: { node: mix.id, ch: 0 } });
-  engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: out.id, ch: 0 } });
-  engine.addEdge(p.id, { from: { node: mix.id, ch: 0 }, to: { node: flt.id, ch: 0 } });
-  engine.addEdge(p.id, { from: { node: flt.id, ch: 0 }, to: { node: rec.id, ch: 0 } });
-  engine.addEdge(p.id, { from: { node: idleApp.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 未播放 → 虚线
-  engine.addEdge(p.id, { from: { node: mic.id, ch: 1 }, to: { node: plug.id, ch: 0 } }); // mic → 插件上游（有流）
-  engine.addEdge(p.id, { from: { node: plug.id, ch: 0 }, to: { node: mix.id, ch: 1 } }); // 插件进混音器
+  const app = full.nodes.find((n) => n.kind === 'application');
+  seedIdleAppId = app?.id ?? null;
 }
 
 /* ---------------- 3. 断言与截图 ---------------- */

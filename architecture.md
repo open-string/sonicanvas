@@ -6,21 +6,25 @@
 
 ```
 ┌────────────────────────┐   ┌──────────────────────┐
-│  Web GUI (vanilla JS)  │   │  sonicanvas CLI (Node)   │
-│  web/index.html        │   │  bin/sonicanvas.js       │
-│  web/app.js + style.css│   │  src/cli/main.js     │
+│  Web GUI (vanilla JS)  │   │  sonicanvas CLI (Swift)  │
+│  web/index.html        │   │  native/control/…/sonicanvas │
+│  web/app.js + style.css│   │  （serve 在本进程内跑 daemon）  │
 └──────────┬─────────────┘   └──────────┬───────────┘
-      REST {ok,data} + SSE       REST（client.js 统一解包信封）
+      REST {ok,data} + SSE       REST（统一解包信封）
            └───────────┬────────────┘
                 ┌──────▼───────────────────────────────┐
-                │  Node 控制面  src/api/server.js       │
-                │  · REST 路由 + SSE 广播 + 静态文件     │
+                │  原生控制面 sonicanvasd（Swift）        │
+                │  native/control/Sources/SonicanvasKit │
+                │  · HTTP/SSE 服务器 + 静态文件（POSIX）  │
                 │  · RoutingEngine：Profile 图 CRUD/    │
                 │    校验/持久化（纯控制面，无 DSP）      │
                 │  · AudioCore：常驻核客户端/单一编译器   │
                 │  · AutoLife：自动节点生命周期（服务端） │
-                │  · physical.js：设备/应用表（核内优先） │
-                └──────┬───────────────────────────────┘
+                │  · Physical：设备/应用表（核内优先）    │
+                │  （自 Node 控制面全量移植；Engine 与    │
+                │    AudioCore 共享一把递归锁 —— Node     │
+                │    单线程事件循环的等价物，无锁序死锁）  │
+                └────────┬──────────────────────────────┘
               JSON 行协议 (stdin/stdout, 请求-响应 + 事件)
                 ┌──────▼───────────────────────────────┐
                 │  sc-audio core（Swift 常驻核）          │
@@ -81,32 +85,30 @@ sonicanvas/
 ├── native/sonicanvas-app.swift    # Sonicanvas.app 壳（AppKit+WKWebView，约 300 行）：
 │                              #   拉起内嵌 Node daemon / 加载 GUI / 退出清理；
 │                              #   自管道模式捕获 SIGTERM/SIGHUP 走正常退出流程
-├── src/
-│   ├── core/
-│   │   ├── model.js      # 纯数据模型 v3：createProfile/Node/Edge、端口数、
-│   │   │                 #   edge.muted / node.origin、v1·v2→v3 迁移
-│   │   ├── engine.js     # RoutingEngine v4：图事实源，CRUD+校验（越界/成环/同 ref 唯一）、
-│   │   │                 #   单一生效 Profile、事件
-│   │   ├── autolife.js   # 自动节点生命周期：服务端按系统活动增删 auto 节点
-│   │   ├── store.js      # config.json 原子读写（rename 临时文件）
-│   │   ├── audiocore.js  # AudioCore：核进程管理、compileGraph 单一编译器、
-│   │   │                 #   端点并发同步、事件翻译、遗留默认输入恢复、设备控制转发
-│   │   ├── physical.js   # 设备/应用表：核内存(core.devices/processes)优先，
-│   │   │                 #   否则一次性 helper；无核=空表（仅配置模式，无假设备）
-│   │   ├── soundcards.js # 声卡归一化：虚拟双向设备拆分节点(input+device) → soundcard 合一节点
-│   │                 #   （依据真实设备表 transport=virtual；边重挂/幂等）+ 按 uid 删节点
-│   │   ├── driver.js    # 随包 HAL 驱动自动安装（仅打包 App）：checkBundledDriver 同步比对
-│   │                 #   /Library/Audio/Plug-Ins/HAL 主二进制 sha256；不一致 → osascript
-│   │                 #   管理员授权 cp + killall coreaudiod（startServer 编排，首启 seed 等落定）
-│   ├── plugins.js    # PluginCatalog：CLAP 目录服务（spawn plugin-scan 子进程、
-│   │   │                 #   TTL 缓存/并发去重/90s 看门狗；SONICANVAS_PLUGIN_DIRS 覆盖目录）
-│   │   ├── perms.js      # TCC 权限查询/请求/系统设置深链（一次性 sc-audio 子进程）
-│   │   ├── util.js / wav.js
-│   ├── api/server.js     # HTTP+SSE：统一 {ok,data} 信封、SSE 广播、静态文件(no-cache)
-│   └── cli/
-│       ├── main.js       # 命令注册与分发（profile on/off=生效、--ingain、doctor、
-│       │                 #   .app 首启迁移 ~/.sonicanvas → Application Support、孤儿看门狗）
-│       └── client.js     # REST 客户端（信封解包）+ 设备名模糊解析
+├── native/control/           # 原生控制面（SPM 包，取代 src/ 的 Node 控制面）
+│   ├── Package.swift         # targets：SonicanvasKit（库）/ sonicanvasd（daemon）/
+│   │                         #   sonicanvas（CLI）/ sonicanvas-tests（自研回归运行器）
+│   └── Sources/SonicanvasKit/
+│       ├── JSONValue.swift   # 动态 JSON（核协议/REST 信封/wire 格式逐字段兼容）
+│       ├── Model.swift       # 数据模型 v3/v4：createNode/Edge、端口数、Block 端口推导
+│       ├── Engine.swift      # RoutingEngine：图事实源 + 校验 + 单一生效 Profile +
+│       │                     #   undo/redo（快照式 600ms 合并）+ 偏好 + Block 库 + 事件
+│       ├── Store.swift       # config.json 原子读写（tmp+fsync+rename；损坏备份报错）
+│       ├── AudioCore.swift   # 常驻核客户端：compileGraph 单一编译器、端点并发同步、
+│       │                     #   meters 回填、插件断路器、WebKit GPU/helper 应用归并
+│       ├── AutoLife.swift    # 自动节点生命周期（服务端裁决；400ms 合并 + 5s 例行）
+│       ├── Soundcards.swift  # 声卡节点 uid/通道归一化 + 按 uid 删节点
+│       ├── Placement.swift   # 画布落位纯几何（与 web/lib/place.js 同算法）
+│       ├── Physical.swift    # 设备/应用表映射 + .app 包解析（CFBundleExecutable）
+│       ├── PluginCatalog.swift # 插件目录服务（plugin-scan 子进程、TTL 缓存、
+│       │                     #   SONICANVAS_PLUGIN_SCAN_JSON 密闭注入钩子）
+│       ├── Perms.swift       # TCC 查询/请求（一次性 helper + TCC.db mtime 监视）
+│       ├── AppIcons.swift    # 应用图标提取（iconutil/qlmanage + 落盘缓存）
+│       ├── Driver.swift      # 随包 HAL 驱动自动安装（sha256 比对 + osascript 授权）
+│       ├── HttpServer.swift  # POSIX HTTP/1.1 + SSE（每连接一线程；Origin 白名单）
+│       ├── ApiServer.swift   # REST 路由（{ok,data} 信封）+ sysroute 编排 + 删除保护
+│       └── Daemon.swift      # startDaemon 启动编排（驱动安装/首启种子/AutoLife/SSE 接线）
+│   └── Tests/                # 91 项密闭回归（自研断言运行器，CLT 无 XCTest 也能跑）
 ├── web/                  # GUI（无构建步骤，vanilla ES Module）
 │   ├── index.html        # 骨架：topbar + main + 四个浮层（含 onboarding）
 │   ├── app.js            # 状态、渲染、画布连线（红/绿对象化）、meters 策略、
@@ -123,8 +125,9 @@ sonicanvas/
 │   │   └── place.js      # 落位纯几何（NODE_GAP/重叠判定/findFreeSpot/尺寸估计）——
 │   │                     #   GUI 与服务端 placement.js 共用的单一来源
 │   └── style.css         # 设计 token（:root dark / [data-theme=light] 整组覆盖）+ 组件样式
-├── bin/sc-audio          # swiftc -O 产物（npm run build:native）
-├── bin/sonicanvas.js         # CLI 入口
+├── bin/sc-audio          # 音频核 swiftc -O 产物（npm run build:native）
+├── bin/sonicanvasd       # 原生控制面 daemon（npm run build:control）
+├── bin/sonicanvas        # CLI（npm run build:control；serve 本进程跑 daemon）
 ├── scripts/
 │   ├── build-dmg.sh      # 打包 Sonicanvas.app → DMG（npm run build:dmg）
 │   ├── build-driver.sh   # 编译 HAL 虚拟声卡驱动 bundle
@@ -510,14 +513,14 @@ body
 `npm run build:dmg`（scripts/build-dmg.sh）：
 
 1. `swiftc -O` 编译音频核 `sc-audio` 与壳 `Sonicanvas`（native/sonicanvas-app.swift，AppKit+WKWebView）。
-2. 下载官方 Node 二进制入 `dist/cache`（可 `SKIP_NODE_DOWNLOAD=1` 离线复用），.app 完全自包含（仓库零 npm 运行时依赖）。
-3. 组装 `.app`：`MacOS/Sonicanvas`（壳）+ `Resources/node` + `Resources/app/{src,web,bin}`（保留仓库目录结构，路径解析零改动）+ `Resources/app/SonicanvasVirtualAudio.driver`（HAL 驱动随包分发：daemon 启动时 `src/core/driver.js` 与系统 HAL 目录比对主二进制 sha256，缺失/异版 → osascript 管理员授权安装 + 重启 coreaudiod；首启 seed 等安装落定再建声卡）+ `Info.plist`（麦克风用途声明、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
+2. SPM release 构建 `sonicanvasd` / `sonicanvas` CLI；.app 完全自包含纯原生（仓库零 npm 运行时依赖）。
+3. 组装 `.app`：`MacOS/{Sonicanvas,sonicanvasd,sonicanvas,sc-audio}`（壳/控制面/CLI/音频核全原生）+ `Resources/web`（GUI，daemon 同源伺服）+ `Resources/SonicanvasVirtualAudio.driver`（HAL 驱动随包分发：daemon 启动时 `Driver.swift` 与系统 HAL 目录比对主二进制 sha256，缺失/异版 → osascript 管理员授权安装 + 重启 coreaudiod；首启 seed 等安装落定再建声卡）+ `Info.plist`（麦克风用途声明、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
 4. ad-hoc 签名（无开发者证书；对外分发需自签 Developer ID 并公证）。
 5. DMG：显式大小稀疏镜像 → 挂载拷贝（app + /Applications 快捷方式）→ UDZO 压缩（~42MB）。
 
-壳运行时：默认 7788 已有 sonicanvas daemon 则复用（开发场景），否则选空闲端口；`SONICANVAS_HOME=~/Library/Application Support/sonicanvas`（首启自动迁移 `~/.sonicanvas`，此后两目录独立）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `SONICANVAS_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
+壳运行时：默认 7788 已有 sonicanvas daemon 则复用（开发场景），否则选空闲端口并拉起 `MacOS/sonicanvasd serve`；`SONICANVAS_HOME=~/Library/Application Support/sonicanvas`（首启自动迁移 `~/.sonicanvas`，此后两目录独立）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `SONICANVAS_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
 
 ## 8. 测试结构
 
-`npm test`（159 个）：`core`（模型 v3/引擎/生效 Profile/唯一性/连线静音/origin/迁移）、`dsp`（真实二进制 graph-selftest 验证混音/滤波/静音/输入增益语义/PDC/SEQ→Apple DLS 出声）、`api`（REST 信封与语义）、`cli`（命令行+graph+doctor）、`hardware`（fake 核协议密闭测试：端点编译/生效约束/送音拒绝/设备控制/静音语义/遗留清理/SEQ 参数与路由/Block 存块·展开·解散·导入导出）、`autolife`（服务端自动节点生命周期：自动出现/采纳/回收/用户删除记忆）、`sysroute`（系统音频编排）、`soundcard`（声卡合一节点：模型端口/归一化合并/编译双端点/vdevices CRUD+自动上画布/uid 解析 9 项）、`plugin`（多格式插件密闭 9 项 + 三格式真实 DSP 集成：CLAP Dragonfly / AU AULowpass（系统自带恒跑）/ LV2 Dragonfly（未装跳过））。
-`test/fixtures/fake-audio-helper.mjs` 完整模拟核协议（meters 传播、录音 WAV、设备控制状态），保证无 CoreAudio 环境可测。
+`npm test`（91 项 Swift + i18n 检查）：Swift 密闭套件（`native/control/Tests`，自研断言运行器）覆盖 —— `core`（模型/引擎/生效唯一/同 ref 唯一/连线静音/B2 环检测/损坏配置响亮报错/偏好/应用归并）、`undo`（快照/600ms 合并/失败回退）、`exchange`（Profile 导入导出/Block 存块·端口推导·实例化·编译展开·解散·导入）、`placement`（落位几何）、`plugin`（目录服务/模型校验/参数合并）、`driver`（指纹比对/安装状态机/启动编排播种）、`autolife`（自动出现/采纳/回收/删除记忆/running 输入/自身过滤）、`sysroute`（桩：收敛建卡/兜底恢复/warnings 差分/不支持判定）、`hardware`（node 假核 e2e：握手/tap 按名解析/未生效不编译/muted 边/tone 端到端/录音 WAV/vdevices/设备控制/默认切换/MIDI 路由/SEQ 负载/双端点/环回优先级）、`api`（REST 信封/SSE/Origin 403/穿越防护/vdevices/sysroute 端到端/录音列表+reveal/权限态/仅配置模式）、`dsp`（真实 sc-audio graph-selftest：直连/音量/求和/inputGains/声道路由/静音/低通/每通道 RMS）。
+`test/fixtures/fake-audio-helper.mjs`（dev 工具链，node）完整模拟核协议（meters 传播、录音 WAV、设备控制状态），Swift 套件与 GUI 回归共用，保证无 CoreAudio 环境可测。

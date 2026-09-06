@@ -73,7 +73,7 @@
 
 > 不确定机型：苹果菜单 →「关于本机」——显示「芯片」为 Apple 芯片，显示「处理器」为 Intel。版本升级后文件名会带新版本号，从 [Releases 页面](https://github.com/xiongyihui/sonicanvas/releases/latest) 取最新即可。
 
-打开 DMG，把 Sonicanvas.app 拖入 Applications：安装包内嵌 Node 运行时与全部程序，不依赖任何已安装软件；数据存放在 `~/Library/Application Support/sonicanvas`。
+打开 DMG，把 Sonicanvas.app 拖入 Applications：安装包为纯原生（Swift 控制面 + 音频核 + WebKit 壳）且完全自包含，不依赖任何已安装软件；数据存放在 `~/Library/Application Support/sonicanvas`。
 
 > **Gatekeeper 提示**——安装包为 ad-hoc 签名（暂未公证），首次打开会被拦截：
 > - **macOS 15（Sequoia）及以后**：先双击打开一次（会被拦下）→ 系统设置 → 隐私与安全性 → 下拉到「已阻止使用 Sonicanvas.app…」→ 点**仍要打开** → 确认。macOS 15 起右键 →「打开」已不再绕过 Gatekeeper。
@@ -93,7 +93,8 @@ npm run build:dmg        # → dist/Sonicanvas_<版本>_<架构>.dmg（约 42MB�
 git clone https://github.com/xiongyihui/sonicanvas.git
 cd sonicanvas
 npm run build:native     # 编译 Swift 音频核（需 Xcode Command Line Tools）
-node bin/sonicanvas.js serve # daemon + GUI → http://127.0.0.1:7788
+npm run build:control    # 编译 Swift 控制面（sonicanvasd + CLI）
+npm run serve            # daemon + GUI → http://127.0.0.1:7788
 ```
 
 终端模式下权限归责终端：`./bin/sc-audio request-av` 请求麦克风、`./bin/sc-audio tap-permission` 请求系统音频录制。
@@ -208,7 +209,7 @@ sonicanvas doctor                               端到端自检
 全本地运行，无遥测。音频样本全程不离开本机的 Swift 音频核进程：
 
 ```
-Sonicanvas.app / 浏览器 GUI / CLI ──REST + SSE── Node 控制面（配置 · 校验 · 持久化）
+Sonicanvas.app / 浏览器 GUI / CLI ──REST + SSE── 原生 Swift 控制面 sonicanvasd（配置 · 校验 · 持久化）
                                               │ JSON 行协议
                                               ▼
                               sc-audio 音频核（Swift 常驻进程）
@@ -230,7 +231,7 @@ Sonicanvas.app / 浏览器 GUI / CLI ──REST + SSE── Node 控制面（配
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。速览：
 
 ```bash
-npm test              # 后端测试（密闭设计，无音频硬件也能全量运行）
+npm test              # 控制面测试（Swift 密闭套件 + i18n 检查，无音频硬件也能全量运行）
 npm run build:native  # 重新编译 Swift 音频核（解锁 DSP 密闭用例）
 npm run test:gui      # Playwright GUI 回归（无头浏览器；先 npm i -D playwright）
 npm run build:dmg     # 打包 Sonicanvas.app → DMG（含虚拟声卡驱动）

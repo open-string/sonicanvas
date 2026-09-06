@@ -1,7 +1,7 @@
 {
   "name": "sonicanvas",
   "version": "1.0.0",
-  "description": "macOS audio routing studio: virtual audio devices, per-app capture, mixing, effects. Web GUI + CLI.",
+  "description": "macOS audio routing studio: virtual audio devices, per-app capture, mixing, effects. Native Swift control plane + Web GUI.",
   "keywords": [
     "macos",
     "audio",
@@ -26,19 +26,14 @@
     "url": "https://github.com/xiongyihui/sonicanvas/issues"
   },
   "type": "module",
-  "bin": {
-    "sonicanvas": "bin/sonicanvas.js"
-  },
   "scripts": {
-    "serve": "node bin/sonicanvas.js serve",
-    "test": "node --test test/core.test.js test/dsp.test.js test/api.test.js test/cli.test.js test/hardware.test.js test/autolife.test.js test/sysroute.test.js test/placement.test.js test/plugin.test.js test/soundcard.test.js test/undo.test.js test/exchange.test.js test/driver.test.js test/perms.test.js test/i18n.test.js",
-    "test:core": "node --test test/core.test.js",
-    "test:dsp": "node --test test/dsp.test.js",
-    "test:api": "node --test test/api.test.js",
-    "test:cli": "node --test test/cli.test.js",
+    "serve": "bin/sonicanvas serve",
+    "test": "swift build --package-path native/control && native/control/.build/debug/sonicanvas-tests && node --test test/i18n.test.js",
     "test:gui": "node scripts/gui-test.mjs",
     "build:native": "swiftc -swift-version 5 -O -I native/clap -o bin/sc-audio native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift && codesign -f -s - bin/sc-audio",
-    "build:dmg": "scripts/build-dmg.sh"
+    "build:dmg": "scripts/build-dmg.sh",
+    "build:control": "swift build --package-path native/control -c release && cp native/control/.build/release/sonicanvasd native/control/.build/release/sonicanvas bin/",
+    "build:app": "npm run build:native && npm run build:control && swiftc -swift-version 5 -O -o bin/SonicanvasApp native/sonicanvas-app.swift"
   },
   "engines": {
     "node": ">=18"
