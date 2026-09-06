@@ -410,7 +410,11 @@ open class AudioCore {
         eventQueue.async { [weak self] in self?.onEvent(msg) }
     }
 
+    /// 核事件处理全程持共享锁:eventQueue 与 compileGraph/端点同步/REST 线程并发读写
+    /// nodeProfiles / blockAliases / coreSources / devices / defaults / engine.levels,
+    /// 无锁即数据竞争(实测 SIGSEGV @ pushLevels —— 字典缓冲被并发重建时读取)。
     func onEvent(_ msg: JSONValue) {
+        lock.lock(); defer { lock.unlock() }
         let event = msg["event"]?.stringValue ?? ""
         let data = msg["data"] ?? .object([:])
         switch event {

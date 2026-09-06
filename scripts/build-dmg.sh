@@ -45,13 +45,16 @@ scripts/build-driver.sh   # → build/SonicanvasVirtualAudio.driver（首启由 
 # ---------- 2. 组装 .app ----------
 echo "==> 组装 $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/web"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$DIST/Sonicanvas"  "$APP/Contents/MacOS/Sonicanvas"
 cp "$DIST/sonicanvasd" "$APP/Contents/MacOS/sonicanvasd"
-cp "$DIST/sonicanvas-cli" "$APP/Contents/MacOS/sonicanvas"
+# CLI 不能命名为 sonicanvas:与主可执行 Sonicanvas 在大小写不敏感的 APFS 上同路径,会覆盖壳
+# (CFBundleExecutable=Sonicanvas 启动的变成 CLI → 打印帮助即退,"启动挂掉"的根因之一)
+cp "$DIST/sonicanvas-cli" "$APP/Contents/MacOS/sonicanvas-cli"
 cp "$DIST/sc-audio"    "$APP/Contents/MacOS/sc-audio"
-cp -R web              "$APP/Contents/Resources/web"
+rm -rf "$APP/Contents/Resources/web"
+cp -R web              "$APP/Contents/Resources/web"   # 目标不存在 → 单层拷入(预建目录会让 cp -R 嵌套成 web/web)
 cp -R build/SonicanvasVirtualAudio.driver "$APP/Contents/Resources/SonicanvasVirtualAudio.driver"
 chmod +x "$APP/Contents/MacOS/"*
 
