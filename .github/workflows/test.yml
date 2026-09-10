@@ -45,6 +45,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # gui-test.mjs 起真实 daemon（bin/sonicanvasd）；fresh checkout 无 gitignore 的 bin/
+      - name: Build control plane
+        run: npm run build:control
+
       - name: Install Playwright
         run: |
           npm ci
