@@ -112,15 +112,18 @@ public func setupBundledDriver(appRoot: String, engine: RoutingEngine, hardware:
                                firstRunSeed: Bool, seedFirstRun: @escaping () -> Void,
                                pushEvent: @escaping (String) -> Void,
                                seedDelayMs: Double = 2000,
+                               halDir: String = HAL_DRIVER_DIR,
                                install: ((String, (String) -> Void) -> (status: String, error: String?))? = nil) -> String {
-    let install = install ?? { root, log in installBundledDriver(appRoot: root, logger: log) }
+    let install = install ?? { root, log in installBundledDriver(appRoot: root, halDir: halDir, logger: log) }
     guard let hardware else { return "skipped" }
     let log: (String) -> Void = { m in
         print("[driver] \(m)")
         pushEvent(m)
     }
     let freshInstall = firstRunSeed && engine.profileCount == 0
-    let driverCheck = checkBundledDriver(appRoot)
+    // halDir 须透传:落默认值会用真实系统 HAL 目录 —— 测试不密闭(宿主机驱动状态决定
+    // 通过与否),失败路径还会从测试进程弹真实 osascript 管理员授权
+    let driverCheck = checkBundledDriver(appRoot, halDir: halDir)
     if driverCheck != "needs-install" {
         if freshInstall { seedFirstRun() }
         return driverCheck

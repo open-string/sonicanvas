@@ -72,7 +72,8 @@ func registerDriverTests() {
         // 无硬件核(配置模式)整个跳过
         let e0 = try RoutingEngine(home: home)
         try eq(setupBundledDriver(appRoot: dir + "/bundled", engine: e0, hardware: nil,
-                                  firstRunSeed: true, seedFirstRun: { seeded += 1 }, pushEvent: { _ in }), "skipped")
+                                  firstRunSeed: true, seedFirstRun: { seeded += 1 }, pushEvent: { _ in },
+                                  halDir: hal), "skipped")
         try eq(seeded, 0)
 
         // current 路径:已装同版,零 Profile → 直接播种
@@ -83,7 +84,8 @@ func registerDriverTests() {
         let e1 = try RoutingEngine(home: home)
         let stub1 = AudioCore(engine: e1, helperCmd: ["/nonexistent"])
         try eq(setupBundledDriver(appRoot: dir + "/bundled", engine: e1, hardware: stub1,
-                                  firstRunSeed: true, seedFirstRun: { seeded += 10 }, pushEvent: { _ in }), "current")
+                                  firstRunSeed: true, seedFirstRun: { seeded += 10 }, pushEvent: { _ in },
+                                  halDir: hal), "current")
         try eq(seeded, 10, "current + 零 Profile 直接播种")
 
         // needs-install + 全新安装 → 装完(缓 seedDelay)再播种(install 注入,不弹真实授权)
@@ -93,16 +95,18 @@ func registerDriverTests() {
         let r3 = setupBundledDriver(appRoot: dir + "/bundled2", engine: e2, hardware: stub2,
                                     firstRunSeed: true, seedFirstRun: { seeded += 100 },
                                     pushEvent: { _ in }, seedDelayMs: 100,
+                                    halDir: hal,
                                     install: { _, log in log("安装虚拟声卡驱动"); return ("installed", nil) })
         try eq(r3, "install-started")
         try ok(waitFor(timeout: 3) { seeded >= 110 }, "装完缓一拍后播种(实际 seeded=\(seeded))")
 
         // 老用户(已有 Profile)驱动缺失 → 启动即安装但不播种
-        _ = try e2.addProfile(["name": "Old User"])
+        _ = makeDriverFixture(dir + "/bundled3", bin: [9, 9, 9]) // 与已装 [1,2,3] 异版 → needs-install
         var seeded4 = 0
         _ = setupBundledDriver(appRoot: dir + "/bundled3", engine: e2, hardware: stub2,
                                firstRunSeed: true, seedFirstRun: { seeded4 += 1 },
                                pushEvent: { _ in }, seedDelayMs: 100,
+                               halDir: hal,
                                install: { _, _ in ("installed", nil) })
         try ok(waitFor(timeout: 1) { true } && seeded4 == 0, "已有 Profile 不播种")
     }
