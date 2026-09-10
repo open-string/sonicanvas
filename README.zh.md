@@ -68,8 +68,8 @@
 
 | 安装包 | 机型 |
 |---|---|
-| [`Sonicanvas_1.0.0_arm64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.0.0_arm64.dmg) | Apple 芯片（M1 及以后） |
-| [`Sonicanvas_1.0.0_x86_64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.0.0_x86_64.dmg) | Intel 芯片 |
+| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple 芯片（M1 及以后） |
+| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel 芯片 |
 
 > 不确定机型：苹果菜单 →「关于本机」——显示「芯片」为 Apple 芯片，显示「处理器」为 Intel。版本升级后文件名会带新版本号，从 [Releases 页面](https://github.com/xiongyihui/sonicanvas/releases/latest) 取最新即可。
 

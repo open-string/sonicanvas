@@ -460,6 +460,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
         env["SONICANVAS_HOME"] = homeDir
         env["SONICANVAS_SUPERVISED"] = "1"
+        // 安装版 bundle 内没有 package.json，daemon 的版本兜底读不到 —— 壳把打包时写入
+        // Info.plist 的版本号传下去（裸二进制开发态无此键，仍走 package.json 兜底）
+        if let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            env["SONICANVAS_APP_VERSION"] = ver
+        }
         proc.environment = env
         // 守护进程日志 → Application Support/sonicanvas/daemon.log（排查问题用）
         let logPath = homeDir + "/daemon.log"

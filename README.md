@@ -68,8 +68,8 @@ Download the DMG (~42 MB) from [GitHub Releases](https://github.com/xiongyihui/s
 
 | Download | Machine |
 |---|---|
-| [`Sonicanvas_1.0.0_arm64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.0.0_arm64.dmg) | Apple silicon (M1 and later) |
-| [`Sonicanvas_1.0.0_x86_64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.0.0_x86_64.dmg) | Intel |
+| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple silicon (M1 and later) |
+| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel |
 
 > Not sure which:  → About This Mac — "Chip" means Apple silicon, "Processor" means Intel. After a version bump the filename changes; grab the latest from the [Releases page](https://github.com/xiongyihui/sonicanvas/releases/latest).
 
