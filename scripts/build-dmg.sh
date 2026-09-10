@@ -26,7 +26,7 @@ ARCH=$(uname -m) # x86_64 / arm64
 DIST="$ROOT/dist"
 APP="$DIST/Sonicanvas.app"
 CACHE="$DIST/cache"
-mkdir -p "$DIST"
+mkdir -p "$DIST" "$CACHE" # CACHE 需显式建：全新 checkout 无 dist/（gitignore），图标编译 -o 直写其下
 
 echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 
