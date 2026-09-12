@@ -5,7 +5,7 @@
 [![tests](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml/badge.svg)](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml)
 ![ui](https://img.shields.io/badge/UI-English%20%7C%20%E4%B8%AD%E6%96%87-blue)
 
-**An open-source audio routing studio for macOS** — the free Loopback alternative. Devices, apps, mixers, effects, and recorders are nodes on a freeform canvas; every wire is a channel-level audio path. Record a single app, drop a reverb on a live stream, hand OBS a virtual sound card — it's all a few drags.
+**An open-source audio routing studio for macOS**: devices, apps, mixers, effects, and recorders are nodes on a freeform canvas; every wire is a channel-level audio path. Multitrack podcast capture, reverb on a live stream, a virtual sound card for OBS, grabbing one app's audio, sending system audio anywhere — rich audio scenarios, wired up in a few drags.
 
 [中文文档 →](README.zh.md)
 

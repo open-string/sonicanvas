@@ -5,7 +5,7 @@
 [![tests](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml/badge.svg)](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml)
 ![ui](https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%7C%20English-blue)
 
-**macOS 音频路由工作室**（免费开源的 Loopback 替代）：设备、应用、混音器、效果器、录音机都是一张画布上的节点，连线就是声道级的音频通路——单独录某个应用的声音、给一条流加混响、给 OBS 一块虚拟声卡，拖几根线就完成。
+**开源的 macOS 音频路由工作室**：设备、应用、混音器、效果器、录音机都是一张画布上的节点，连线就是声道级的音频通路——播客分轨录制、直播加混响、给 OBS 一块虚拟声卡、单独抓某个应用的声音、把系统音频引去任何地方……丰富的音频场景，拖几根线就搭出来。
 
 [English README →](README.md)
 
