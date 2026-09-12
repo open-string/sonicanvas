@@ -1,6 +1,6 @@
 # sonicanvas 架构
 
-> 基于 v6 代码（v5 重构：连线红绿语义 / 设备拆分 / 混音台化 mixer / 单一生效 Profile / 自动节点生命周期下沉服务端）整理。快速上手见 [README](README.md)，开发实录见 [docs/audio-dev.md](docs/audio-dev.md)。
+> 基于 v1.1.0 代码整理（2026-09；控制面已由 Node 全量重构为原生 Swift——文中 `model.js`/`engine.js` 等历史文件名已同步替换为 SonicanvasKit 对应模块）。快速上手见 [README](README.zh.md)，开发实录见 [docs/audio-dev.md](docs/audio-dev.md)。
 
 ## 1. 总览
 
@@ -39,7 +39,7 @@
                 └───────────────────────────────────────┘
 ```
 
-音频样本**全程不离开 Swift 核**（tap/capture IOProc → FrameRing → 混音线程/主输出 IOProc → 播放/录音）；Node 侧零 DSP，浏览器只做图编辑与电平显示。
+音频样本**全程不离开 Swift 核**（tap/capture IOProc → FrameRing → 混音线程/主输出 IOProc → 播放/录音）；控制面与 GUI 零 DSP，浏览器只做图编辑与电平显示。
 
 **实时路径契约**（2026-08 审计整改后的不变量）：
 
@@ -54,7 +54,7 @@
 
 ```
 sonicanvas/
-├── native/sc-audio.swift      # Swift CoreAudio 助手（约 2600 行，两种角色）
+├── native/sc-audio.swift      # Swift CoreAudio 助手（约 3800 行，两种角色）
 │   ├── 一次性 CLI：list / processes / default[-input] / request-av /
 │   │   tap-permission / perm-status（无弹窗状态查询）/ graph-selftest /
 │   │   plugin-scan / plugin-probe（多格式目录扫描与单插件探测）/ capture / play
@@ -82,8 +82,12 @@ sonicanvas/
 │                              #   删除前先静默停端点（quiesceDevice），带活跃 IOProc 重配会卡死
 │                              #   HAL 客户端侧锁。另：无 TCC 麦克风权限的进程开输入流会数字静音
 │                              #   且偶发 HAL 锁死 —— 端到端音频验证需在有授权的宿主（终端）跑
-├── native/sonicanvas-app.swift    # Sonicanvas.app 壳（AppKit+WKWebView，约 300 行）：
-│                              #   拉起内嵌 Node daemon / 加载 GUI / 退出清理；
+├── native/sonicanvas-app.swift    # Sonicanvas.app 壳（AppKit+WKWebView，约 700 行）：
+│                              #   拉起内嵌原生 sonicanvasd（端口复用探测 / spawn 时传
+│                              #   SONICANVAS_APP_VERSION=Info.plist 版本，daemon 健康检查
+│                              #   与设置页据此显示版本）/ 加载 GUI / 原生菜单栏
+│                              #   （Profile 切换·新建、偏好、缩放、⌘N）/ WKWebView 消息桥
+│                              #   （sonicanvasShell：TCC 授权代请求、菜单命令下发）；
 │                              #   自管道模式捕获 SIGTERM/SIGHUP 走正常退出流程
 ├── native/control/           # 原生控制面（SPM 包，取代 src/ 的 Node 控制面）
 │   ├── Package.swift         # targets：SonicanvasKit（库）/ sonicanvasd（daemon）/
@@ -117,13 +121,15 @@ sonicanvas/
 │   │                     #   renderMain = NodePool retained 化（卡片按 node.id 键控
 │   │                     #   HTML 串比对，未变化的卡片跨渲染保留 —— SSE 高频刷新
 │   │                     #   不再整块重建：悬停/拖拽状态、电平动画相位、滚动位置
-│   │                     #   天然保留）；⌘Z/⇧⌘Z 撤销重做走服务端命令栈
+│   │                     #   天然保留）；⌘Z/⇧⌘Z 撤销重做走服务端命令栈；
+│   │                     #   ⌘K 命令面板（全动作模糊搜索+键盘导航）与 F 专注模式
+│   │                     #   （隐藏全部界面元素，画布独占）
 │   ├── i18n.js           # zh/en 双语词典 + t() 取值（{xxx} 插值，缺失回退 zh→key）
 │   ├── lib/              # 无 DOM 依赖的纯逻辑模块（依赖经参数/live-binding 注入）
 │   │   ├── dom/net/icons # $/$$/esc、api 信封、图标常量
 │   │   ├── zoom.js       # 缩放状态与指针锚定算法（live binding + 重绘回调注入）
 │   │   └── place.js      # 落位纯几何（NODE_GAP/重叠判定/findFreeSpot/尺寸估计）——
-│   │                     #   GUI 与服务端 placement.js 共用的单一来源
+│   │                     #   GUI 与服务端 Placement.swift 共用的单一来源
 │   └── style.css         # 设计 token（:root dark / [data-theme=light] 整组覆盖）+ 组件样式
 ├── bin/sc-audio          # 音频核 swiftc -O 产物（npm run build:native）
 ├── bin/sonicanvasd       # 原生控制面 daemon（npm run build:control）
@@ -133,25 +139,25 @@ sonicanvas/
 │   ├── build-driver.sh   # 编译 HAL 虚拟声卡驱动 bundle
 │   ├── gui-test.mjs      # GUI 回归（密闭 daemon + Playwright 无头）
 │   └── make-icon.swift   # CoreGraphics 渲染应用图标 1024 PNG → icns
-└── test/                 # node --test：core/dsp/api/cli/hardware/autolife/sysroute
-    └── fixtures/fake-audio-helper.mjs  # 密闭测试桩：模拟核协议
+└── test/                 # node --test：i18n（zh/en 键对称 + app.js 用键可解析）
+    └── fixtures/fake-audio-helper.mjs  # 密闭测试桩：模拟核协议（Swift 套件与 GUI 回归共用）
 ```
 
 ### 模块职责边界
 
 | 模块 | 负责 | 明确不做 |
 |---|---|---|
-| `model.js` | 数据形状与不变量（端口数、mixer 单输出、声道上限） | 任何 I/O |
-| `engine.js` | 图的事实源、校验、生效 Profile、持久化触发、事件 | DSP、CoreAudio |
-| `autolife.js` | auto 节点的增删裁决（采纳/回收/用户删除记忆） | 图校验、DSP |
-| `audiocore.js` | 图→核协议编译（compileGraph 单一编译器）、核生命周期监督、事件翻译 | 图校验、存储 |
+| `Model.swift` | 数据形状与不变量（端口数、mixer 单输出、声道上限） | 任何 I/O |
+| `Engine.swift` | 图的事实源、校验、生效 Profile、持久化触发、事件 | DSP、CoreAudio |
+| `AutoLife.swift` | auto 节点的增删裁决（采纳/回收/用户删除记忆） | 图校验、DSP |
+| `AudioCore.swift` | 图→核协议编译（compileGraph 单一编译器）、核生命周期监督、事件翻译 | 图校验、存储 |
 | `sc-audio core` | 全部实时音频、HAL 状态查询与事件 | 路由语义（按收到的图执行） |
 | `web/app.js` | 图编辑 UI、两类连线渲染、电平策略、启用开关、主题/语言偏好 | 路由语义、自动节点裁决（只发起 API） |
 | `web/i18n.js` | 全部 GUI 文案（zh/en），用户视角措辞（「默认输出」等） | 业务逻辑 |
 
 ## 3. 数据结构
 
-### 3.1 持久化：`~/.sonicanvas/config.json`（v4：只加载当前版本，旧版本直接拒绝；meta 字段白名单 RoutingEngine.META_KEYS，跨模块写经 setMeta/deleteMeta）
+### 3.1 持久化：`$SONICANVAS_HOME/config.json`（终端默认 `~/.sonicanvas`；.app 为 `~/Library/Application Support/sonicanvas`，首启自动从旧位置迁移一次。v4：只加载当前版本，旧版本直接拒绝；meta 字段白名单 RoutingEngine.META_KEYS，跨模块写经 setMeta/deleteMeta）
 
 ```jsonc
 {
@@ -165,7 +171,7 @@ sonicanvas/
 }
 ```
 
-### 3.2 Profile / Node / Edge（`model.js` v3）
+### 3.2 Profile / Node / Edge（`Model.swift`）
 
 ```
 Profile { id, name, nodes: Node[], edges: Edge[], createdAt, updatedAt }
@@ -173,13 +179,14 @@ Node    { id: "nd_*", type, kind, ref, channels, inChannels, params, x, y, creat
 Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级，ch 从 0 起
 ```
 
-**Node 按 `type` 分三类（决定端口方向），按 `kind` 分七种（决定语义）：**
+**Node 按 `type` 分四类（决定端口方向）：source / processor / output / soundcard，按 `kind` 分 14 种（决定语义）：**
 
 | type | kind | 端口 | ref / 关键 params |
 |---|---|---|---|
 | source | `input` | channels 出 | `ref = {id:"hw_*_in", name}`；**无电平条**；音量/静音=系统输入控制 |
 | source | `application` | channels 出 + 录音时 inChannels 入 | `ref = {id:"app:名", name, muteOriginal, pid}`（音量=内部增益） |
 | source | `system` | 2 出 | 指向环回输入（sysroute 自动建） |
+| source | `midi` | 1 个 MIDI 出（无音频口） | CoreMIDI 输入设备：`ref={id:设备id, name}`；`virtual` 键盘（ref.id=keyboard，音符经 /api/midi/keys 注入） |
 | processor | `mixer` | inChannels 入 / **恒 1 出** | `params.inputGains[]` 每输入端口一条音量；全部输入**求和**到单输出 |
 | processor | `filter` | in 入 / channels 出 | `params.filterType: gain\|lowpass\|highpass, freq` |
 | source | `tone` | 2 出 / 无入 | 信号发生器（常驻测试音）：`params {freq(20..20k 对数), amp(0..1), on}`；on=true 编译为 `tone.start` 端点 + source 节点（与临时注入同机制），off=空端点静音待命（接线保留）；freq/amp 变更经端点重启生效（toneChanged） |
@@ -188,11 +195,12 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | source | `seq` | 无音频端口 / 1 个 MIDI 出 | 步进音序器（v14）：`params {steps: 16×{on,note}, bpm 30–300, division 1/2/4(每拍步数), gate 0.05–1, playing}`；音频时钟驱动，走既有 MIDI 路由 |
 | processor | `block` | 端口从定义推导 | 自定义 Block（v14）：`node.block` 内嵌子图定义副本（`{name,nodes,edges,inputs,outputs,midiIns}`）；编译期展开，核无感知；v1 不透出内部参数，编辑=解散重存 |
 | output | `device` | channels 入 | `ref` 指输出侧；音量/静音=系统输出控制 |
+| output | `midiout` | 1 个 MIDI 入（无音频口） | CoreMIDI 目的地：`ref={id:设备id}`；`virtual` = sonicanvas 虚拟 MIDI 输出（软音源直连） |
 | soundcard | `soundcard` | channels 入 + channels 出 | 虚拟双向设备合一节点：入=播放侧（output.start 扇出）/ 出=采集侧（capture.start 拉流）；`ref={id:hw_<slug>, name, uid?, virtual:true}`（sonicanvas 管理的卡带稳定 uid）；音量=系统输出侧；两侧独立电平条；managed 卡卡上可改通道数/删设备 |
 
 **v3 关键变化**：
 - 双向设备（BlackHole 等）拆为 **input + device 两个节点**（不同 ref，各自唯一）；`virtual` 处理节点与 `device.params.capture` 已移除。
-  **v13 起：虚拟双向设备（transport=virtual 且双向）归一为单个 soundcard 节点**（soundcards.js 在设备表就绪/变化时合并拆分节点）。
+  **v13 起：虚拟双向设备（transport=virtual 且双向）归一为单个 soundcard 节点**（Soundcards.swift 在设备表就绪/变化时合并拆分节点）。
 - `params.origin: manual|auto`：auto 节点由 AutoLife 管理；用户在其上连线即「采纳」（engine.addEdge 置 `pinned`）。
 - 同 ref（设备 id / 应用名）在 profile 内**唯一**——多客户端并发不会重复建节点。
 - `edge.muted`：点击绿线静音；编译期跳过（等效音量归零），不参与环判定。
@@ -211,10 +219,15 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | `core.hello` | — | pid/version/rate/devices 全量/defaults |
 | `core.processes` | — | HAL 客户端进程表（归因数据，核内查询零 spawn） |
 | `core.devices` | — | 设备全量（占用/默认/音量/静音标志） |
+| `core.perms` / `core.shutdown` | — | TCC 状态进程内查询（授权引导零子进程）/ 请求核优雅退出 |
 | `tap.start` | key,pid,mute | 进程 tap（mute=静音原声；需 System Audio Recording 权限） |
 | `capture.start` | key,hwId,channels | 设备输入采集 |
 | `tone.start` / `source.stop` | | 测试音 / 停端点 |
 | `output.start` / `output.stop` | key,hwId,channels | 播放端点 |
+| `player.start` | key,file,loop? | 文件播放端点（player 节点；播完发 `player.ended` 事件） |
+| `midi.devices` / `midi.list` | — | CoreMIDI 源/目的地表 |
+| `midi.note` | key,note,on? | MIDI 音符注入（虚拟键盘 → seq/midi 图） |
+| `plugin.gui.open` / `plugin.gui.close` / `plugin.param` | key,… | 第三方插件编辑器窗口开关；插件参数变化上报（核→GUI） |
 | `mix.set` | nodes+edges | **原子替换**执行图（见 3.4） |
 | `record.start` / `record.stop` | key,file,channels | 核内录音→WAV（**流式写盘**：启动即建文件+占位头，音频线程只入小缓冲、writer 队列异步转 Int16 落盘，停止回填 RIFF/data 长度；创建失败启动即报错；无时长上限） |
 | `device.control` | hwId,scope,volume?,mute? | 系统设备音量/静音统一入口（scope=input 的 mute = 声卡输入静音） |
@@ -232,12 +245,14 @@ Edge    { id: "ed_*", from: {node, ch}, to: {node, ch}, muted? }   // 声道级�
 | `devices.changed` | 设备列表/音量/静音签名变化 | `{devices:[…全量…]}` |
 | `defaults.changed` | 系统默认输入/输出变化 | `{input, output}` |
 | `source.ended` | tap 的进程退出 | `{key, pid, reason}` |
+| `source.stalled` | 源端点长时间无数据 | `{key, pid, idleSec}` |
+| `player.ended` | 播放器文件播完 | `{key}` |
 | `log` | 端点起停 | `{msg}` |
 
 ### 3.4 执行图 `mix.set`（核内数据结构）
 
 ```
-nodes: [{ key, kind: source|mixer|filter|plugin|seq|sink|recorder,
+nodes: [{ key, kind: source|mixer|filter|plugin|seq|player|sink|recorder,
           channels, inChannels, gain, muted, mono?,
           inputGains?: [Float],   // mixer：每输入端口音量（求和时应用）
           source?,                // source 节点拉取的核端流 key
@@ -259,29 +274,33 @@ inputGains 加权）→ 节点处理（gain/biquad）→ 终端扇出（硬件 r
 meters 累计（含 `seq:{step,playing}` 播放位置）。
 **应用输入连线（送音）已禁用**：macOS 无进程音频注入 API，喂录音应用只能经环回虚拟设备中转（与直连语义不符）——引擎拒绝指向应用节点的边并提示；遗留送音边在加载时清理。
 
-### 3.5 REST 与 SSE（`server.js`，统一 `{ok,data}` 信封）
+### 3.5 REST 与 SSE（`ApiServer.swift`，统一 `{ok,data}` 信封）
 
 | 路由 | 说明 |
 |---|---|
 | `GET/POST/PATCH/DELETE /api/profiles[/:id][/nodes|/edges]` | 图 CRUD（POST/PATCH profile 支持 `{active}` 生效切换——GUI 新建即传 active:true 切换到新配置；PATCH edge 支持 `{muted}`） |
 | `POST /api/profiles/:id/activate` | 激活（等价 PATCH {active:true}） |
+| `POST /api/profiles/import` | Profile JSON 导入（ID 全部重生成，不与现有冲突） |
 | `GET /api/physical?refresh=1` | 设备表（refresh 走核内 `core.devices`；无核=空表） |
 | `GET /api/plugins?refresh=1` | CLAP 插件目录（子进程扫描缓存：描述符/端口/参数/延迟；refresh 重扫） |
 | `GET /api/apps` | 应用表（核缓存≤3s；无核=空表） |
 | `POST /api/apps/pick` `{path?}` | 应用选择：无 path 弹原生文件对话框（默认 /Applications）；返回 {name=CFBundleExecutable, path} 或 {canceled} —— 未运行应用上画布 |
+| `GET /api/apps/icon` | 应用图标（iconutil/qlmanage + 落盘缓存） |
+| `POST /api/player/pick` `{path?}` | 播放器文件选择：无 path 弹文件对话框，返回所选音频文件（player 节点用） |
 | `POST /api/devices/control` `{hwId,scope,volume?,mute?}` | 系统音量/静音统一入口（含声卡输入静音） |
+| `POST /api/system/default` `{kind,id}` | 切换系统默认输入/输出（设备行「设为默认」，免开系统设置） |
 | `GET/POST /api/blocks`、`DELETE /api/blocks/:id`、`GET /api/blocks/:id/export`、`POST /api/blocks/import`、`POST /api/profiles/:id/nodes/:nid/dissolve` | Block 库（v14）：POST=画布多选存块（`{profileId,nodeIds,name}`，端口自动推导）；实例化经 `POST …/nodes {kind:'block', blockId}`（内嵌定义副本）；export/import=`.scblock` JSON（导入端口重推导+重名加序号）；dissolve=解散回画布（⌘Z 可逆）。库随 config.json 持久化（顶层 `blocks`），快照随 profiles SSE 下发 |
 | `GET /api/midi`、`POST /api/midi/keys` | MIDI 设备/目的地列表；键盘虚拟弹奏注入 |
 | `POST /api/undo`、`POST /api/redo`、SSE `recordings`（record start/stop 广播——前端零轮询：perms/recordings 全事件化） | 画布撤销/重做（⌘Z/⇧⌘Z）：engine 快照式命令栈 —— 用户图变更（节点/连线增删改·移动·参数，REST 路由层 withUndo 捕获）可逆；600ms 同 profile 合并（批删=一步）；AutoLife/服务端编排不入栈；变更失败自动回退快照不消耗历史 |
 | `GET/POST /api/vdevices`、`PATCH/DELETE /api/vdevices/:uid` | sonicanvas 虚拟声卡 CRUD：创建（name+channels）成功后**自动把 soundcard 节点加到生效（或唯一）Profile 画布**；PATCH 通道数同步节点端口；DELETE 连带移除全部 Profile 内同 uid 节点 |
 | `POST /api/system-audio` `{action: on/off, profileId?}` | sysroute 编排（on+profileId 时自动激活该 Profile）；环回收敛：已有 sonicanvas 虚拟声卡优先 → 无卡但自研驱动在场自动创建「Sonicanvas System Audio」2ch 专用卡（无需 BlackHole）→ 回退传统环回设备 |
 | `POST /api/record/start|stop`、`POST /api/audio/tone`、`GET /api/audio/tap/:id` | 录音/测试音/电平（tone·record 仅对生效 Profile；tone 仅 CLI 入口，GUI 按钮已移除） |
-| `GET /api/record/files`、`POST /api/record/reveal` `{file}` | 最近录音：recordings 目录新→旧 20 条（名称/大小/mtime）；reveal 在 Finder 定位（仅目录内 .wav，防路径穿越）—— GUI 录音机节点「最近录音」弹层入口 |
+| `GET /api/record/status`、`GET /api/record/files`、`POST /api/record/reveal` `{file}` | 录音状态；最近录音：recordings 目录新→旧 20 条（名称/大小/mtime）；reveal 在 Finder 定位（仅目录内 .wav，防路径穿越）—— GUI 录音机节点「最近录音」弹层入口 |
 | `GET /api/permissions` | TCC 状态（不弹窗）：`{available, mic, audioCapture}` |
 | `POST /api/permissions/request` `{kind}` | 发起授权请求（触发系统弹窗，阻塞至应答，~200s 超时） |
 | `POST /api/permissions/open-settings` `{kind}` | 打开系统设置对应隐私面板（白名单深链，供被拒后引导） |
 | `GET/PUT /api/preferences` | 用户偏好（布尔白名单 `flowAnim/meters/selfNode/autoOnboard`，`meta.preferences` 随 config.json 持久化，多端同步；PUT 即广播 SSE） |
-| `POST /api/log` `{level,message,stack?}` | GUI 轻量日志上报（fire-and-forget → daemon stdout/daemon.log） |
+| `POST /api/log` `{level,message,stack?}`、`GET /api/events/log` | GUI 轻量日志上报（fire-and-forget → daemon stdout/daemon.log）；daemon 事件环形缓冲 |
 | `GET /api/hardware`、`GET /api/health` | 核状态（captures 拆分 `pid`/`hwId` 字段）/健康 |
 
 SSE `/api/events`：`hello` / `profiles`（快照含 meta.activeProfileId）/ `levels` / `apps` / `ambient` / `preferences` / `recordings` / `perms` / `event-log` / `source-error`（核侧源/输出端点启动失败 → GUI toast）/ `plugin-status`（插件加载失败降级直通/恢复 → toast + 节点「直通」徽标；`GET /api/hardware` 的 `pluginWarnings` 供晚启动页面补齐）。
@@ -334,7 +353,7 @@ v11 落地 CLAP（MIT 头 vendor 于 `native/clap/`，纯 C ABI，dlopen 直载�
 ### 结构（四层，崩溃隔离是主线）
 
 ```
-GUI 插件 tab ──GET /api/plugins── PluginCatalog（Node，TTL 缓存/并发去重/90s 看门狗）
+GUI 插件 tab ──GET /api/plugins── PluginCatalog（Swift，TTL 缓存/并发去重/90s 看门狗）
                                         │ spawn 子进程（崩溃隔离）
                                         ▼
                    sc-audio plugin-scan（CLAP/LV2 目录文件 + AU 组件枚举）
@@ -344,7 +363,8 @@ GUI 插件 tab ──GET /api/plugins── PluginCatalog（Node，TTL 缓存/�
 （图编译） mix.set kind=plugin ──▶ PluginInstanceCache ──▶ GraphPluginInstance 协议
                         ├─ ClapInstance（dlopen .clap → 事件制参数）
                         ├─ AuInstance（AudioComponentInstanceNew → SetRenderCallback + AudioUnitRender）
-                        └─ Lv2Instance（dlopen bundle 内 .dylib → lv2_descriptor 匹配 URI → 控制端口参数）
+                        ├─ Lv2Instance（dlopen bundle 内 .dylib → lv2_descriptor 匹配 URI → 控制端口参数）
+                        └─ Vst3Instance（bundleEntry → vtable 槽位直调 + IEditController 参数）
 ```
 
 - **扫描与探测全部在子进程**：第三方插件初始化崩溃只损失该插件的扫描结果（记 error 字段，GUI 隐藏），
@@ -389,9 +409,9 @@ format 缺省 = clap（v11 存量图兼容，控制面与核内同规则）。�
 
 ### 测试
 
-`test/plugin.test.js`（9 项密闭）：模型（端口元数据/格式身份/AU 免 path/乐器拒绝/参数过滤）、引擎（多实例/参数合并校验）、
-compileGraph（三格式编译出 format 分发）、PluginCatalog（假 helper 子进程扫描/缓存/find）、REST（/api/plugins + 建/改节点）。
-GUI 回归（gui-test）注入假目录断言：AU/CLAP/LV2 分组头/添加上画布/参数滑杆 PATCH 落库/乐器隐藏（70 断言全过）。
+Swift 密闭套件（CoreTests/ApiTests）：模型（端口元数据/四格式身份/AU 免 path/乐器拒绝/参数过滤/⌘D 副本 pluginId 归一）、
+引擎（多实例/参数合并校验）、PluginCatalog（假 helper 子进程扫描/缓存/find）、REST（/api/plugins + 建/改节点）。
+GUI 回归（gui-test）注入假目录断言：AU/CLAP/LV2/VST3 分组头/添加上画布/参数滑杆 PATCH 落库/乐器隐藏。
 真实 DSP：`graph-selftest` 带 plugin 节点跑 tone→插件→sink 的 RMS 验证 —— CLAP（Dragonfly 混响 dry/wet）、
 AU（AULowpass 截止 200Hz 衰减过半，系统自带恒可跑）、LV2（Dragonfly 混响 dry_level 端口，未装则跳过）、
 VST3（Dragonfly 混响 dry_level 经 IParameterChanges，未装则跳过）+ 偏好格式过滤用例。
@@ -489,6 +509,7 @@ body
 - **设备控制**：设备卡音量条=系统音量（⌘ 图标、去抖写+乐观更新+事件回读校准），静音=系统静音。
 - **生效**：顶部「生效」开关（全局唯一）；未生效 Profile 画布降饱和、测试音/录音停用。
 - **meters**：`levels` SSE → meterTargets（按 METER_BUS 策略）→ rAF+interval 双驱动；-60..0 dBFS 刻度、峰值保持、静默 3s 自停。
+- **⌘K 命令面板 / F 专注模式**：全部动作（切 Profile、加节点、系统音频、偏好……）一个面板模糊搜索 + 键盘导航直达；F 隐藏全部界面元素进入画布独占视图（F/Esc 退出）。
 
 ## 6. 权限模型（macOS TCC）
 
@@ -514,13 +535,14 @@ body
 
 1. `swiftc -O` 编译音频核 `sc-audio` 与壳 `Sonicanvas`（native/sonicanvas-app.swift，AppKit+WKWebView）。
 2. SPM release 构建 `sonicanvasd` / `sonicanvas` CLI；.app 完全自包含纯原生（仓库零 npm 运行时依赖）。
-3. 组装 `.app`：`MacOS/{Sonicanvas,sonicanvasd,sonicanvas,sc-audio}`（壳/控制面/CLI/音频核全原生）+ `Resources/web`（GUI，daemon 同源伺服）+ `Resources/SonicanvasVirtualAudio.driver`（HAL 驱动随包分发：daemon 启动时 `Driver.swift` 与系统 HAL 目录比对主二进制 sha256，缺失/异版 → osascript 管理员授权安装 + 重启 coreaudiod；首启 seed 等安装落定再建声卡）+ `Info.plist`（麦克风用途声明、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
+3. 组装 `.app`：`MacOS/{Sonicanvas,sonicanvasd,sonicanvas-cli,sc-audio}`（壳/控制面/CLI/音频核全原生；CLI 必须命名 `sonicanvas-cli`——大小写不敏感的 APFS 上与壳同名会同路径覆盖，曾致"启动即挂"）+ `Resources/web`（GUI，daemon 同源伺服）+ `Resources/SonicanvasVirtualAudio.driver`（HAL 驱动随包分发：daemon 启动时 `Driver.swift` 与系统 HAL 目录比对主二进制 sha256，缺失/异版 → osascript 管理员授权安装 + 重启 coreaudiod；首启 seed 等安装落定再建声卡）+ `Info.plist`（麦克风与系统音频用途声明——后者是 TCC 弹窗必需的隐藏键 `NSAudioCaptureUsageDescription`、LSMinimumSystemVersion 13）+ 图标（scripts/make-icon.swift → iconset → icns）。
 4. ad-hoc 签名（无开发者证书；对外分发需自签 Developer ID 并公证）。
-5. DMG：显式大小稀疏镜像 → 挂载拷贝（app + /Applications 快捷方式）→ UDZO 压缩（~42MB）。
+5. DMG：显式大小稀疏镜像 → 挂载拷贝（app + /Applications 快捷方式）→ UDZO 压缩（约 2.5MB——全原生、零内嵌运行时）。
 
-壳运行时：默认 7788 已有 sonicanvas daemon 则复用（开发场景），否则选空闲端口并拉起 `MacOS/sonicanvasd serve`；`SONICANVAS_HOME=~/Library/Application Support/sonicanvas`（首启自动迁移 `~/.sonicanvas`，此后两目录独立）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `SONICANVAS_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
+壳运行时：默认 7788 已有 sonicanvas daemon 则复用（开发场景），否则选空闲端口并拉起 `MacOS/sonicanvasd serve`；`SONICANVAS_HOME=~/Library/Application Support/sonicanvas`（首启自动迁移 `~/.sonicanvas`，此后两目录独立）+ `SONICANVAS_APP_VERSION`（取 Info.plist CFBundleShortVersionString，daemon /api/health 与设置页据此显示版本——bundle 内没有 package.json 可读）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `SONICANVAS_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
 
 ## 8. 测试结构
 
-`npm test`（91 项 Swift + i18n 检查）：Swift 密闭套件（`native/control/Tests`，自研断言运行器）覆盖 —— `core`（模型/引擎/生效唯一/同 ref 唯一/连线静音/B2 环检测/损坏配置响亮报错/偏好/应用归并）、`undo`（快照/600ms 合并/失败回退）、`exchange`（Profile 导入导出/Block 存块·端口推导·实例化·编译展开·解散·导入）、`placement`（落位几何）、`plugin`（目录服务/模型校验/参数合并）、`driver`（指纹比对/安装状态机/启动编排播种）、`autolife`（自动出现/采纳/回收/删除记忆/running 输入/自身过滤）、`sysroute`（桩：收敛建卡/兜底恢复/warnings 差分/不支持判定）、`hardware`（node 假核 e2e：握手/tap 按名解析/未生效不编译/muted 边/tone 端到端/录音 WAV/vdevices/设备控制/默认切换/MIDI 路由/SEQ 负载/双端点/环回优先级）、`api`（REST 信封/SSE/Origin 403/穿越防护/vdevices/sysroute 端到端/录音列表+reveal/权限态/仅配置模式）、`dsp`（真实 sc-audio graph-selftest：直连/音量/求和/inputGains/声道路由/静音/低通/每通道 RMS）。
+`npm test` = `swift build`（debug）→ `native/control/.build/debug/sonicanvas-tests`（91 项密闭）→ `node --test test/i18n.test.js`（zh/en 键对称 + app.js 用键可解析）。Swift 密闭套件（`native/control/Tests`，自研断言运行器，CLT 无 XCTest 也能跑；按文件分 `CoreTests` / `UndoExchangeTests` / `DriverAutolifeSysrouteTests` / `HardwareTests` / `ApiTests` / `DspTests`）覆盖 —— `core`（模型/引擎/生效唯一/同 ref 唯一/连线静音/B2 环检测/损坏配置响亮报错/偏好/应用归并/落位几何/插件目录服务与模型校验）、`undo`（快照/600ms 合并/失败回退）、`exchange`（Profile 导入导出/Block 存块·端口推导·实例化·编译展开·解散·导入）、`driver`（指纹比对/安装状态机/启动编排播种——halDir 密闭注入）、`autolife`（自动出现/采纳/回收/删除记忆/running 输入/自身过滤）、`sysroute`（桩：收敛建卡/兜底恢复/warnings 差分/不支持判定）、`hardware`（node 假核 e2e：握手/tap 按名解析/未生效不编译/muted 边/tone 端到端/录音 WAV/vdevices/设备控制/默认切换/MIDI 路由/SEQ 负载/双端点/环回优先级）、`api`（REST 信封/SSE/Origin 403/穿越防护/vdevices/sysroute 端到端/录音列表+reveal/权限态/仅配置模式）、`dsp`（真实 sc-audio graph-selftest：直连/音量/求和/inputGains/声道路由/静音/低通/每通道 RMS）。
+`npm run test:gui`：Playwright 无头浏览器跑完整 GUI 回归（gui-test.mjs 密闭起真 daemon，需先 `npm run build:control` 产出 `bin/sonicanvasd`）。
 `test/fixtures/fake-audio-helper.mjs`（dev 工具链，node）完整模拟核协议（meters 传播、录音 WAV、设备控制状态），Swift 套件与 GUI 回归共用，保证无 CoreAudio 环境可测。
