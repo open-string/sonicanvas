@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* explore — 用户视角体验脚本：连真实 daemon（BASE，默认 7788），Playwright 驱动。
+/* explore — 用户视角体验脚本：连真实 daemon（BASE，默认 17788），Playwright 驱动。
  * 用法: node scripts/explore.mjs <scenario-name>
  * 场景写在下方 SCENARIOS 表；截图输出 gui-test-screenshots/explore/。
  * 收集页面 console 错误 / 页面异常，末尾汇总。
@@ -26,7 +26,7 @@ async function loadPlaywright() {
   console.error('playwright 未找到'); process.exit(2);
 }
 const { chromium } = await loadPlaywright();
-const BASE = process.env.BASE || 'http://127.0.0.1:7788';
+const BASE = process.env.BASE || 'http://127.0.0.1:17788';
 const name = process.argv[2] || 'shot';
 let shotN = 0;
 const errors = [];

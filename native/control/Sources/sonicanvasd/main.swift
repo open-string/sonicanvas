@@ -23,7 +23,7 @@ func takeFlag(_ name: String) -> String? {
 }
 
 let env = ProcessInfo.processInfo.environment
-let port = takeFlag("--port").flatMap { UInt16($0) } ?? UInt16(env["SONICANVAS_PORT"] ?? "") ?? 7788
+let port = takeFlag("--port").flatMap { UInt16($0) } ?? UInt16(env["SONICANVAS_PORT"] ?? "") ?? 17788
 let host = takeFlag("--host") ?? "127.0.0.1"
 let defaultHome = NSHomeDirectory() + "/.sonicanvas"
 var home = takeFlag("--home") ?? env["SONICANVAS_HOME"] ?? defaultHome

@@ -70,7 +70,7 @@ AU effects enumerate automatically. For CLAP / LV2 / VST3, drop files into `~/Li
 Besides the app, daemon mode serves the same canvas to any browser:
 
 ```bash
-npm run serve            # daemon + GUI → http://127.0.0.1:7788
+npm run serve            # daemon + GUI → http://127.0.0.1:17788
 ```
 
 Every feature also has a CLI equivalent — see `sonicanvas --help`.

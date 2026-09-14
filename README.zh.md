@@ -70,7 +70,7 @@ AU 自动枚举无需安装；CLAP / LV2 / VST3 放入 `~/Library/Audio/Plug-Ins
 除 App 外，daemon 模式可让任意浏览器访问同一画布：
 
 ```bash
-npm run serve            # daemon + GUI → http://127.0.0.1:7788
+npm run serve            # daemon + GUI → http://127.0.0.1:17788
 ```
 
 全部功能均有命令行对应，`sonicanvas --help` 查看。

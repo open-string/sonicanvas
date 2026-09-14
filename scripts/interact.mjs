@@ -14,7 +14,7 @@ mkdirSync(SHOT, { recursive: true });
 
 const pw = createRequire(join(process.env.HOME || '', 'lab', 'weave', 'node_modules', 'package.json'))('playwright');
 const { chromium } = pw;
-const BASE = process.env.BASE || 'http://127.0.0.1:7788';
+const BASE = process.env.BASE || 'http://127.0.0.1:17788';
 const name = process.argv[2] || 'all';
 let n = 0;
 const errors = [];

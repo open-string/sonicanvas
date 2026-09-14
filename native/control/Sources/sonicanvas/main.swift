@@ -2,7 +2,7 @@ import Foundation
 import SonicanvasKit
 
 // sonicanvas —— CLI(自 src/cli/main.js 移植)。serve 在本进程内跑 daemon,
-// 其余命令经 REST 访问已运行的 daemon(SONICANVAS_URL 覆盖,默认 127.0.0.1:7788)。
+// 其余命令经 REST 访问已运行的 daemon(SONICANVAS_URL 覆盖,默认 127.0.0.1:17788)。
 
 struct ApiError: Error, CustomStringConvertible {
     let message: String
@@ -11,7 +11,7 @@ struct ApiError: Error, CustomStringConvertible {
     var description: String { message }
 }
 
-var baseUrl = ProcessInfo.processInfo.environment["SONICANVAS_URL"] ?? "http://127.0.0.1:7788"
+var baseUrl = ProcessInfo.processInfo.environment["SONICANVAS_URL"] ?? "http://127.0.0.1:17788"
 var cliSigWrite: Int32 = 0 // 信号处理器不能捕获上下文 → 全局暂存写端
 
 func api(_ path: String, method: String = "GET", body: JSONValue? = nil) throws -> JSONValue {
@@ -242,7 +242,7 @@ func printHelp() {
 
 func cmdServe(_ a: ParsedArgs) throws {
     let env = ProcessInfo.processInfo.environment
-    let port = a.value("port").flatMap { UInt16($0) } ?? UInt16(env["SONICANVAS_PORT"] ?? "") ?? 7788
+    let port = a.value("port").flatMap { UInt16($0) } ?? UInt16(env["SONICANVAS_PORT"] ?? "") ?? 17788
     let host = a.value("host") ?? "127.0.0.1"
     let home = a.value("home") ?? env["SONICANVAS_HOME"] ?? (NSHomeDirectory() + "/.sonicanvas")
     var opts = DaemonOptions(home: home)
