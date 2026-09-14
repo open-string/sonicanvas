@@ -19,11 +19,11 @@
   "author": "Yihui Xiong",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiongyihui/sonicanvas.git"
+    "url": "git+https://github.com/open-string/sonicanvas.git"
   },
-  "homepage": "https://github.com/xiongyihui/sonicanvas#readme",
+  "homepage": "https://github.com/open-string/sonicanvas#readme",
   "bugs": {
-    "url": "https://github.com/xiongyihui/sonicanvas/issues"
+    "url": "https://github.com/open-string/sonicanvas/issues"
   },
   "type": "module",
   "scripts": {

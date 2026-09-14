@@ -2,7 +2,7 @@
 
 ![platform](https://img.shields.io/badge/platform-macOS%2013%2B-000000?logo=apple&logoColor=white)
 ![license](https://img.shields.io/badge/license-MIT-green)
-[![tests](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml/badge.svg)](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml)
+[![tests](https://github.com/open-string/sonicanvas/actions/workflows/test.yml/badge.svg)](https://github.com/open-string/sonicanvas/actions/workflows/test.yml)
 ![ui](https://img.shields.io/badge/UI-English%20%7C%20%E4%B8%AD%E6%96%87-blue)
 
 **An open-source audio routing studio for macOS**: devices, apps, mixers, effects, and recorders are nodes on a freeform canvas; every wire is a channel-level audio path. Multitrack podcast capture, reverb on a live stream, a virtual sound card for OBS, grabbing one app's audio, sending system audio anywhere — rich audio scenarios, wired up in a few drags.
@@ -30,14 +30,14 @@
 
 ## Install
 
-Download the DMG from [GitHub Releases](https://github.com/xiongyihui/sonicanvas/releases/latest) — pick the one for your Mac:
+Download the DMG from [GitHub Releases](https://github.com/open-string/sonicanvas/releases/latest) — pick the one for your Mac:
 
 | Download | Machine |
 |---|---|
-| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple silicon (M1 and later) |
-| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel |
+| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple silicon (M1 and later) |
+| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel |
 
-> Not sure which:  → About This Mac — "Chip" means Apple silicon. New releases change the filename; grab the latest from the [Releases page](https://github.com/xiongyihui/sonicanvas/releases/latest).
+> Not sure which:  → About This Mac — "Chip" means Apple silicon. New releases change the filename; grab the latest from the [Releases page](https://github.com/open-string/sonicanvas/releases/latest).
 
 Open the DMG and drag Sonicanvas.app into Applications. The bundle is fully self-contained with zero dependencies; data lives in `~/Library/Application Support/sonicanvas`.
 

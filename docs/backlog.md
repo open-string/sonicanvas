@@ -19,7 +19,7 @@
 | 事项 | 依赖 | 说明 |
 |---|---|---|
 | `git push` + 合并 | 仓库写权限 | 两轮整改都在 `audit-fixes` 分支（第一轮 7 提交 + 第二轮低优先级修复），本地 main 与 origin/main 同步；push 分支后走 PR 或直接合 main，`test.yml` 首跑即出徽章 |
-| 转公开 + description/topics | **仓库 owner**（本机 gh 账号 `nolangz` 无 `xiongyihui/sonicanvas` 管理权限） | `gh repo edit xiongyihui/sonicanvas --visibility public --accept-visibility-change-consequences --description "Open-source audio routing studio for macOS — per-app capture, virtual sound cards, mixing, AU/CLAP/LV2/VST3 effects, and recording on a node canvas. A free Loopback alternative." --add-topic macos --add-topic audio-routing --add-topic core-audio --add-topic virtual-audio-device --add-topic blackhole-alternative --add-topic clap --add-topic vst3` |
+| 转公开 + description/topics | **仓库 owner** | `gh repo edit open-string/sonicanvas --visibility public --accept-visibility-change-consequences --description "Open-source audio routing studio for macOS — per-app capture, virtual sound cards, mixing, AU/CLAP/LV2/VST3 effects, and recording on a node canvas." --add-topic macos --add-topic audio-routing --add-topic core-audio --add-topic virtual-audio-device --add-topic blackhole-alternative --add-topic clap --add-topic vst3` |
 | Developer ID 公证（O4 本体） | Apple Developer 账号（$99/年） | 「要管理员密码装音频驱动」的品类里公证是转化率基础设施；也解锁 Homebrew cask 主库与 macOS 15 正常打开体验。README 的 Gatekeeper 引导已先按 macOS 15 流程改对 |
 | Homebrew cask | 公证完成后 | 提交到 homebrew-cask（未公证包主库不收） |
 | 30 秒演示 GIF 置顶 | 录屏 | 审计建议的一镜到底：「音乐 App 自动跳上画布 → 拉线进 AU 混响 → 连到录音机 → 电平流起来」——相对 BlackHole 类项目唯一性最强的画面。`scripts/readme-shot.mjs` 的密闭 harness 可扩展成逐帧驱动 |

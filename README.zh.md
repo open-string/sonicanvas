@@ -2,7 +2,7 @@
 
 ![platform](https://img.shields.io/badge/platform-macOS%2013%2B-000000?logo=apple&logoColor=white)
 ![license](https://img.shields.io/badge/license-MIT-green)
-[![tests](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml/badge.svg)](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml)
+[![tests](https://github.com/open-string/sonicanvas/actions/workflows/test.yml/badge.svg)](https://github.com/open-string/sonicanvas/actions/workflows/test.yml)
 ![ui](https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%7C%20English-blue)
 
 **开源的 macOS 音频路由工作室**：设备、应用、混音器、效果器、录音机都是一张画布上的节点，连线就是声道级的音频通路——播客分轨录制、直播加混响、给 OBS 一块虚拟声卡、单独抓某个应用的声音、把系统音频引去任何地方……丰富的音频场景，拖几根线就搭出来。
@@ -30,14 +30,14 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/xiongyihui/sonicanvas/releases/latest) 下载 DMG，按机型选：
+从 [GitHub Releases](https://github.com/open-string/sonicanvas/releases/latest) 下载 DMG，按机型选：
 
 | 安装包 | 机型 |
 |---|---|
-| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple 芯片（M1 及以后） |
-| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/xiongyihui/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel 芯片 |
+| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple 芯片（M1 及以后） |
+| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel 芯片 |
 
-> 不确定机型：苹果菜单 →「关于本机」，显示「芯片」即 Apple 芯片。新版本发布后文件名会带新版本号，从 [Releases 页面](https://github.com/xiongyihui/sonicanvas/releases/latest)取最新即可。
+> 不确定机型：苹果菜单 →「关于本机」，显示「芯片」即 Apple 芯片。新版本发布后文件名会带新版本号，从 [Releases 页面](https://github.com/open-string/sonicanvas/releases/latest)取最新即可。
 
 打开 DMG，把 Sonicanvas.app 拖入「应用程序」即可。安装包完全自包含、零依赖，数据存放在 `~/Library/Application Support/sonicanvas`。
 
