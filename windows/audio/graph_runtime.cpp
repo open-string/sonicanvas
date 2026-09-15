@@ -164,7 +164,10 @@ Json GraphRuntime::status() {
         for(size_t i=0;i<meters.size();++i) {
             const auto& node=plan->graph.nodes()[i];const auto& meter=meters[i];
             Json in=Json::array(),out=Json::array();float max_in=0,max_out=0;
-            for(size_t c=0;c<node.inputs;++c){in.push_back(meter.in[c]);max_in=std::max(max_in,meter.in[c]);}
+            // Sources meter the signal before gain/mute even though they have
+            // no graph input ports. Keep the wire-format meters consistent
+            // with AudioGraph::levels() and the canvas's source meter.
+            for(size_t c=0;c<(node.source() ? node.channels : node.inputs);++c){in.push_back(meter.in[c]);max_in=std::max(max_in,meter.in[c]);}
             for(size_t c=0;c<node.channels;++c){out.push_back(meter.out[c]);max_out=std::max(max_out,meter.out[c]);}
             nodes[node.id]={{"in",max_in},{"out",max_out},{"inCh",in},{"outCh",out}};
             if(!node.block_id.empty()) {

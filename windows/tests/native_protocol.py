@@ -57,9 +57,18 @@ try:
         assert left == right, 'mono file was not mapped to both stereo channels'
         rms = math.sqrt(sum((v/32768)**2 for v in left[4800:]) / len(left[4800:]))
         assert .06 < rms < .08, rms
-        assert not call('core.status')['sourceErrors']
+        status = call('core.status')
+        assert not status['sourceErrors']
+        level = status['levels']['native-test']['nodes']['player']
+        assert len(level['inCh']) == len(level['outCh']) == 2, level
+        assert .12 < level['in'] < .16 and abs(level['in'] / level['out'] - 2) < .01, level
+        graph['nodes'][0]['params']['muted'] = True
+        call('graph.set', {'profile': graph})
+        time.sleep(.1)
+        level = call('core.status')['levels']['native-test']['nodes']['player']
+        assert .12 < level['in'] < .16 and level['out'] == 0, level
         call('graph.set', {'profile': None})
-        print(f'PASS native Windows file playback: Media Foundation 44.1 kHz mono -> 48 kHz stereo, graph gain, {len(left)} recorded frames')
+        print(f'PASS native Windows file playback: Media Foundation 44.1 kHz mono -> 48 kHz stereo, graph gain, pre-mute source meters, {len(left)} recorded frames')
     call('core.shutdown')
     assert proc.wait(timeout=10) == 0
 finally:
