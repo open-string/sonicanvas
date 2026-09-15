@@ -1,0 +1,55 @@
+name: windows
+
+on:
+  push:
+    branches: [main, 'codex/windows-*']
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+    inputs:
+      build_wdk:
+        description: 'Build transport library on a registered Windows x64 WDK test host (not an installable driver)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build transport and WAV tests with sanitizers
+        run: |
+          cmake -S windows -B build/windows-portable -DCMAKE_BUILD_TYPE=Debug -DSONICANVAS_SANITIZERS=ON
+          cmake --build build/windows-portable --parallel
+          ctest --test-dir build/windows-portable --output-on-failure
+  user_mode:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build x64 Windows audio prototype
+        run: |
+          cmake -S windows -B build/windows-x64 -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/windows-x64 --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/windows-x64 -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate CLI before opening audio endpoints
+        run: python windows/tests/cli_smoke.py build/windows-x64/Release/sc-audio-win.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonicanvas-windows-audio-prototype-x64
+          path: build/windows-x64/Release/sc-audio-win.exe
+          if-no-files-found: error
+  wdk_transport:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_wdk
+    runs-on: [self-hosted, Windows, X64, sonicanvas-wdk]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build kernel transport static library
+        shell: powershell
+        run: windows/scripts/build-driver.ps1 -Configuration Release
