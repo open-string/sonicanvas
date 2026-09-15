@@ -72,9 +72,9 @@ def screenshot(hwnd,file):
         frame=wait(painted)
     else:frame=capture()
     frame.save(evidence/file)
-def execute(args,timeout=420):
+def execute(args,timeout=420,env=None):
     print('RUN',args,flush=True)
-    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout)
+    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout,env=env)
 def installed():
     state=json.loads((target/'current.json').read_text(encoding='utf-8-sig'))
     directory=target/'versions'/state['version']
@@ -116,10 +116,15 @@ try:
     data.mkdir(parents=True,exist_ok=True);sentinel=data/'installer-acceptance-preserve.txt'
     assert not sentinel.exists();sentinel.write_text('preserve existing user data')
     args=[str(setup),'/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',f'/DIR={target}']
-    p=execute(args+[f'/LOG={evidence / "install.log"}'],900)
+    # Also support launching setup from PowerShell 7, whose inherited module
+    # path can hide Windows PowerShell 5's Get-FileHash and signature commands.
+    inherited=os.environ.copy()
+    inherited['PSModulePath']=str(Path(os.environ['ProgramFiles'])/'PowerShell/7/Modules')
+    p=execute(args+[f'/LOG={evidence / "install.log"}'],900,env=inherited)
     assert p.returncode in (0,3010),p.stdout
     directory,state,manifest=installed();result['verifiedInstalledFiles']=len(manifest)
     result['install']=True;result['unicodeAndQuotedPath']=True
+    result['powerShellModuleIsolation']=True
     regpath=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicanvasWindowsPreview'
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,regpath) as key:
         assert Path(winreg.QueryValueEx(key,'InstallLocation')[0]).samefile(target)

@@ -6,6 +6,10 @@ param(
     [Parameter(Mandatory=$true)][string]$ExpectedHash,
     [Parameter(Mandatory=$true)][string]$Prerequisites
 )
+# This is a dedicated Windows PowerShell 5 process. A launcher such as pwsh 7
+# can pass its own module directories, which hide the Windows Get-FileHash.
+# Use this host's system modules for installation, without changing user settings.
+$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')
 $ErrorActionPreference='Stop'
 $reboot=$false
 $stage=$null
@@ -59,11 +63,13 @@ try {
     if((Get-FileHash -LiteralPath $Archive).Hash -ne $ExpectedHash) {throw 'Application archive checksum mismatch'}
     $metadata=Get-Content -LiteralPath (Join-Path $Prerequisites 'prerequisites.json') -Raw | ConvertFrom-Json
     if(!(Has-WebView)) {
+        Write-Host 'Installing Microsoft WebView2 Runtime...'
         Microsoft-Installer 'webview-bootstrapper.exe' @('/silent','/install') $false
         if(!(Has-WebView)) {throw 'WebView2 is still unavailable after installation. Check the internet connection and retry.'}
     }
     $vcVersion=[version]$metadata.'vc_redist.x64.exe'.minimumDllVersion
     if(!(Has-VC $vcVersion)) {
+        Write-Host "Installing Microsoft Visual C++ x64 runtime $vcVersion..."
         Microsoft-Installer 'vc_redist.x64.exe' @('/install','/quiet','/norestart') $true
         if(!(Has-VC $vcVersion) -and !$reboot) {throw 'Visual C++ runtime is still unavailable after installation'}
     }
@@ -73,7 +79,9 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive,$stage)
     $source=Join-Path $stage 'sonicanvas-windows-x64'
     & (Join-Path $source 'installer\Install-Sonicanvas.ps1') -Source $source -Root $Root
-    @{installed=$true;root=$Root;webView2=(Has-WebView);visualCpp=(Has-VC $vcVersion);rebootRequired=$reboot;driverInstalled=$false;archiveSha256=$ExpectedHash} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Prerequisites 'install-result.json')
+    $result=@{installed=$true;root=$Root;webView2=(Has-WebView);visualCpp=(Has-VC $vcVersion);rebootRequired=$reboot;driverInstalled=$false;archiveSha256=$ExpectedHash} | ConvertTo-Json
+    $result | Set-Content -LiteralPath (Join-Path $Prerequisites 'install-result.json')
+    Write-Host $result
 } catch {
     ($_ | Out-String) | Write-Host
     [IO.File]::WriteAllText((Join-Path $Prerequisites 'install-error.txt'),($_.Exception.Message+"`r`nLog: "+$logFile))

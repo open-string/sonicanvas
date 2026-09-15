@@ -29,6 +29,7 @@ jobs:
         shell: powershell
         run: packaging/windows/build.ps1 -Archive build/verified-preview/sonicanvas-windows-preview.5-x64.zip
       - name: Exercise real setup, installed app, reinstall and uninstall
+        shell: powershell
         env:
           SONICANVAS_PLUGIN_PATH: ${{ github.workspace }}\build\fixtures
         run: |
