@@ -64,7 +64,10 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-plugin-http-') as home:
             parent=user.FindWindowW('SonicanvasClapEditor',None);child=user.FindWindowExW(parent,None,'SonicanvasFixture',None);assert child
             user.SendMessageW(child,0x201,1,0)
             wait(lambda:node()['params']['pluginParams'].get('7')==.75)
-            wait(lambda:node()['params'].get('pluginState'))
+            exported=api('GET',prefix+'export')['profile']
+            saved_plugin=next(n for n in exported['nodes'] if n['id']==plugin)
+            assert saved_plugin['params'].get('pluginState'),saved_plugin
+            assert saved_plugin['params']['pluginParams']['7']==.75,saved_plugin
             api('POST','midi/keys',{'nodeId':keys,'note':69,'on':True,'velocity':100})
             api('POST','record/start',{'nodeId':recorder});time.sleep(.4);recorded=api('POST','record/stop',{'nodeId':recorder})['wav'];level=rms(recorded['file']);assert .10<level<.113,level
             api('PATCH',prefix+'nodes/'+plugin,{'pluginParams':{'7':.25}})

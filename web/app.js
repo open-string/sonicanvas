@@ -726,6 +726,7 @@ async function duplicateSelection() {
       if (n.kind === 'plugin') {
         spec.ref = n.ref; // createNode 兼容 spec.ref（插件身份：format/id/path）
         spec.pluginParams = n.params?.pluginParams;
+        if (n.params?.pluginState) spec.pluginState = n.params.pluginState;
         spec.inChannels = n.inChannels;
         spec.channels = n.channels;
       }

@@ -93,9 +93,9 @@ app.MapGet("/api/profiles/{id}",(string id)=>Ok(routing.GetProfile(id)));
 app.MapPatch("/api/profiles/{id}",async (string id,HttpRequest r)=>Ok(routing.UpdateProfile(id,await Body(r))));
 app.MapDelete("/api/profiles/{id}",(string id)=>Ok(routing.RemoveProfile(id)));
 app.MapPost("/api/profiles/{id}/activate",(string id)=>Ok(routing.UpdateProfile(id,new JsonObject { ["active"]=true })));
-app.MapGet("/api/profiles/{id}/export",(string id)=>
+app.MapGet("/api/profiles/{id}/export",async (string id)=>
 {
-    var p=routing.GetProfile(id);return Results.Json(new JsonObject { ["app"]="sonicanvas",["exportedAt"]=DateTimeOffset.UtcNow.ToString("O"),["profile"]=J.Obj(("name",p["name"]),("nodes",p["nodes"]),("edges",p["edges"])) });
+    await audio.FlushPluginState();var p=routing.GetProfile(id);return Results.Json(new JsonObject { ["app"]="sonicanvas",["exportedAt"]=DateTimeOffset.UtcNow.ToString("O"),["profile"]=J.Obj(("name",p["name"]),("nodes",p["nodes"]),("edges",p["edges"])) });
 });
 app.MapPost("/api/profiles/import",async (HttpRequest r)=> { var b=await Body(r);return Ok(routing.ImportProfile((b["profile"] ?? b).Object()),201); });
 app.MapPost("/api/profiles/{id}/nodes",async (string id,HttpRequest r)=>Ok(routing.AddNode(id,audio.BindNode(await Body(r))),201));
@@ -114,7 +114,7 @@ app.MapPost("/api/undo",()=>Ok(routing.Undo()));app.MapPost("/api/redo",()=>Ok(r
 app.MapGet("/api/blocks",()=>Ok(routing.ListBlocks()));
 app.MapPost("/api/blocks",async (HttpRequest r)=>
 {
-    var b=await Body(r);return Ok(routing.SaveBlock(J.Required(b["profileId"],"profileId is required"),(b["nodeIds"] as JsonArray ?? []).Select(x=>J.Required(x,"node id required")).ToArray(),b["name"].Text()),201);
+    var b=await Body(r);await audio.FlushPluginState();return Ok(routing.SaveBlock(J.Required(b["profileId"],"profileId is required"),(b["nodeIds"] as JsonArray ?? []).Select(x=>J.Required(x,"node id required")).ToArray(),b["name"].Text()),201);
 });
 app.MapGet("/api/blocks/{id}/export",(string id)=>
 {

@@ -81,6 +81,7 @@ public sealed class NativeAudio : IAsyncDisposable
         catch(OperationCanceledException) when(!stop.IsCancellationRequested)
         { Kill();throw new IOException("audio core command timed out; core was restarted to avoid stale replies"); }
     }
+    public async Task FlushPluginState() {await operations.WaitAsync(stop.Token);try {if(process is not null && !process.HasExited)await SavePluginChanges((await Call("core.status")).Object(),true);}finally {operations.Release();}}
     public async Task WithGraphSuspended(Func<Task> action)
     {
         await operations.WaitAsync(stop.Token);
