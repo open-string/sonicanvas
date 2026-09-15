@@ -13,12 +13,15 @@ namespace Sonicanvas.Shell;
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static int Main(string[] args)
     {
+        string? smoke=args.Length==2 && args[0]=="--smoke-test" ? Path.GetFullPath(args[1]) : null;
+        if(args.Length!=0 && smoke is null)return 2;
         ApplicationConfiguration.Initialize();
-        using var singleton=new Mutex(true,"Local\\Sonicanvas.WindowsPreview",out bool created);
-        if(!created) { MessageBox.Show("Sonicanvas Windows Preview 已在运行。","Sonicanvas");return; }
-        Application.Run(new StudioWindow());
+        using var singleton=new Mutex(true,smoke is null ? "Local\\Sonicanvas.WindowsPreview" : "Local\\Sonicanvas.Smoke."+Guid.NewGuid(),out bool created);
+        if(!created) { MessageBox.Show("Sonicanvas Windows Preview 已在运行。","Sonicanvas");return 1; }
+        Application.Run(new StudioWindow(smoke));
+        return Environment.ExitCode;
     }
 }
 internal sealed class StudioWindow : Form
@@ -27,14 +30,17 @@ internal sealed class StudioWindow : Form
     private readonly Label loading=new() { Dock=DockStyle.Fill,Text="正在启动 Sonicanvas…",TextAlign=ContentAlignment.MiddleCenter };
     private readonly HttpClient http=new() { Timeout=TimeSpan.FromSeconds(5) };
     private readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sonicanvas.WindowsPreview");
+    private readonly string? smokeOutput;
     private readonly string token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private Process? daemon;
     private Uri? origin;
     private bool closing,finished;
     private StreamWriter? log;
     private readonly SemaphoreSlim logGate=new(1);
-    public StudioWindow()
+    public StudioWindow(string? smoke=null)
     {
+        smokeOutput=smoke;
+        if(smoke is not null)home=Path.Combine(smoke,"isolated-state");
         Text="Sonicanvas · Windows Preview";ClientSize=new Size(1280,800);MinimumSize=new Size(860,560);StartPosition=FormStartPosition.CenterScreen;
         Controls.Add(browser);Controls.Add(loading);
         var menu=new MenuStrip();
@@ -94,14 +100,55 @@ internal sealed class StudioWindow : Form
                 if(!Trusted(browser.Source?.AbsoluteUri))e.Cancel=true;
             };
             browser.CoreWebView2.Navigate(origin.AbsoluteUri);loading.Visible=false;
+            if(smokeOutput is not null)await SmokeTest();
         }
         catch(Exception e)
         {
             loading.Text=e is WebView2RuntimeNotFoundException ? "需要 Microsoft Edge WebView2 Runtime。请通过微软官方下载并安装后重启。\nhttps://developer.microsoft.com/microsoft-edge/webview2/" : "启动失败："+e.Message;
             if(log is not null)await log.WriteLineAsync(e.ToString());
+            if(smokeOutput is not null)
+            {
+                Directory.CreateDirectory(smokeOutput);
+                await File.WriteAllTextAsync(Path.Combine(smokeOutput,"result.json"),new JsonObject { ["passed"]=false,["error"]=e.ToString() }.ToJsonString());
+                Environment.ExitCode=1;Close();
+            }
         }
     }
     private bool Trusted(string? url)=>Uri.TryCreate(url,UriKind.Absolute,out var parsed) && origin is not null && parsed.Scheme==origin.Scheme && parsed.Authority==origin.Authority;
+    private async Task SmokeTest()
+    {
+        // The CI-only mode creates a real WinForms window and WebView2, runs
+        // the shipped daemon/core, and exercises the native menu bridge. State
+        // is isolated from the normal application and no driver is installed.
+        Directory.CreateDirectory(smokeOutput!);
+        bool ready=false;
+        for(int i=0;i<150 && !closing;++i)
+        {
+            string result=await browser.ExecuteScriptAsync("Boolean(document.querySelector('#main')?.children.length && document.querySelector('#status-bar')?.textContent && typeof window.__shellCommand === 'function')");
+            if(result=="true") { ready=true;break; }
+            await Task.Delay(200);
+        }
+        if(!ready || Handle==IntPtr.Zero)throw new IOException("Windows canvas did not become ready");
+        await using(var picture=File.Create(Path.Combine(smokeOutput!,"canvas.png")))
+            await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
+        var view=(ToolStripMenuItem)MainMenuStrip!.Items[2];
+        view.DropDownItems.OfType<ToolStripMenuItem>().Single(x=>x.Text=="设置").PerformClick();
+        bool menuWorked=false;
+        for(int i=0;i<30;++i)
+        {
+            if(await browser.ExecuteScriptAsync("document.querySelector('#settings-layer')?.getAttribute('aria-hidden') === 'false'")=="true") { menuWorked=true;break; }
+            await Task.Delay(100);
+        }
+        if(!menuWorked)throw new IOException("Native Settings menu did not open the canvas settings");
+        await using(var picture=File.Create(Path.Combine(smokeOutput!,"settings.png")))
+            await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
+        await File.WriteAllTextAsync(Path.Combine(smokeOutput!,"result.json"),new JsonObject {
+            ["passed"]=true,["nativeWindowCreated"]=true,["canvasRendered"]=true,["nativeSettingsMenu"]=true,
+            ["webView2"]=browser.CoreWebView2.Environment.BrowserVersionString,["driverInstalledByTest"]=false,
+            ["hardwareAudioValidated"]=false,["operatingSystem"]=Environment.OSVersion.VersionString
+        }.ToJsonString(new JsonSerializerOptions { WriteIndented=true }));
+        Close();
+    }
     private void Receive(CoreWebView2WebMessageReceivedEventArgs e)
     {
         if(!Trusted(e.Source))return;

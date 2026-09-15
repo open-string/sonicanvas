@@ -119,6 +119,33 @@ jobs:
           path: build/windows-driver
       - name: Build and verify Windows desktop preview with optional driver test package
         run: python windows/scripts/package_windows.py --native build/windows-native/sc-audio-win.exe --driver-package build/windows-driver
+      - name: Prepare official WebView2 Runtime for native window validation
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'WebView2 bootstrapper signature verification failed' }
+          $setup = Start-Process $installer -ArgumentList '/silent','/install' -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "WebView2 Runtime setup failed: $($setup.ExitCode)" }
+      - name: Launch packaged WinForms and WebView2 and exercise native menu
+        timeout-minutes: 3
+        run: |
+          $smoke = Join-Path $env:GITHUB_WORKSPACE 'build\windows-ui-smoke'
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'build\windows-preview\sonicanvas-windows-x64\Sonicanvas.exe'
+          $app = Start-Process $exe -ArgumentList '--smoke-test',"`"$smoke`"" -PassThru -Wait
+          if ($app.ExitCode -ne 0) { throw "Native window test failed: $($app.ExitCode)" }
+          $result = Get-Content "$smoke\result.json" -Raw | ConvertFrom-Json
+          if (!$result.passed) { throw 'Native window test did not pass' }
+          Get-Content "$smoke\result.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonicanvas-windows-ui-evidence
+          path: |
+            build/windows-ui-smoke/result.json
+            build/windows-ui-smoke/*.png
+            build/windows-ui-smoke/isolated-state/logs/*.log
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: sonicanvas-windows-preview-3-x64
