@@ -16,7 +16,7 @@ public sealed class PluginCatalog(string executable)
             var plugins=new JsonArray();var errors=new JsonArray();var searched=new JsonArray();
             var roots=new List<string>();
             foreach(string parent in new[] {Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","Common")})
-                if(!string.IsNullOrEmpty(parent))foreach(string format in new[] {"CLAP","VST3"})roots.Add(Path.Combine(parent,format));
+                if(!string.IsNullOrEmpty(parent))foreach(string format in new[] {"CLAP","VST3","LV2"})roots.Add(Path.Combine(parent,format));
             foreach(string root in (Environment.GetEnvironmentVariable("SONICANVAS_PLUGIN_PATH") ?? "").Split(Path.PathSeparator,StringSplitOptions.RemoveEmptyEntries))roots.Add(Path.GetFullPath(root));
             var candidates=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -44,7 +44,7 @@ public sealed class PluginCatalog(string executable)
                 catch(Exception e) when(e is IOException or InvalidOperationException or System.Text.Json.JsonException or OperationCanceledException or System.ComponentModel.Win32Exception)
                 { errors.Add(new JsonObject { ["path"]=path,["error"]=e is OperationCanceledException ? "plugin scan timed out after 20 seconds" : e.Message }); }
             }
-            cached=new JsonObject { ["available"]=OperatingSystem.IsWindows() && File.Exists(executable),["plugins"]=plugins,["errors"]=errors,["searchedPaths"]=searched,["formats"]=new JsonArray("clap","vst3") };return (JsonObject)cached.DeepClone();
+            cached=new JsonObject { ["available"]=OperatingSystem.IsWindows() && File.Exists(executable),["plugins"]=plugins,["errors"]=errors,["searchedPaths"]=searched,["formats"]=new JsonArray("clap","vst3","lv2") };return (JsonObject)cached.DeepClone();
         }
         finally {gate.Release();}
     }
@@ -54,7 +54,7 @@ public sealed class PluginCatalog(string executable)
         foreach(string path in Directory.EnumerateFileSystemEntries(directory))
         {
             if(result.Count>=512)break;var attributes=File.GetAttributes(path);if((attributes&FileAttributes.ReparsePoint)!=0)continue;
-            string extension=Path.GetExtension(path);if(extension.Equals(".clap",StringComparison.OrdinalIgnoreCase)||extension.Equals(".vst3",StringComparison.OrdinalIgnoreCase))result.Add(Path.GetFullPath(path));
+            string extension=Path.GetExtension(path);if(extension.Equals(".lv2",StringComparison.OrdinalIgnoreCase)||extension.Equals(".clap",StringComparison.OrdinalIgnoreCase)||extension.Equals(".vst3",StringComparison.OrdinalIgnoreCase))result.Add(Path.GetFullPath(path));
             else if((attributes&FileAttributes.Directory)!=0)Walk(path,depth+1,result);
         }
     }

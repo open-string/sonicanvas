@@ -57,6 +57,9 @@ notices = folder / 'licenses'
 notices.mkdir()
 shutil.copy2(root / 'windows/vendor/nlohmann/LICENSE.MIT', notices / 'nlohmann-json-MIT.txt')
 shutil.copy2(root / 'windows/vendor/vst3/pluginterfaces/LICENSE.txt', notices / 'VST3-MIT.txt')
+for dependency in ['lv2', 'serd']:
+    shutil.copytree(root / 'windows/vendor' / dependency / 'LICENSES', notices / dependency)
+    shutil.copy2(root / 'windows/vendor' / dependency / 'COPYING', notices / (dependency + '-COPYING.txt'))
 for license_file in (root / 'windows/vendor/notices').glob('*.txt'):
     shutil.copy2(license_file, notices / license_file.name)
 nuget = subprocess.check_output([a.dotnet, 'nuget', 'locals', 'global-packages', '--list'], text=True).strip().split(': ', 1)[-1]

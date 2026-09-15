@@ -68,6 +68,8 @@ jobs:
         run: python windows/tests/native_protocol.py build/windows-x64/Release/sc-audio-win.exe
       - name: Real CLAP DLL, MIDI, parameters, state and native editor
         run: python windows/tests/plugins_native.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/sc_fixture_clap.clap
+      - name: Real LV2 Turtle bundle, MIDI, controls, state and native editor
+        run: python windows/tests/plugins_native.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/fixture.lv2
       - name: HTTP to native DSP integration and restart
         run: |
           dotnet build windows/control

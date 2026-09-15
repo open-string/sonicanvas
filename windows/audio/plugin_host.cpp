@@ -77,6 +77,7 @@ std::vector<uint8_t> state_decode(const std::string &text) {
 }
 std::shared_ptr<GraphStream> make_plugin(const GraphNode &node) {
     const auto format = node.reference.value("format", std::string());
+    if (format == "lv2")return make_lv2(node);
     if (format == "clap")
         return make_clap(node);
     if (format == "vst3")
@@ -85,6 +86,7 @@ std::shared_ptr<GraphStream> make_plugin(const GraphNode &node) {
 }
 Json probe_plugin(const std::wstring &path) {
     const auto extension = std::filesystem::path(path).extension();
+    if (extension == L".lv2")return probe_lv2(path);
     if (extension == L".clap")
         return probe_clap(path);
     if (extension == L".vst3")

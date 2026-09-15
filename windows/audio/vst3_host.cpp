@@ -22,11 +22,11 @@ bool same(const TUID a, const TUID b) {
     return std::memcmp(a, b, 16) == 0;
 }
 #define SC_UNKNOWN(Type)                                                                                     \
-    tresult PLUGIN_API queryInterface(const TUID iid, void **object) override {                              \
+    tresult PLUGIN_API queryInterface(const TUID requested_id, void **object) override {                              \
         if (!object)                                                                                         \
             return kInvalidArgument;                                                                         \
         *object = nullptr;                                                                                   \
-        if (same(iid, Type##_iid) || same(iid, FUnknown_iid)) {                                              \
+        if (same(requested_id, Type##_iid) || same(requested_id, FUnknown_iid)) {                                              \
             *object = static_cast<Type *>(this);                                                             \
             addRef();                                                                                        \
             return kResultOk;                                                                                \
@@ -172,11 +172,11 @@ class Events final : public IEventList {
 };
 #define SC_ALLOCATED(Type)                                                                                   \
     std::atomic<uint32> refs_{1};                                                                            \
-    tresult PLUGIN_API queryInterface(const TUID iid, void **object) override {                              \
+    tresult PLUGIN_API queryInterface(const TUID requested_id, void **object) override {                              \
         if (!object)                                                                                         \
             return kInvalidArgument;                                                                         \
         *object = nullptr;                                                                                   \
-        if (same(iid, Type##_iid) || same(iid, FUnknown_iid)) {                                              \
+        if (same(requested_id, Type##_iid) || same(requested_id, FUnknown_iid)) {                                              \
             *object = static_cast<Type *>(this);                                                             \
             addRef();                                                                                        \
             return kResultOk;                                                                                \
@@ -286,15 +286,15 @@ class Vst;
 class Host final : public IHostApplication, public IComponentHandler, public IPlugFrame {
   public:
     Vst *owner = nullptr;
-    tresult PLUGIN_API queryInterface(const TUID iid, void **object) override {
+    tresult PLUGIN_API queryInterface(const TUID requested_id, void **object) override {
         if (!object)
             return kInvalidArgument;
         *object = nullptr;
-        if (same(iid, IHostApplication_iid) || same(iid, FUnknown_iid))
+        if (same(requested_id, IHostApplication_iid) || same(requested_id, FUnknown_iid))
             *object = static_cast<IHostApplication *>(this);
-        else if (same(iid, IComponentHandler_iid))
+        else if (same(requested_id, IComponentHandler_iid))
             *object = static_cast<IComponentHandler *>(this);
-        else if (same(iid, IPlugFrame_iid))
+        else if (same(requested_id, IPlugFrame_iid))
             *object = static_cast<IPlugFrame *>(this);
         else
             return kNoInterface;
@@ -311,15 +311,15 @@ class Host final : public IHostApplication, public IComponentHandler, public IPl
         std::copy(std::begin(text), std::end(text), name);
         return kResultOk;
     }
-    tresult PLUGIN_API createInstance(TUID cid, TUID iid, void **object) override {
+    tresult PLUGIN_API createInstance(TUID cid, TUID requested_id, void **object) override {
         if (!object)
             return kInvalidArgument;
         *object = nullptr;
-        if (!same(cid, iid))
+        if (!same(cid, requested_id))
             return kNoInterface;
-        if (same(iid, IMessage_iid))
+        if (same(requested_id, IMessage_iid))
             *object = static_cast<IMessage *>(new Message());
-        else if (same(iid, IAttributeList_iid))
+        else if (same(requested_id, IAttributeList_iid))
             *object = static_cast<IAttributeList *>(new Attributes());
         else
             return kNoInterface;

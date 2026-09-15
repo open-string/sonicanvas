@@ -48,6 +48,8 @@ class PluginUi final {
 std::shared_ptr<GraphStream> make_plugin(const GraphNode &node);
 std::shared_ptr<GraphStream> make_clap(const GraphNode &node);
 std::shared_ptr<GraphStream> make_vst3(const GraphNode &node);
+std::shared_ptr<GraphStream> make_lv2(const GraphNode &node);
+Json probe_lv2(const std::wstring &path);
 Json probe_clap(const std::wstring &path);
 Json probe_vst3(const std::wstring &path);
 Json probe_plugin(const std::wstring &path);

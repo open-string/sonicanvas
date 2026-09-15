@@ -12,7 +12,7 @@ public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string 
     {
         if(audio.Physical["cards"].Array().Any(c=>c?["uid"].Text()==audio.TakeoverCardUid))return;
         _=await audio.Command("app.route.supported");
-        var card=await Change("create",null,new() { ["name"]="Sonicanvas App Capture",["channels"]=2 },false);audio.SetTakeoverCard(card["uid"].Text());
+        var card=await Change("create",null,new() { ["name"]="Sonicanvas App Capture",["channels"]=2 },false);await audio.SetTakeoverCard(card["uid"].Text());
     }
     public async Task<JsonObject> Change(string action,string? uid,JsonObject body,bool addToCanvas=true)
     {
@@ -41,6 +41,7 @@ public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string 
         if(action=="remove")
         {
             foreach(var profile in routing.Snapshot()["profiles"].Array().OfType<JsonObject>())foreach(var node in profile["nodes"].Array().OfType<JsonObject>().Where(n=>n["kind"].Text()=="soundcard" && n["ref"]?["uid"].Text()==uid).ToArray())routing.RemoveNode(profile["id"].Text()!,node["id"].Text()!);
+            if(uid==audio.TakeoverCardUid)await audio.SetTakeoverCard(null);
             return new() {["removed"]=uid};
         }
         var card=audio.Physical["cards"].Array().OfType<JsonObject>().FirstOrDefault(c=>action=="create" ? !previous.Contains(c["uid"].Text()) : c["uid"].Text()==uid);
@@ -53,7 +54,7 @@ public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string 
             var node=routing.AddNode(profile["id"].Text()!,new() { ["kind"]="soundcard",["device"]=card.Copy(),["channels"]=channels,["x"]=780,["y"]=36+172*profile["nodes"].Array().Count }).Object();
             card["profileId"]=profile["id"].Copy();card["nodeId"]=node["id"].Copy();
         }
-        else foreach(var profile in routing.Snapshot()["profiles"].Array().OfType<JsonObject>())foreach(var node in profile["nodes"].Array().OfType<JsonObject>().Where(n=>n["kind"].Text()=="soundcard" && n["ref"]?["uid"].Text()==uid))routing.UpdateNode(profile["id"].Text()!,node["id"].Text()!,new() { ["name"]=name,["channels"]=channels });
+        else if(action=="configure") foreach(var profile in routing.Snapshot()["profiles"].Array().OfType<JsonObject>())foreach(var node in profile["nodes"].Array().OfType<JsonObject>().Where(n=>n["kind"].Text()=="soundcard" && n["ref"]?["uid"].Text()==uid))routing.UpdateNode(profile["id"].Text()!,node["id"].Text()!,new() { ["name"]=name,["channels"]=channels });
         return (JsonObject)card.DeepClone();
     }
 }

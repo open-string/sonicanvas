@@ -1,12 +1,12 @@
 ; SPDX-License-Identifier: MIT
-; Original Sonicanvas fixed stereo cable. This package requires signing before
+; Original Sonicanvas configurable 1..64 channel cable. This package requires signing before
 ; installation. It never changes TESTSIGNING, Secure Boot or system defaults.
 [Version]
 Signature="$Windows NT$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=09/15/2026,0.3.0.0
+DriverVer=09/15/2026,0.4.0.0
 CatalogFile=SonicanvasAudio.cat
 PnpLockDown=1
 

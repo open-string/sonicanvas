@@ -403,6 +403,7 @@ class Clap final : public GraphStream {
         active_ = true;
         const auto *latency = ext<clap_plugin_latency_t>(CLAP_EXT_LATENCY);
         latency_ = latency ? latency->get(plugin_) : 0;
+        restart_.store(false);
         const auto *desc = plugin_->desc;
         metadata_ = {{"id", id_},
                      {"path", path_},

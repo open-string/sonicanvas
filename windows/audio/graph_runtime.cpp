@@ -9,9 +9,11 @@
 
 namespace sonicanvas {
 struct GraphRuntime::Plan {
-    explicit Plan(AudioGraph compiled):graph(std::move(compiled)) {}
-    struct Binding { std::string key;std::shared_ptr<GraphStream> stream; };
+    explicit Plan(AudioGraph compiled,const Json& source):graph(std::move(compiled)),profile(source) {}
+    struct Binding { std::string key;std::shared_ptr<GraphStream> stream;std::string saved_state; };
     AudioGraph graph;
+    Json profile;
+    std::unordered_map<std::string,size_t> latencies;
     std::unordered_map<std::string,Binding> sources,outputs;
     Json errors=Json::object();
 };
@@ -86,7 +88,7 @@ void GraphRuntime::on_audio(std::function<void()> action) {
 Json GraphRuntime::set(const Json& profile) {
     // Invalid graphs fail before disturbing the running graph.
     const bool active=profile.is_object() && !profile.value("id",std::string()).empty();
-    auto next=active ? std::make_shared<Plan>(AudioGraph::compile(profile)) : nullptr;
+    auto next=active ? std::make_shared<Plan>(AudioGraph::compile(profile),profile) : nullptr;
     std::shared_ptr<Plan> old;
     { std::lock_guard guard(lock_);old=plan_; }
     if(next) {
@@ -101,11 +103,11 @@ Json GraphRuntime::set(const Json& profile) {
                 if(old && old->graph.profile_id()==next->graph.profile_id()) {
                     const auto& prior=render ? old->outputs : old->sources;
                     const auto found=prior.find(node.id);
-                    if(found!=prior.end() && found->second.key==key && found->second.stream->status().value("running",false)) {
+                    if(found!=prior.end() && found->second.key==key && (node.kind!=GraphNode::Kind::plugin || found->second.saved_state==node.parameters.value("pluginState",std::string())) && found->second.stream->status().value("running",false)) {
                         bindings.emplace(node.id,found->second);reused=true;
                     }
                 }
-                if(!reused)try { bindings.emplace(node.id,Plan::Binding{key,factory_(node,render)}); }
+                if(!reused)try { bindings.emplace(node.id,Plan::Binding{key,factory_(node,render),node.parameters.value("pluginState",std::string())}); }
                 catch(const std::exception& e) { next->errors[node.id]=e.what(); }
             }
         }
@@ -113,9 +115,9 @@ Json GraphRuntime::set(const Json& profile) {
     if(next) {
         std::unordered_map<std::string,size_t> latencies;
         for(const auto& [id,binding]:next->sources)latencies[id]=binding.stream->status().value("latencyFrames",size_t{0});
-        next->graph.compensate(latencies);
+        next->graph.compensate(latencies);next->latencies=std::move(latencies);
     }
-    std::vector<std::pair<std::string,Recording>> ended;
+    std::vector<std::pair<std::string,Recording>> ended;ended.reserve(recordings_.size());
     on_audio([&] {
         if(old && (!next || next->graph.midi_signature()!=old->graph.midi_signature())) { Io io(*old,recordings_);old->graph.panic(io); }
         if(old)for(const auto& [id,binding]:old->sources) {
@@ -149,7 +151,7 @@ Json GraphRuntime::midi_note(const Json& params) {
 }
 Json GraphRuntime::plugin_command(const std::string& id,const std::string& method,const Json& params) {
     std::lock_guard guard(lock_);
-    if(plan_) { const auto entry=plan_->sources.find(id);if(entry!=plan_->sources.end())return entry->second.stream->command(method,params); }
+    if(plan_) { const auto entry=plan_->sources.find(id);if(entry!=plan_->sources.end()) { auto result=entry->second.stream->command(method,params);if(method=="plugin.state")entry->second.saved_state=result.value("state",std::string());return result; } }
     throw std::runtime_error("plugin must belong to the active graph");
 }
 Json GraphRuntime::record_start(const std::string& id,const std::filesystem::path& file) {
@@ -185,6 +187,11 @@ Json GraphRuntime::status() {
     for(const auto& id:failed)record_stop(id);
     std::shared_ptr<Plan> plan;
     { std::lock_guard guard(lock_);plan=plan_; }
+    if(plan) {
+        bool changed=false;
+        for(const auto& [id,binding]:plan->sources)if(binding.stream->status().value("latencyFrames",size_t{0})!=plan->latencies[id])changed=true;
+        if(changed) { set(plan->profile);std::lock_guard guard(lock_);plan=plan_; }
+    }
     struct Meter { std::array<float,64> in{},out{};int step=-1;bool playing=false;uint64_t midi_dropped=0; };
     std::vector<Meter> meters(plan ? plan->graph.nodes().size() : 0);
     std::unordered_map<std::string,Recording> records;

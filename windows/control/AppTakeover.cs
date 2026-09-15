@@ -16,8 +16,8 @@ public sealed class AppTakeover : IDisposable
     {
         Directory.CreateDirectory(home);file=Path.Combine(home,"app-route-journal.json");call=command;
         journalLock=new FileStream(Path.Combine(home,"app-route-journal.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
-        journal=File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)).Object() : new JsonObject { ["version"]=1,["leases"]=new JsonArray() };
-        if(journal["version"].Rounded()!=1 || journal["leases"] is not JsonArray)throw new ModelException("unsupported app routing recovery journal");
+        try { journal=File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)).Object() : new JsonObject { ["version"]=1,["leases"]=new JsonArray() };
+        if(journal["version"].Rounded()!=1 || journal["leases"] is not JsonArray)throw new ModelException("unsupported app routing recovery journal"); } catch {journalLock.Dispose();throw;}
     }
     private void Save()
     {

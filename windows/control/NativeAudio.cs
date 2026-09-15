@@ -15,7 +15,7 @@ public sealed class NativeAudio : IAsyncDisposable
     private readonly EventHub events;
     private readonly AppTakeover takeover;
     public string? TakeoverCardUid=>takeover.CardUid;
-    public void SetTakeoverCard(string? uid)=>takeover.SetCard(uid);
+    public async Task SetTakeoverCard(string? uid) {await operations.WaitAsync(stop.Token);try {takeover.SetCard(uid);}finally {operations.Release();}}
     private readonly string? executable;
     private readonly string recordingsDirectory;
     private readonly SemaphoreSlim operations=new(1,1);
@@ -106,7 +106,7 @@ public sealed class NativeAudio : IAsyncDisposable
     }
     private async Task Launch()
     {
-        Kill();
+        Kill();pluginEdits.Clear();pluginWindows.Clear();
         var info=new ProcessStartInfo(executable!) { UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8 };
         info.ArgumentList.Add("core");process=Process.Start(info) ?? throw new IOException("could not start Windows audio core");
         var child=process;
