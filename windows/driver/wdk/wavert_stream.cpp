@@ -133,10 +133,11 @@ _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::SetFormat(PKSDATAFORMAT format) {
     return ValidFormat(format) ? STATUS_SUCCESS : STATUS_NO_MATCH;
 }
-#pragma code_seg("PAGE")
+#pragma code_seg()
+// Passive entry, but nonpaged code: this routine raises IRQL while locked.
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::SetState(KSSTATE state) {
-    PAGED_CODE();
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     if (state < KSSTATE_STOP || state > KSSTATE_RUN) return STATUS_INVALID_PARAMETER;
     KIRQL irql;
     KeAcquireSpinLock(&lock_, &irql);
@@ -180,11 +181,11 @@ STDMETHODIMP_(NTSTATUS) WaveStream::GetPosition(PKSAUDIO_POSITION position) {
     KeReleaseSpinLock(&lock_, irql);
     return STATUS_SUCCESS;
 }
-#pragma code_seg("PAGE")
+#pragma code_seg()
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::AllocateAudioBuffer(ULONG requested, PMDL* mdl,
     PULONG actual, PULONG offset, MEMORY_CACHING_TYPE* cache) {
-    PAGED_CODE();
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     if (!mdl || !actual || !offset || !cache) return STATUS_INVALID_PARAMETER;
     *mdl = nullptr; *actual = 0; *offset = 0; *cache = MmCached;
     if (mdl_ || state_ == KSSTATE_RUN) return STATUS_INVALID_DEVICE_STATE;
@@ -209,7 +210,7 @@ STDMETHODIMP_(NTSTATUS) WaveStream::AllocateAudioBuffer(ULONG requested, PMDL* m
 }
 _Use_decl_annotations_
 STDMETHODIMP_(VOID) WaveStream::FreeAudioBuffer(PMDL mdl, ULONG) {
-    PAGED_CODE();
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     SetState(KSSTATE_STOP);
     StopTimer();
     // PortCls supplies exactly the MDL allocated by this stream; reject a
@@ -226,7 +227,7 @@ STDMETHODIMP_(VOID) WaveStream::FreeAudioBuffer(PMDL mdl, ULONG) {
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::AllocateBufferWithNotification(ULONG count, ULONG requested,
     PMDL* mdl, PULONG actual, PULONG offset, MEMORY_CACHING_TYPE* cache) {
-    PAGED_CODE();
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     if (count != 1 && count != 2) return STATUS_INVALID_PARAMETER;
     if (requested % (count * sizeof(StereoFrame))) return STATUS_INVALID_PARAMETER;
     const auto status = AllocateAudioBuffer(requested, mdl, actual, offset, cache);

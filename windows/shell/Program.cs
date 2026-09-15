@@ -51,6 +51,7 @@ internal sealed class StudioWindow : Form
         var view=new ToolStripMenuItem("视图(&V)");Add(view,"适配窗口","zoom-fit",Keys.Control|Keys.D1);Add(view,"快捷键","shortcuts");Add(view,"设置","settings");
         var help=new ToolStripMenuItem("帮助(&H)");help.DropDownItems.Add("保存诊断报告…",null,async(_,_)=>await SaveDiagnostics());
         help.DropDownItems.Add("测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"WINDOWS-TEST-GUIDE.txt")));
+        help.DropDownItems.Add("自研声卡测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"driver","WINDOWS-DRIVER-TEST.txt")));
         menu.Items.AddRange([file,edit,view,help]);MainMenuStrip=menu;Controls.Add(menu);
         Shown+=async(_,_)=>await Start();
         FormClosing+=async(_,e)=> { if(finished)return;e.Cancel=true;if(closing)return;closing=true;await Stop();finished=true;Close(); };
