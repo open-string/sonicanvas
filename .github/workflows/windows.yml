@@ -85,6 +85,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python windows/tests/audio_end_to_end.py --dotnet dotnet --control windows/control/bin/Debug/net10.0/sonicanvasd.dll --native build/windows-x64/Release/sc-graph-lab.exe --web web
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: HTTP plugin scan, GUI autosave, WAV and full restart
+        timeout-minutes: 3
+        run: python windows/tests/plugins_http.py --dotnet dotnet --control windows/control/bin/Debug/net10.0/sonicanvasd.dll --native build/windows-x64/Release/sc-audio-win.exe --fixtures build/windows-x64/Release --web web
       - uses: actions/upload-artifact@v4
         with:
           name: sonicanvas-windows-native-x64

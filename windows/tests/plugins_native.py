@@ -78,7 +78,7 @@ try:
         user.FindWindowExW.restype=ctypes.c_void_p
         user.FindWindowExW.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_wchar_p]
         user.SendMessageW.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_size_t,ctypes.c_ssize_t]
-        parent=user.FindWindowW({'clap':'SonicanvasClapEditor','vst3':'SonicanvasVst3Editor','lv2':'SonicanvasLv2Editor'}[kind],None);assert parent,'native editor window missing'
+        parent=user.FindWindowW({'clap':'SonicanvasClapEditor','vst3':'SonicanvasVstEditor','lv2':'SonicanvasLv2Editor'}[kind],None);assert parent,'native editor window missing'
         child=user.FindWindowExW(parent,None,'SonicanvasFixture',None);assert child
         user.SendMessageW(child,0x201,1,0) # Fixture's documented gain-edit action.
         time.sleep(.1);assert state()['pluginParams']['7']==.75 and state()['parameterRevision']>0,state()

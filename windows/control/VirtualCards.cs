@@ -4,17 +4,25 @@ using System.Text.Json.Nodes;
 namespace Sonicanvas;
 public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string native)
 {
+    private readonly SemaphoreSlim changes=new(1,1);
     private readonly string helper=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(native))!,"sc-driver-setup.exe");
     private readonly string inf=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(native))!,"driver","SonicanvasAudio.inf");
     public bool CanManage=>OperatingSystem.IsWindows() && File.Exists(helper) && File.Exists(inf);
     public JsonObject List()=>new() { ["driver"]=audio.Physical["cards"].Array().Count>0,["canCreate"]=CanManage,["minChannels"]=1,["maxChannels"]=64,["devices"]=audio.Physical["cards"].Copy() };
     public async Task EnsureIngress()
     {
+        await changes.WaitAsync();
+        try {
         if(audio.Physical["cards"].Array().Any(c=>c?["uid"].Text()==audio.TakeoverCardUid))return;
         _=await audio.Command("app.route.supported");
-        var card=await Change("create",null,new() { ["name"]="Sonicanvas App Capture",["channels"]=2 },false);await audio.SetTakeoverCard(card["uid"].Text());
+        var card=await ChangeCore("create",null,new() { ["name"]="Sonicanvas App Capture",["channels"]=2 },false);await audio.SetTakeoverCard(card["uid"].Text());
+        } finally {changes.Release();}
     }
     public async Task<JsonObject> Change(string action,string? uid,JsonObject body,bool addToCanvas=true)
+    {
+        await changes.WaitAsync();try {return await ChangeCore(action,uid,body,addToCanvas);}finally {changes.Release();}
+    }
+    private async Task<JsonObject> ChangeCore(string action,string? uid,JsonObject body,bool addToCanvas=true)
     {
         if(!CanManage)throw new ModelException("The packaged Sonicanvas driver helper and INF are required");
         var before=uid is null ? null : audio.Physical["cards"].Array().OfType<JsonObject>().FirstOrDefault(x=>x["uid"].Text()==uid);

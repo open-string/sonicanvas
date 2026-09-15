@@ -144,10 +144,11 @@ internal sealed partial class StudioWindow : Form
         await using(var picture=File.Create(Path.Combine(smokeOutput!,"settings.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
         var recording=await SmokeRecording();
+        await SmokeNewCapabilities();
         smokeResult=new JsonObject {
             ["passed"]=true,["nativeWindowCreated"]=true,["canvasRendered"]=true,["nativeSettingsMenu"]=true,
             ["nativeNewProfileMenu"]=true,["canvasAddNodes"]=true,["canvasStereoAutoWire"]=true,
-            ["canvasPlayRecordStop"]=true,["recording"]=recording,
+            ["canvasPlayRecordStop"]=true,["canvasMidiKeyboard"]=true,["canvasSequencerStartStop"]=true,["firstVirtualCardForm"]=true,["channelChoices"]=64,["recording"]=recording,
             ["webView2"]=browser.CoreWebView2.Environment.BrowserVersionString,["driverInstalledByTest"]=false,
             ["hardwareAudioValidated"]=false,["operatingSystem"]=Environment.OSVersion.VersionString
         };

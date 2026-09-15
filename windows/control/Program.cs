@@ -99,7 +99,12 @@ app.MapGet("/api/profiles/{id}/export",(string id)=>
 });
 app.MapPost("/api/profiles/import",async (HttpRequest r)=> { var b=await Body(r);return Ok(routing.ImportProfile((b["profile"] ?? b).Object()),201); });
 app.MapPost("/api/profiles/{id}/nodes",async (string id,HttpRequest r)=>Ok(routing.AddNode(id,audio.BindNode(await Body(r))),201));
-app.MapPatch("/api/profiles/{id}/nodes/{node}",async (string id,string node,HttpRequest r)=> {var body=await Body(r);if(body["muteOriginal"].Flag())await virtualCards.EnsureIngress();return Ok(routing.UpdateNode(id,node,body));});
+app.MapPatch("/api/profiles/{id}/nodes/{node}",async (string id,string node,HttpRequest r)=> {
+    var body=await Body(r);var current=routing.GetNode(id,node);NodePatch.Apply((JsonObject)current.DeepClone(),body);
+    if(current["kind"].Text()=="application" && body["muteOriginal"].Flag())await virtualCards.EnsureIngress();
+    if(current["kind"].Text()=="soundcard" && current["ref"]?["uid"].Text() is {} uid && (body.ContainsKey("name") || body.ContainsKey("channels")) && audio.Physical["cards"].Array().Any(c=>c?["uid"].Text()==uid && c?["managed"].Flag()==true))await virtualCards.Change("configure",uid,body);
+    return Ok(routing.UpdateNode(id,node,body));
+});
 app.MapDelete("/api/profiles/{id}/nodes/{node}",(string id,string node)=>Ok(routing.RemoveNode(id,node)));
 app.MapPost("/api/profiles/{id}/nodes/{node}/dissolve",(string id,string node)=>Ok(routing.DissolveBlock(id,node)));
 app.MapPost("/api/profiles/{id}/edges",async (string id,HttpRequest r)=>Ok(routing.AddEdge(id,await Body(r)),201));

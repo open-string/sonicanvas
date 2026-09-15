@@ -366,6 +366,7 @@ private:
         while (!stopping_.load()) {
           WaitForSingleObject(wake_.get(), 100);
           while (const auto *request = requests_.peek()) {
+            std::lock_guard guard(worker_state_);
             worker_interface_->work(
                 instance_,
                 [](LV2_Worker_Respond_Handle h, uint32_t size,
@@ -407,6 +408,7 @@ private:
     });
   }
   std::string save() {
+    std::lock_guard guard(worker_state_);
     Json values = Json::object(), properties = Json::array();
     for (const auto &port : definition_.ports)
       if (port.control && port.input)
@@ -421,6 +423,7 @@ private:
           instance_,
           [](LV2_State_Handle h, uint32_t key, const void *value, size_t size,
              uint32_t type, uint32_t flags) -> LV2_State_Status {
+            try {
             auto &s = *static_cast<Store *>(h);
             const auto *key_uri = s.self->unmap(key);
             const auto *type_uri = s.self->unmap(type);
@@ -438,6 +441,7 @@ private:
                  {"value",
                   state_encode(std::vector<uint8_t>(first, first + size))}});
             return LV2_STATE_SUCCESS;
+            } catch(...) {return LV2_STATE_ERR_UNKNOWN;}
           },
           &store, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, features_.data());
       if (result != LV2_STATE_SUCCESS)
@@ -448,6 +452,7 @@ private:
     return state_encode(std::vector<uint8_t>(text.begin(), text.end()));
   }
   void restore(const std::string &encoded) {
+    std::lock_guard guard(worker_state_);
     if (encoded.empty())
       return;
     const auto bytes = state_decode(encoded);
@@ -664,6 +669,7 @@ private:
   const LV2_State_Interface *state_ = nullptr;
   const LV2_Worker_Interface *worker_interface_ = nullptr;
   LV2_Worker_Schedule schedule_{};
+  std::mutex worker_state_;
   WorkQueue requests_, responses_;
   Handle wake_;
   std::thread worker_;

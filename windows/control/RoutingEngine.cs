@@ -49,6 +49,7 @@ public sealed partial class RoutingEngine : IDisposable
     }
     public JsonObject GetProfile(string key)
     { lock(sync) return (JsonObject)ProfileIn(state,key).DeepClone(); }
+    public JsonObject GetNode(string profile,string node) {lock(sync)return (JsonObject)NodeIn(ProfileIn(state,profile),node).DeepClone();}
     private static JsonObject? Resolve(JsonArray items,string? key)
     {
         if (string.IsNullOrEmpty(key)) return null;

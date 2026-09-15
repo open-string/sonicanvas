@@ -1591,7 +1591,7 @@ function soundcardCardHtml(n) {
   const ctl = devCtlHtml(entry?.hwId, 'output', entry);
   const managed = entry?.managed === true || (typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('SonicanvasVA_'));
   const ch = inPorts(n);
-  const chOptions = [2, 4, 6, 8, 16, 24, 32, 64];
+  const chOptions = state.platform === 'windows' ? Array.from({ length: 64 }, (_, i) => i + 1) : [2, 4, 6, 8, 16, 24, 32, 64];
   const chCtl = managed ? `
     <div class="card-controls sc-ctl">
       <label class="hint sc-ch">
@@ -4015,7 +4015,7 @@ function addBodyHtml() {
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
     // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
-    if (vd.driver && vd.canCreate !== false && !q) {
+    if ((vd.canCreate === true || (vd.driver && vd.canCreate !== false)) && !q) {
       // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
       // 「一键创建」而不是「先想名字再创建」
       const suggested = suggestCardName();
@@ -4024,7 +4024,7 @@ function addBodyHtml() {
         <div class="vd-form">
           <input class="vd-name" type="text" maxlength="48" value="${esc(suggested)}" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
           <select class="vd-ch" aria-label="${t('sc.channels')}">
-            ${[2, 4, 6, 8, 16, 32, 64].map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
+            ${(state.platform === 'windows' ? Array.from({ length: 64 }, (_, i) => i + 1) : [2, 4, 6, 8, 16, 32, 64]).map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
           </select>
           <button class="btn sm" data-action="vdev-create">${ICON.plus} ${t('sc.create')}</button>
         </div>
@@ -4098,7 +4098,7 @@ function addBodyHtml() {
     }));
   }
   // 指路条（文字链接，非设备行）：驱动在才有得建；搜索过滤时不打扰结果列表
-  if (!q && (state.vdevices || {}).driver) {
+  if (!q && ((state.vdevices || {}).driver || state.vdevices?.canCreate === true)) {
     items.push(`<div class="pop-foot-hint" data-action="add-tab" data-tab="vcard" role="button" tabindex="0">${t('sc.deviceTabHint')}</div>`);
   }
   return items.join('') || `<div class="pop-empty">${t('add.noDevice')}</div>`;

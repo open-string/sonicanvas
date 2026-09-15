@@ -45,6 +45,7 @@ PluginUi::~PluginUi() {
   thread_.join();
 }
 std::string state_encode(const std::vector<uint8_t> &bytes) {
+  if(bytes.size()>1536*1024)throw std::runtime_error("encoded plugin state exceeds 2 MiB");
   if (bytes.empty())
     return "";
   DWORD size = 0;

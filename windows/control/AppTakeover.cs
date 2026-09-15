@@ -11,17 +11,20 @@ public sealed class AppTakeover : IDisposable
     public void Dispose()=>journalLock.Dispose();
     private readonly Func<string,JsonObject?,Task<JsonNode>> call;
     private JsonObject journal;
-    public string? CardUid=>journal["cardUid"].Text();
+    private string? publishedCard;
+    private string publishedStatus="{}";
+    public string? CardUid=>Volatile.Read(ref publishedCard);
+    private void Publish(){Volatile.Write(ref publishedCard,journal["cardUid"].Text());Volatile.Write(ref publishedStatus,new JsonObject { ["cardUid"]=journal["cardUid"].Copy(),["leases"]=journal["leases"].Copy() }.ToJsonString());}
     public AppTakeover(string home,Func<string,JsonObject?,Task<JsonNode>> command)
     {
         Directory.CreateDirectory(home);file=Path.Combine(home,"app-route-journal.json");call=command;
         journalLock=new FileStream(Path.Combine(home,"app-route-journal.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         try { journal=File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file)).Object() : new JsonObject { ["version"]=1,["leases"]=new JsonArray() };
-        if(journal["version"].Rounded()!=1 || journal["leases"] is not JsonArray)throw new ModelException("unsupported app routing recovery journal"); } catch {journalLock.Dispose();throw;}
+        if(journal["version"].Rounded()!=1 || journal["leases"] is not JsonArray)throw new ModelException("unsupported app routing recovery journal");Publish(); } catch {journalLock.Dispose();throw;}
     }
     private void Save()
     {
-        string temporary=file+".pending";using(var stream=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None)) {using var writer=new StreamWriter(stream,leaveOpen:true);writer.Write(journal.ToJsonString());writer.Flush();stream.Flush(true);}File.Move(temporary,file,true);
+        string temporary=file+".pending";using(var stream=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None)) {using var writer=new StreamWriter(stream,leaveOpen:true);writer.Write(journal.ToJsonString());writer.Flush();stream.Flush(true);}File.Move(temporary,file,true);Publish();
     }
     public void SetCard(string? uid){journal["cardUid"]=uid;Save();}
     private async Task<bool> Restore(JsonObject lease)
@@ -71,6 +74,7 @@ public sealed class AppTakeover : IDisposable
             }
             catch(ModelException e){reference["takeoverError"]=e.Message;}
         }
+        Publish();
     }
-    public JsonObject Status=>new() { ["cardUid"]=CardUid,["leases"]=journal["leases"].Copy() };
+    public JsonObject Status=>JsonNode.Parse(Volatile.Read(ref publishedStatus)).Object();
 }
