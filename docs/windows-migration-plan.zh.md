@@ -1,5 +1,7 @@
 # Sonicanvas Windows 迁移评估与实施方案
 
+实施进度：当前 Preview 5 的实现、可下载构建与尚待实机验收项目见 [Preview 5 验证记录](windows-preview-5-validation.zh.md)。本文件保留初始架构评估和路线。
+
 > 评估日期：2026-09-15。代码基线：当前仓库 `main`，提交 `765fb9e`，产品版本 1.1.0。
 >
 > 本文是基于代码审阅和公开官方资料的迁移设计。Windows 迁移已在 `codex/windows-migration` 分支启动，具体实现状态见 [Windows 开发入口](../windows/README.md)；尚未完成 Windows 真机验收。工期、延迟和兼容范围均按下文标注的假设评估，不能视为已实现能力。开发前应固定 Windows SDK、WDK、编译器及参考样例的版本。
@@ -148,7 +150,7 @@ Web 上也存在 `muteOriginal` 控件。Windows 首版若只有进程捕获，�
 - **界面**：现有 Web UI + WebView2，薄壳采用 C#/.NET 与 WinForms；只承载窗口、菜单、托盘、对话框和 WebView。
 - **控制面**：C#/.NET，移植现有图规则和 API；保持独立 daemon/CLI 入口，使用有维护的 HTTP 服务组件。
 - **实时核**：C++20 + WASAPI/Windows Core Audio，独立 `sc-audio.exe`，保留 JSON 行协议。
-- **插件宿主**：同一 C++ 音频核中的 Windows CLAP/VST3 实现；扫描使用独立进程。
+- **插件宿主**：Windows C++ CLAP/VST3/LV2 实现。Preview 5 将每个实时实例放入独立工作进程，以共享内存传递音频/MIDI；扫描仍使用独立进程。状态快照、编辑器和显式故障重试保持在同一产品工作流中。
 - **自有虚拟设备**：独立 WDK C++ 驱动工程和受控安装组件。
 
 这是按 Windows 工具链与维护成本作出的建议，不是 Windows 唯一可行架构。若团队已经熟练掌握 Win32/C++，薄壳可直接用 Win32 + WebView2，控制面选择不必影响音频核接口。
