@@ -1,0 +1,93 @@
+; SPDX-License-Identifier: MIT
+#include "generated.iss"
+
+[Setup]
+AppId=SonicanvasWindowsPreviewBootstrap
+AppName=Sonicanvas Windows Preview
+AppVersion={#AppVersion}
+AppPublisher=Sonicanvas
+DefaultDirName={localappdata}\Programs\SonicanvasPreview
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+MinVersion=10.0.20348
+WizardStyle=modern
+DisableWelcomePage=no
+DisableProgramGroupPage=yes
+DisableDirPage=no
+Uninstallable=no
+CreateAppDir=no
+LicenseFile={#LicensePath}
+OutputDir={#OutputPath}
+OutputBaseFilename=Sonicanvas-Windows-Preview-5-Setup-x64
+Compression=lzma2/fast
+SolidCompression=no
+SetupLogging=yes
+ExtraDiskSpaceRequired=1100000000
+SetupMutex=SonicanvasWindowsPreviewInstaller
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+
+[CustomMessages]
+english.Details=Install Sonicanvas, its .NET runtime, and Start menu shortcuts.%nMissing WebView2 downloads from Microsoft and needs internet access. Missing Visual C++ runtime may request administrator approval.%nAudio drivers are included for separate testing and are not installed by this wizard. Configurations and recordings are kept during updates and uninstall.
+chinesesimplified.Details=安装 Sonicanvas、.NET 运行时和开始菜单入口。%n缺少 WebView2 时会从微软联网安装；缺少 Visual C++ 运行库时可能请求管理员权限。%n音频驱动材料随包提供，本向导不安装驱动。升级与卸载保留配置和录音。
+english.Working=Checking dependencies and installing Sonicanvas. This can take several minutes...
+chinesesimplified.Working=正在检查依赖并安装 Sonicanvas，首次安装运行库可能需要几分钟…
+english.Failed=Installation did not finish. Details:
+chinesesimplified.Failed=安装未完成，详情：
+english.Launch=Launch Sonicanvas
+chinesesimplified.Launch=启动 Sonicanvas
+
+[Files]
+Source: "{#PayloadPath}"; DestName: "payload.zip"; Flags: dontcopy nocompression
+Source: "install.ps1"; Flags: dontcopy
+Source: "{#PrerequisitePath}\*"; Flags: dontcopy nocompression
+
+[Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\Start-Sonicanvas.ps1"""; Description: "{cm:Launch}"; Flags: postinstall nowait skipifsilent
+
+[Code]
+var
+  Installed: Boolean;
+  RebootNeeded: Boolean;
+
+procedure InitializeWizard;
+begin
+  WizardForm.WelcomeLabel2.Caption := CustomMessage('Details');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Detail: AnsiString;
+  Args: String;
+begin
+  Result := '';
+  if Installed then exit;
+  WizardForm.PreparingLabel.Caption := CustomMessage('Working');
+  ExtractTemporaryFile('install.ps1');
+  ExtractTemporaryFile('payload.zip');
+  ExtractTemporaryFile('webview-bootstrapper.exe');
+  ExtractTemporaryFile('vc_redist.x64.exe');
+  ExtractTemporaryFile('prerequisites.json');
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + AddQuotes(ExpandConstant('{tmp}\install.ps1')) +
+    ' -Archive ' + AddQuotes(ExpandConstant('{tmp}\payload.zip')) + ' -Root ' + AddQuotes(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) +
+    ' -ExpectedHash {#PayloadSha256} -Prerequisites ' + AddQuotes(ExpandConstant('{tmp}'));
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := SysErrorMessage(Code)
+  else if (Code <> 0) and (Code <> 3010) then begin
+    if LoadStringFromFile(ExpandConstant('{tmp}\install-error.txt'), Detail) then
+      Result := CustomMessage('Failed') + #13#10 + String(Detail)
+    else Result := CustomMessage('Failed') + ' ' + IntToStr(Code);
+  end else begin
+    Installed := True;
+    RebootNeeded := Code = 3010;
+  end;
+end;
+
+function NeedRestart: Boolean;
+begin
+  Result := RebootNeeded;
+end;

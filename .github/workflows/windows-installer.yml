@@ -1,0 +1,55 @@
+name: windows-installer
+on:
+  push:
+    branches: ['codex/windows-*']
+    paths: ['packaging/windows/**', '.github/workflows/windows-installer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 34981901995
+          name: sonicanvas-windows-preview-5-x64
+          path: build/verified-preview
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 34981901995
+          name: sonicanvas-windows-native-x64
+          path: build/fixtures
+      - name: Build single executable with verified payload and Microsoft prerequisites
+        shell: powershell
+        run: packaging/windows/build.ps1 -Archive build/verified-preview/sonicanvas-windows-preview.5-x64.zip
+      - name: Exercise real setup, installed app, reinstall and uninstall
+        env:
+          SONICANVAS_PLUGIN_PATH: ${{ github.workspace }}\build\fixtures
+        run: |
+          python -m pip install Pillow==12.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/windows/test_setup.py build/windows-installer/Sonicanvas-Windows-Preview-5-Setup-x64.exe build/windows-installer/evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonicanvas-setup-evidence
+          path: |
+            build/windows-installer/evidence/**
+            build/windows-installer/SETUP-BUILD-INFO.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonicanvas-windows-preview-5-setup-x64
+          path: |
+            build/windows-installer/Sonicanvas-Windows-Preview-5-Setup-x64.exe
+            build/windows-installer/Sonicanvas-Windows-Preview-5-Setup-x64.exe.sha256
+            build/windows-installer/SETUP-BUILD-INFO.json
+          compression-level: 0
+          if-no-files-found: error

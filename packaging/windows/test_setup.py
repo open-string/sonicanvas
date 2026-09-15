@@ -1,0 +1,120 @@
+"""Exercise the actual distributable setup and its installed Windows application."""
+import array
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import wave
+import winreg
+from PIL import ImageGrab
+
+setup=Path(sys.argv[1]).resolve();evidence=Path(sys.argv[2]).resolve();evidence.mkdir(parents=True,exist_ok=True)
+target=evidence.parent/"安装 test's directory"
+cancelled_target=evidence.parent/'cancelled-install'
+source=json.loads((Path(__file__).parent/'source.json').read_text())
+user=ctypes.windll.user32
+user.FindWindowW.argtypes=[wintypes.LPCWSTR,wintypes.LPCWSTR];user.FindWindowW.restype=wintypes.HWND
+user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
+user.SendMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
+user.GetDlgItem.argtypes=[wintypes.HWND,ctypes.c_int];user.GetDlgItem.restype=wintypes.HWND
+user.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
+user.IsWindowVisible.argtypes=[wintypes.HWND]
+CALLBACK=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+user.EnumChildWindows.argtypes=[wintypes.HWND,CALLBACK,wintypes.LPARAM]
+def wait(predicate,seconds=30):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        value=predicate()
+        if value:return value
+        time.sleep(.15)
+    raise AssertionError('Native setup condition timed out')
+def label(hwnd):
+    value=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,value,len(value));return value.value
+def children(hwnd):
+    result=[]
+    @CALLBACK
+    def visit(child,_):result.append(child);return True
+    user.EnumChildWindows(hwnd,visit,0);return result
+def screenshot(hwnd,file):
+    rect=wintypes.RECT();assert user.GetWindowRect(hwnd,ctypes.byref(rect))
+    ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(evidence/file)
+def execute(args,timeout=420):
+    return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout)
+def installed():
+    state=json.loads((target/'current.json').read_text(encoding='utf-8-sig'))
+    directory=target/'versions'/state['version']
+    manifest=json.loads((directory/'SHA256SUMS.json').read_text())
+    for name,digest in manifest.items():assert hashlib.sha256((directory/name).read_bytes()).hexdigest().lower()==digest.lower(),name
+    assert json.loads((directory/'BUILD-INFO.json').read_text())['sourceCommit']==source['appCommit']
+    return directory,state,manifest
+result={'passed':False,'driverInstalled':False};wizard=None;core=None
+try:
+    # A visible Chinese welcome page, and actual cancellation before any install.
+    wizard=subprocess.Popen([str(setup),'/SP-','/LANG=chinesesimplified','/NORESTART',f'/DIR={cancelled_target}'])
+    hwnd=wait(lambda:user.FindWindowW('TWizardForm',None))
+    wait(lambda:user.IsWindowVisible(hwnd))
+    buttons=children(hwnd)
+    assert any('下一步' in label(x) for x in buttons),[label(x) for x in buttons]
+    screenshot(hwnd,'setup-welcome-zh.png')
+    cancel=next(x for x in buttons if '取消' in label(x));user.SendMessageW(cancel,0xF5,0,0)
+    confirm=wait(lambda:user.FindWindowW('#32770',None))
+    yes=user.GetDlgItem(confirm,6);assert yes;user.SendMessageW(yes,0xF5,0,0)
+    wizard.wait(timeout=30);wizard=None
+    assert not cancelled_target.exists();result['nativeChineseWizardAndCancel']=True
+    data=Path(os.environ['LOCALAPPDATA'])/'Sonicanvas.WindowsPreview'
+    data.mkdir(parents=True,exist_ok=True);sentinel=data/'installer-acceptance-preserve.txt'
+    assert not sentinel.exists();sentinel.write_text('preserve existing user data')
+    args=[str(setup),'/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',f'/DIR={target}']
+    p=execute(args+[f'/LOG={evidence / "install.log"}'],900)
+    assert p.returncode in (0,3010),p.stdout
+    directory,state,manifest=installed();result['verifiedInstalledFiles']=len(manifest)
+    result['install']=True;result['unicodeAndQuotedPath']=True
+    regpath=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicanvasWindowsPreview'
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,regpath) as key:
+        assert Path(winreg.QueryValueEx(key,'InstallLocation')[0]).samefile(target)
+        uninstall=winreg.QueryValueEx(key,'UninstallString')[0]
+    shortcut=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Sonicanvas Windows Preview.lnk'
+    assert shortcut.is_file();result['startMenuAndUninstallRegistration']=True
+    app_evidence=evidence/'installed-app'
+    p=execute([str(directory/'Sonicanvas.exe'),'--smoke-test',str(app_evidence)],180)
+    assert p.returncode==0,p.stdout
+    app=json.loads((app_evidence/'result.json').read_text())
+    assert app['passed'] and app['gracefulDaemonExit'] and app['nativeAudioFileDialog'] and app['canvasPluginReplacement']
+    with wave.open(str(app_evidence/'recorded.wav')) as wav:
+        assert (wav.getnchannels(),wav.getframerate(),wav.getsampwidth())==(2,48000,2)
+        samples=array.array('h',wav.readframes(wav.getnframes()));assert samples[::2]==samples[1::2]
+        assert max(abs(x) for x in samples)>10000
+    result['installedApplicationUiAndWav']=True
+    (target/'user-added.txt').write_text('preserve me')
+    before=(target/'current.json').read_bytes()
+    p=execute(args+[f'/LOG={evidence / "reinstall.log"}'])
+    assert p.returncode in (0,3010),p.stdout
+    installed();assert (target/'current.json').read_bytes()==before
+    assert sentinel.read_text()=='preserve existing user data';result['reinstallPreservesState']=True
+    core=subprocess.Popen([str(directory/'sc-audio-win.exe'),'core'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    time.sleep(.5)
+    p=execute(uninstall)
+    assert p.returncode!=0 and (target/'.sonicanvas-install').exists(),p.stdout
+    core.kill();core.wait(timeout=15);core=None;result['activeApplicationUninstallRefused']=True
+    p=execute(uninstall)
+    assert p.returncode==0,p.stdout
+    assert not (target/'current.json').exists() and not directory.exists()
+    assert (target/'user-added.txt').read_text()=='preserve me'
+    assert sentinel.read_text()=='preserve existing user data'
+    assert not shortcut.exists()
+    try:winreg.OpenKey(winreg.HKEY_CURRENT_USER,regpath)
+    except FileNotFoundError:pass
+    else:raise AssertionError('Uninstall entry remains')
+    sentinel.unlink();result['uninstallPreservesUserData']=True;result['passed']=True
+    print('PASS setup: native Chinese wizard/cancel, verified install, shortcuts, installed UI/WAV, reinstall, active process refusal and owned uninstall')
+except BaseException as e:
+    result['error']=repr(e);raise
+finally:
+    if core and core.poll() is None:core.kill();core.wait()
+    if wizard and wizard.poll() is None:subprocess.run(['taskkill','/PID',str(wizard.pid),'/T','/F'],capture_output=True)
+    (evidence/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
