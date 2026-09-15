@@ -16,7 +16,9 @@ DisableWelcomePage=no
 DisableProgramGroupPage=yes
 DisableDirPage=no
 Uninstallable=no
-CreateAppDir=no
+; Keep {app} bound to the selected destination. With no, Inno maps it to {win}.
+; PrepareToInstall runs before Inno creates the directory; our script owns it.
+CreateAppDir=yes
 LicenseFile={#LicensePath}
 OutputDir={#OutputPath}
 OutputBaseFilename=Sonicanvas-Windows-Preview-5-Setup-x64
