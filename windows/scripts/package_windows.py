@@ -33,6 +33,7 @@ for project in ['control', 'shell']:
 shutil.copy2(native, folder / 'sc-audio-win.exe')
 shutil.copytree(root / 'web', folder / 'web')
 shutil.copy2(root / 'windows/WINDOWS-TEST-GUIDE.md', folder / 'WINDOWS-TEST-GUIDE.md')
+shutil.copy2(root / 'windows/WINDOWS-TEST-GUIDE.md', folder / 'WINDOWS-TEST-GUIDE.txt')
 shutil.copy2(root / 'LICENSE', folder / 'LICENSE.txt')
 notices = folder / 'licenses'
 notices.mkdir()

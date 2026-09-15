@@ -60,8 +60,8 @@ private:
         try {
             Apartment apartment;MediaSession media;
             ComPtr<IMFSourceReader> reader;check(MFCreateSourceReaderFromURL(file.c_str(),nullptr,reader.put()),"open audio file decoder");
-            check(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS,FALSE),"disable non-audio streams");
-            check(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM,TRUE),"select audio stream");
+            check(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS),FALSE),"disable non-audio streams");
+            check(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),TRUE),"select audio stream");
             ComPtr<IMFMediaType> format;check(MFCreateMediaType(format.put()),"create player format");
             check(format->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Audio),"set audio media type");
             check(format->SetGUID(MF_MT_SUBTYPE,MFAudioFormat_Float),"set player float32 format");
@@ -70,11 +70,11 @@ private:
             check(format->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE,32),"set player sample width");
             check(format->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT,static_cast<UINT32>(channels_*4)),"set player block alignment");
             check(format->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND,static_cast<UINT32>(channels_*4*48000)),"set player byte rate");
-            check(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM,nullptr,format.get()),"decode file as 48 kHz float audio");
+            check(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),nullptr,format.get()),"decode file as 48 kHz float audio");
             uint64_t decoded=0,cycleStart=0;
             while(!stop_.load()) {
                 DWORD flags=0;ComPtr<IMFSample> sample;
-                check(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM,0,nullptr,&flags,nullptr,sample.put()),"decode audio packet");
+                check(reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),0,nullptr,&flags,nullptr,sample.put()),"decode audio packet");
                 if(flags&MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)throw std::runtime_error("audio file changed format during playback");
                 if(sample.get()) {
                     ComPtr<IMFMediaBuffer> buffer;check(sample->ConvertToContiguousBuffer(buffer.put()),"assemble decoded packet");

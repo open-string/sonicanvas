@@ -8,6 +8,7 @@ import array
 import http.client
 import json
 import math
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -26,13 +27,14 @@ with socket.socket() as s:
     port = s.getsockname()[1]
 
 
-def api(method, path, body=None, expect=200):
+def api(method, path, body=None, expect=200, headers=None):
     c = http.client.HTTPConnection('127.0.0.1', port, timeout=40)
     try:
         c.request(method, '/api/' + path, json.dumps(body) if body is not None else None,
-                  {'Content-Type': 'application/json'})
+                  {'Content-Type': 'application/json', **(headers or {})})
         r = c.getresponse()
-        data = json.loads(r.read())
+        raw = r.read()
+        data = json.loads(raw) if raw else {}
         assert r.status in (expect, 201), (r.status, data)
         return data.get('data', data)
     finally:
@@ -55,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-audio-') as home:
     with open(Path(home) / 'server.log', 'w+') as log:
         proc = subprocess.Popen([a.dotnet, str(Path(a.control).resolve()), '--home', home,
                                  '--web', str(Path(a.web).resolve()), '--native', str(Path(a.native).resolve()),
-                                 '--port', str(port)], stdout=log, stderr=log)
+                                 '--port', str(port)], stdout=log, stderr=log, env={**os.environ, 'SONICANVAS_SHUTDOWN_TOKEN': 'isolated-audio-test'})
         try:
             wait_for(lambda: api('GET', 'hardware').get('ready'))
             profile = api('POST', 'profiles', {'name': '真实 DSP 验收'})['id']
@@ -106,13 +108,29 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-audio-') as home:
             wait_for(lambda: api('GET', 'record/status') == [])
             with wave.open(second['file'], 'rb') as wav:
                 assert wav.getnframes() > 0
-            print(f'PASS HTTP/native DSP: {frames} stereo frames, gain automation, WAV integrity, invalid-edit rollback, crash restart, recorder-removal finalization')
+            # Native-shell shutdown must flush an active WAV even while the
+            # canvas holds an SSE connection open, then release the file lock.
+            third_rec = api('POST', prefix + 'nodes', {'kind': 'recorder', 'inChannels': 2})['id']
+            third = api('POST', 'record/start', {'nodeId': third_rec})
+            events = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            events.request('GET', '/api/events')
+            stream = events.getresponse()
+            assert stream.readline().startswith(b'event: hello')
+            api('POST', 'shell/shutdown', expect=403)
+            time.sleep(.15)
+            api('POST', 'shell/shutdown', headers={'X-Sonicanvas-Shell': 'isolated-audio-test'})
+            assert proc.wait(timeout=6) == 0
+            events.close()
+            with wave.open(third['file'], 'rb') as wav:
+                assert wav.getnframes() > 0
+            print(f'PASS HTTP/native DSP: {frames} stereo frames, gain automation, WAV integrity, invalid-edit rollback, crash restart, recorder-removal finalization, graceful shutdown with SSE and active WAV')
         except BaseException:
             log.seek(0)
             print(log.read()[-12000:])
             raise
         finally:
-            proc.terminate()
+            if proc.poll() is None:
+                proc.terminate()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
