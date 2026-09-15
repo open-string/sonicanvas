@@ -6,6 +6,7 @@
 #include <audiopolicy.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <tlhelp32.h>
+#include <cfgmgr32.h>
 #include <filesystem>
 #include <set>
 
@@ -30,6 +31,30 @@ ComPtr<IMMDeviceEnumerator> enumerator() {
 std::string device_id(IMMDevice* device) {
     LPWSTR id=nullptr;check(device->GetId(&id),"read device identity");const std::wstring copy(id);CoTaskMemFree(id);return utf8(copy);
 }
+std::string cable_instance(IPropertyStore* props) {
+    PROPVARIANT value{};
+    std::wstring id;
+    if(SUCCEEDED(props->GetValue(PKEY_Device_InstanceId,&value)) && value.vt==VT_LPWSTR && value.pwszVal)id=value.pwszVal;
+    PropVariantClear(&value);
+    if(id.empty())return {};
+    DEVINST node=0;
+    if(CM_Locate_DevNodeW(&node,id.data(),CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS)return {};
+    for(unsigned depth=0;depth<16;++depth) {
+        wchar_t service[256]{};ULONG bytes=sizeof(service),type=0;
+        if(CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_SERVICE,&type,service,&bytes,0)==CR_SUCCESS &&
+           type==REG_SZ && _wcsicmp(service,L"SonicanvasAudio")==0) {
+            wchar_t hardware[2048]{};bytes=sizeof(hardware);
+            if(CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_HARDWAREID,&type,hardware,&bytes,0)==CR_SUCCESS && type==REG_MULTI_SZ && bytes<=sizeof(hardware)-sizeof(wchar_t)) {
+                for(const wchar_t* entry=hardware;*entry;entry+=wcslen(entry)+1)if(_wcsicmp(entry,L"Root\\SonicanvasAudio")==0) {
+                    wchar_t instance[MAX_DEVICE_ID_LEN]{};
+                    if(CM_Get_Device_IDW(node,instance,MAX_DEVICE_ID_LEN,0)==CR_SUCCESS)return utf8(instance);
+                }
+            }
+        }
+        DEVINST parent=0;if(CM_Get_Parent(&parent,node,0)!=CR_SUCCESS || parent==node)break;node=parent;
+    }
+    return {};
+}
 }
 Json physical_devices() {
     Apartment apartment;auto enumerator=win::enumerator();
@@ -41,16 +66,26 @@ Json physical_devices() {
         UINT count=0;check(devices->GetCount(&count),"count audio endpoints");
         for(UINT i=0;i<count;++i)try {
             ComPtr<IMMDevice> device;check(devices->Item(i,device.put()),"get audio endpoint");
-            const std::string id=device_id(device.get());std::string name=id;
+            const std::string id=device_id(device.get());std::string name=id,owned;
             ComPtr<IPropertyStore> props;
             if(SUCCEEDED(device->OpenPropertyStore(STGM_READ,props.put()))) {
                 PROPVARIANT v{};if(SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName,&v)) && v.vt==VT_LPWSTR && v.pwszVal)name=utf8(v.pwszVal);PropVariantClear(&v);
+                owned=cable_instance(props.get());
             }
             ComPtr<IAudioClient> client;check(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,reinterpret_cast<void**>(client.put())),"inspect endpoint format");
             WAVEFORMATEX* format=nullptr;check(client->GetMixFormat(&format),"read endpoint mix format");
             const auto channels=format->nChannels;const auto rate=format->nSamplesPerSec;CoTaskMemFree(format);
-            result[flow==eCapture ? "inputs" : "outputs"].push_back({{"id",id},{"hwId",id},{"endpointId",id},{"uid",id},{"platform","windows"},{"name",name},{"channels",channels},{"rate",rate},{"default",id==default_id},{"virtual",false},{"canSetDefault",false}});
+            result[flow==eCapture ? "inputs" : "outputs"].push_back({{"id",id},{"hwId",id},{"endpointId",id},{"uid",id},{"platform","windows"},{"name",name},{"channels",channels},{"rate",rate},{"default",id==default_id},{"virtual",!owned.empty()},{"cardUid",owned},{"canSetDefault",false}});
         } catch(const std::exception& e) { result["errors"].push_back(e.what()); }
+    }
+    // Pair by the verified PnP adapter identity, never by a friendly name.
+    for(const auto& output:result["outputs"])if(!output["cardUid"].get<std::string>().empty()) {
+        for(const auto& input:result["inputs"])if(input["cardUid"]==output["cardUid"]) {
+            result["cards"].push_back({{"id",output["cardUid"]},{"uid",output["cardUid"]},{"instanceId",output["cardUid"]},
+                {"name","Sonicanvas Virtual Audio"},{"platform","windows"},{"virtual",true},{"owned",true},{"managed",false},
+                {"channels",2},{"rate",48000},{"renderEndpointId",output["id"]},{"captureEndpointId",input["id"]},
+                {"hwId",output["id"]},{"default",output["default"]},{"defaultInput",input["default"]},{"canSetDefault",false}});
+        }
     }
     return result;
 }

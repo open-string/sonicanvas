@@ -100,6 +100,16 @@ public sealed class NativeAudio : IAsyncDisposable
         foreach(var n in profile["nodes"].Array().OfType<JsonObject>())
         {
             string? kind=n["kind"].Text();
+            if(kind=="soundcard")
+            {
+                var card=devices["cards"].Array().OfType<JsonObject>().FirstOrDefault(d=>d["uid"].Text()==n["ref"]?["uid"].Text() || d["id"].Text()==n["ref"]?["id"].Text());
+                if(card is not null)
+                {
+                    n["channels"]=card["channels"].Copy();n["inChannels"]=card["channels"].Copy();
+                    var reference=n["ref"].Object();
+                    foreach(string key in new[] { "renderEndpointId","captureEndpointId","platform" })reference[key]=card[key].Copy();
+                }
+            }
             if(kind is "input" or "device")
             {
                 var match=devices[kind=="input" ? "inputs" : "outputs"].Array().OfType<JsonObject>().FirstOrDefault(d=>d["id"].Text()==n["ref"]?["id"].Text());
@@ -184,6 +194,11 @@ public sealed class NativeAudio : IAsyncDisposable
     }
     public JsonObject BindNode(JsonObject spec)
     {
+        if((spec["kind"] ?? spec["type"]).Text()=="soundcard" && (spec["device"] ?? spec["ref"]) is JsonObject selected)
+        {
+            var card=Physical["cards"].Array().OfType<JsonObject>().FirstOrDefault(d=>d["id"].Text()==selected["id"].Text() || (selected["uid"].Text() is {} uid && d["uid"].Text()==uid));
+            if(card is not null)spec["device"]=card.DeepClone();
+        }
         if((spec["kind"] ?? spec["type"]).Text()=="application" && spec["pid"] is null)
         {
             string? name=(spec["app"] ?? spec["name"] ?? spec["ref"]?["name"]).Text();

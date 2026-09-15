@@ -10,6 +10,12 @@ if ($RestorePackages) {
     & nuget.exe restore (Join-Path $driverRoot 'packages.config') -PackagesDirectory (Join-Path $driverRoot 'packages') -NonInteractive -Source https://api.nuget.org/v3/index.json
     if ($LASTEXITCODE -ne 0) { throw "WDK NuGet restore failed: $LASTEXITCODE" }
 }
+$wdk = Join-Path $driverRoot 'packages\Microsoft.Windows.WDK.x64.10.0.26100.6584\c'
+if (Test-Path $wdk) {
+    # NuGet kits do not install tools globally. StampInf/InfVerif tasks invoke
+    # their executable names, so expose the pinned kit only to this process.
+    $env:PATH = "$wdk\bin\$KitVersion\x64;$wdk\bin\$KitVersion\x86;$wdk\tools\$KitVersion\x64;$env:PATH"
+}
 $projectName = if ($TransportOnly) { 'SonicanvasTransport.vcxproj' } else { 'SonicanvasAudio.vcxproj' }
 $project = Join-Path $driverRoot "wdk\$projectName"
 $builder = Get-Command msbuild.exe -ErrorAction SilentlyContinue

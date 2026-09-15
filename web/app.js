@@ -4016,7 +4016,7 @@ function addBodyHtml() {
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
     // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
-    if (vd.driver && !q) {
+    if (vd.driver && vd.canCreate !== false && !q) {
       // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
       // 「一键创建」而不是「先想名字再创建」
       const suggested = suggestCardName();
@@ -4031,7 +4031,7 @@ function addBodyHtml() {
         </div>
         <div class="pop-hint">${t('sc.createHint')}</div>
       </div>`);
-    } else if (!q) {
+    } else if (!q && !vd.driver) {
       items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);
     }
     for (const c of cards) {
@@ -4057,7 +4057,7 @@ function addBodyHtml() {
   // 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
   // v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
   // 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
-  const cardIds = new Set((state.physical.cards || []).map((c) => c.id));
+  const cardIds = new Set((state.physical.cards || []).flatMap((c) => [c.id, c.renderEndpointId, c.captureEndpointId].filter(Boolean)));
   const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
   const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
   const devNode = (refId) => d.nodes.find((n) => (n.kind === 'device' || n.kind === 'input') && n.ref?.id === refId);

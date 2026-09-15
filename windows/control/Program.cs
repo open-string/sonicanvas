@@ -147,7 +147,7 @@ app.MapPost("/api/permissions/open-settings",()=>
     return Ok(new JsonObject { ["opened"]=true });
 });
 app.MapGet("/api/permissions",()=>Ok(new JsonObject { ["available"]=false,["platform"]="windows",["mic"]="unknown",["audioCapture"]="notRequired" }));
-app.MapGet("/api/vdevices",()=>Ok(new JsonObject { ["driver"]=false,["devices"]=new JsonArray() }));
+app.MapGet("/api/vdevices",()=>Ok(new JsonObject { ["driver"]=audio.Physical["cards"].Array().Count>0,["canCreate"]=false,["fixedChannels"]=2,["devices"]=audio.Physical["cards"].Copy() }));
 app.MapGet("/api/record/status",()=>Ok(audio.Recordings));
 app.MapPost("/api/record/start",async (HttpRequest r)=>Ok(await audio.StartRecording(J.Required((await Body(r))["nodeId"],"nodeId is required"))));
 app.MapPost("/api/record/stop",async (HttpRequest r)=>Ok(await audio.StopRecording(J.Required((await Body(r))["nodeId"],"nodeId is required"))));
