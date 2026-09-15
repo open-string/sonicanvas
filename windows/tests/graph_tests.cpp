@@ -15,6 +15,8 @@ Json node(const char* id,const char* kind,int channels=2,int inputs=0) {
 Json edge(const char* f,const char* t,int fc=0,int tc=0) { return {{"from",{{"node",f},{"ch",fc}}},{"to",{{"node",t},{"ch",tc}}}}; }
 struct Io final:GraphIo {
     std::array<float,graph_quantum*64> recorded{},played{};
+    std::array<float,74> delay{};size_t delay_position=0;
+    void plugin(const GraphNode&,const float* in,float* out,size_t frames,const MidiBatch&) noexcept override {for(size_t f=0;f<frames;++f){for(size_t c=0;c<2;++c){out[f*2+c]=delay[delay_position*2+c];delay[delay_position*2+c]=in[f*2+c];}delay_position=(delay_position+1)%37;}}
     uint64_t position=0;double frequency=0;bool constant=true;size_t reads=0,writes=0;
     void read(const GraphNode& n,float* pcm,size_t frames) noexcept override {
         ++reads;
@@ -62,6 +64,11 @@ int main() {
         auto expanded=AudioGraph::compile(bp);expanded.process(io);require(expanded.nodes().size()==3,"Block expands to native nodes");
         require(std::any_of(io.recorded.begin(),io.recorded.begin()+960,[](float v){return std::abs(v)>.01f;}),"Block sends actual audio through port map");
 
+        auto fx=node("fx","plugin",2,2);fx["ref"]={{"path","fixture.clap"},{"pluginId","fixture"}};
+        Json compensated={{"id","latency"},{"nodes",{input,fx,rec}},{"edges",{edge("input","fx"),edge("input","fx",1,1),edge("input","rec",0,0),edge("fx","rec",0,1)}}};
+        auto aligned=AudioGraph::compile(compensated);aligned.compensate({{"fx",37}});Io impulse;aligned.process(impulse);
+        for(size_t f=0;f<480;++f){require(impulse.recorded[f*2]==impulse.recorded[f*2+1],"plugin and direct path must align at fan-in");require(impulse.recorded[f*2]==(f<37 ? 0.0f : .2f),"latency compensation delay length");}
+        auto resumed=AudioGraph::compile(compensated);resumed.compensate({{"fx",37}});resumed.adopt_state(aligned);resumed.process(impulse);require(impulse.recorded[0]==.2f && impulse.recorded[1]==.2f,"latency delay survives graph replacement");
         auto invalid=p;invalid["nodes"].push_back(input);rejects([&]{AudioGraph::compile(invalid);});
         invalid=p;invalid["edges"].push_back(edge("filter","mix"));rejects([&]{AudioGraph::compile(invalid);});
         invalid=p;invalid["edges"].push_back(edge("input","mix",63));rejects([&]{AudioGraph::compile(invalid);});

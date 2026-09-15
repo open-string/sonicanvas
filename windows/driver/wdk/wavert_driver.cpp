@@ -111,17 +111,16 @@ NTSTATUS install(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources,
 NTSTATUS StartDevice(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
     PAGED_CODE();
     ULONG channels=2;
-    auto physical=IoGetDeviceAttachmentBaseRef(device);HANDLE key=nullptr;
-    if(physical && NT_SUCCESS(IoOpenDeviceRegistryKey(physical,PLUGPLAY_REGKEY_DEVICE,KEY_READ,&key))) {
+    PREGISTRYKEY key=nullptr;
+    if(NT_SUCCESS(PcNewRegistryKey(&key,nullptr,DeviceRegistryKey,KEY_READ,device,nullptr,nullptr,0,nullptr))) {
         UNICODE_STRING name;RtlInitUnicodeString(&name,L"SonicanvasChannels");
         UCHAR storage[sizeof(KEY_VALUE_PARTIAL_INFORMATION)+sizeof(ULONG)]={};ULONG required=0;
-        if(NT_SUCCESS(ZwQueryValueKey(key,&name,KeyValuePartialInformation,storage,sizeof(storage),&required))) {
+        if(NT_SUCCESS(key->QueryValueKey(&name,KeyValuePartialInformation,storage,sizeof(storage),&required))) {
             auto value=reinterpret_cast<PKEY_VALUE_PARTIAL_INFORMATION>(storage);
             if(value->Type==REG_DWORD && value->DataLength==sizeof(ULONG))RtlCopyMemory(&channels,value->Data,sizeof(channels));
         }
-        ZwClose(key);
+        key->Release();
     }
-    if(physical)ObDereferenceObject(physical);
     if(!valid_cable_channels(channels))return STATUS_INVALID_PARAMETER;
     auto adapter = allocate_object<CableAdapter>(channels);
     if (!adapter) return STATUS_INSUFFICIENT_RESOURCES;

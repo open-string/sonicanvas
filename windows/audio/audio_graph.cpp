@@ -35,8 +35,8 @@ Json expand(const Json& profile) {
             for(const char* side:{"from","to"})e[side]["node"]=id+"/"+e.at(side).at("node").get<std::string>();
             result["edges"].push_back(std::move(e));
         }
-        size_t mi=0;for(auto port:def.value("midiIns",Json::array())) {
-            port["node"]=id+"/"+port.at("node").get<std::string>();midi_inputs[id+":"+std::to_string(mi++)]=std::move(port);
+        midi_inputs[id]=Json::array();for(auto port:def.value("midiIns",Json::array())) {
+            port["node"]=id+"/"+port.at("node").get<std::string>();midi_inputs[id].push_back(std::move(port));
         }
         for(const char* field:{"inputs","outputs"}) {
             size_t i=0;for(auto port:def.at(field)) {
@@ -46,6 +46,10 @@ Json expand(const Json& profile) {
         }
     }
     for(auto e:profile.at("edges")) {
+        const auto destination=e.at("to").at("node").get<std::string>();
+        if(e.value("midi",false) && blocks.contains(destination)) {
+            const auto ports=midi_inputs.find(destination);if(ports!=midi_inputs.end())for(const auto& port:ports->second) {auto routed=e;routed["to"]=port;result["edges"].push_back(std::move(routed));}continue;
+        }
         bool keep=true;
         for(const char* side:{"from","to"}) {
             const auto id=e.at(side).at("node").get<std::string>();
@@ -241,7 +245,7 @@ void AudioGraph::panic(GraphIo& io) noexcept {
     MidiBatch all;all.panic();
     for(auto& n:nodes_) {
         if(n.kind==GraphNode::Kind::midiout)io.midi_write(n,all);
-        if(n.kind==GraphNode::Kind::plugin) { std::fill(n.input.begin(),n.input.end(),0);io.plugin(n,n.input.data(),n.output.data(),graph_quantum,all); }
+        if(n.kind==GraphNode::Kind::plugin) { std::fill(n.input.begin(),n.input.end(),0.0f);io.plugin(n,n.input.data(),n.output.data(),graph_quantum,all); }
         n.pending.clear();n.active_note=-1;n.step=-1;n.until_step=0;n.until_off=-1;
     }
 }

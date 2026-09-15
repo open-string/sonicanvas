@@ -13,6 +13,7 @@
 #include <cstring>
 #include <limits>
 #include <bitset>
+#include <variant>
 namespace sonicanvas::win {
 namespace {
 using namespace Steinberg;using namespace Steinberg::Vst;
@@ -51,6 +52,28 @@ public:
     tresult PLUGIN_API getEvent(int32 i,Event& e) override {if(i<0 || i>=count)return kInvalidArgument;e=events[static_cast<size_t>(i)];return kResultOk;}
     tresult PLUGIN_API addEvent(Event& e) override {if(count>=static_cast<int32>(events.size()))return kOutOfMemory;events[static_cast<size_t>(count++)]=e;return kResultOk;}
 };
+#define SC_ALLOCATED(Type) std::atomic<uint32> refs_{1}; tresult PLUGIN_API queryInterface(const TUID iid,void** object) override {if(!object)return kInvalidArgument;*object=nullptr;if(same(iid,Type##_iid)||same(iid,FUnknown_iid)){*object=static_cast<Type*>(this);addRef();return kResultOk;}return kNoInterface;} uint32 PLUGIN_API addRef() override {return ++refs_;} uint32 PLUGIN_API release() override {const auto count=--refs_;if(!count)delete this;return count;}
+class Attributes final:public IAttributeList {
+    using Value=std::variant<int64,double,std::u16string,std::vector<uint8_t>>;std::unordered_map<std::string,Value> values_;
+public:
+    SC_ALLOCATED(IAttributeList)
+    tresult PLUGIN_API setInt(AttrID id,int64 value) override {if(!id)return kInvalidArgument;values_[id]=value;return kResultOk;}
+    tresult PLUGIN_API getInt(AttrID id,int64& value) override {if(!id || !values_.contains(id))return kResultFalse;if(auto* v=std::get_if<int64>(&values_[id])){value=*v;return kResultOk;}return kResultFalse;}
+    tresult PLUGIN_API setFloat(AttrID id,double value) override {if(!id)return kInvalidArgument;values_[id]=value;return kResultOk;}
+    tresult PLUGIN_API getFloat(AttrID id,double& value) override {if(!id || !values_.contains(id))return kResultFalse;if(auto* v=std::get_if<double>(&values_[id])){value=*v;return kResultOk;}return kResultFalse;}
+    tresult PLUGIN_API setString(AttrID id,const TChar* text) override {if(!id || !text)return kInvalidArgument;values_[id]=std::u16string(text);return kResultOk;}
+    tresult PLUGIN_API getString(AttrID id,TChar* text,uint32 bytes) override {if(!id || !text || bytes<2 || !values_.contains(id))return kResultFalse;if(auto* value=std::get_if<std::u16string>(&values_[id])){const size_t count=std::min(value->size(),static_cast<size_t>(bytes/2-1));std::copy_n(value->data(),count,text);text[count]=0;return kResultOk;}return kResultFalse;}
+    tresult PLUGIN_API setBinary(AttrID id,const void* data,uint32 size) override {if(!id || (!data && size) || size>4*1024*1024)return kInvalidArgument;const auto* bytes=static_cast<const uint8_t*>(data);values_[id]=size ? std::vector<uint8_t>(bytes,bytes+size) : std::vector<uint8_t>();return kResultOk;}
+    tresult PLUGIN_API getBinary(AttrID id,const void*& data,uint32& size) override {if(!id || !values_.contains(id))return kResultFalse;if(auto* bytes=std::get_if<std::vector<uint8_t>>(&values_[id])){data=bytes->data();size=static_cast<uint32>(bytes->size());return kResultOk;}return kResultFalse;}
+};
+class Message final:public IMessage {
+    std::string id_;Attributes* attributes_=new Attributes();
+public:
+    ~Message(){attributes_->release();}SC_ALLOCATED(IMessage)
+    FIDString PLUGIN_API getMessageID() override {return id_.c_str();}
+    void PLUGIN_API setMessageID(FIDString id) override {id_=id ? id : "";}
+    IAttributeList* PLUGIN_API getAttributes() override {return attributes_;}
+};
 class Vst;
 class Host final:public IHostApplication,public IComponentHandler,public IPlugFrame {
 public:
@@ -64,7 +87,7 @@ public:
     }
     uint32 PLUGIN_API addRef() override {return 1;}uint32 PLUGIN_API release() override {return 1;}
     tresult PLUGIN_API getName(String128 name) override { const char16_t text[]=u"Sonicanvas";std::copy(std::begin(text),std::end(text),name);return kResultOk; }
-    tresult PLUGIN_API createInstance(TUID,TUID,void** object) override {if(object)*object=nullptr;return kNoInterface;}
+    tresult PLUGIN_API createInstance(TUID cid,TUID iid,void** object) override {if(!object)return kInvalidArgument;*object=nullptr;if(!same(cid,iid))return kNoInterface;if(same(iid,IMessage_iid))*object=static_cast<IMessage*>(new Message());else if(same(iid,IAttributeList_iid))*object=static_cast<IAttributeList*>(new Attributes());else return kNoInterface;return kResultOk;}
     tresult PLUGIN_API beginEdit(ParamID) override {return kResultOk;}
     tresult PLUGIN_API performEdit(ParamID id,ParamValue value) override;
     tresult PLUGIN_API endEdit(ParamID) override {return kResultOk;}

@@ -85,3 +85,30 @@ try
 }
 finally { Directory.Delete(home,true); }
 Console.WriteLine($"PASS control: {checks} behavioral assertions (routing, history, Block, import, persistence failure)");
+string recoveryHome=Path.Combine(Path.GetTempPath(),"sonicanvas-route-test-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(recoveryHome);
+try
+{
+    JsonArray routes=new("speaker-console","speaker-media","headset-chat");
+    Task<JsonNode> Route(string method,JsonObject? args)
+    {
+        var identity=Obj("{\"pid\":42,\"processCreatedAt\":\"123\",\"executablePath\":\"C:\\\\test.exe\"}");
+        if(method=="app.route.get")return Task.FromResult<JsonNode>(new JsonObject { ["identity"]=identity,["endpoints"]=routes.Copy() });
+        Check(JsonNode.DeepEquals(routes,args!["expected"]),"route write compares expected values");routes=(JsonArray)args["endpoints"]!.DeepClone();return Task.FromResult<JsonNode>(new JsonObject());
+    }
+    var profile=Obj("{\"id\":\"p\",\"nodes\":[{\"id\":\"app\",\"kind\":\"application\",\"ref\":{\"muteOriginal\":true,\"executablePath\":\"C:\\\\test.exe\"}}]}");
+    var physical=Obj("{\"cards\":[{\"uid\":\"owned-card\",\"renderEndpointId\":\"endpoint-1\"}]}");
+    using(var takeover=new AppTakeover(recoveryHome,Route))
+    {
+        takeover.SetCard("owned-card");await takeover.Prepare(profile,physical);
+        Check(profile["nodes"]![0]!["ref"]!["takeoverReady"].Flag(),"app route takeover ready");Check(routes.All(x=>x.Text()!.Contains("endpoint-1")),"all three roles routed to ingress");
+        routes[1]="user-new-speaker";await takeover.RestoreAll();Check(routes[0].Text()=="speaker-console" && routes[1].Text()=="user-new-speaker" && routes[2].Text()=="headset-chat","recovery preserves external per-role changes");
+        await takeover.Prepare(profile,physical); // Simulate process loss before restoration.
+    }
+    using(var recovered=new AppTakeover(recoveryHome,Route))
+    {
+        await recovered.RestoreAll();Check(routes[0].Text()=="speaker-console" && routes[1].Text()=="user-new-speaker" && routes[2].Text()=="headset-chat","durable journal restores after process restart");Check(recovered.Status["leases"].Array().Count==0,"successful recovery removes leases");
+    }
+    Console.WriteLine("PASS app takeover: three-role transaction, preserving user changes, durable restart recovery");
+}
+finally {Directory.Delete(recoveryHome,true);}
