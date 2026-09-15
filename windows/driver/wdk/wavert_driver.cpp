@@ -2,6 +2,15 @@
 #include <initguid.h>
 #include "wavert.hpp"
 
+// MSVC emits deleting-destructor variants for the PortCls interfaces even
+// though Release uses explicit destruction. All objects use this pool tag.
+void __cdecl operator delete(void* memory) noexcept {
+    if (memory) ExFreePoolWithTag(memory, sonicanvas::driver_pool_tag);
+}
+void __cdecl operator delete(void* memory, size_t) noexcept {
+    if (memory) ExFreePoolWithTag(memory, sonicanvas::driver_pool_tag);
+}
+
 namespace sonicanvas {
 STDMETHODIMP WaveMiniport::QueryInterface(REFIID iid, PVOID* object) {
     if (!object) return STATUS_INVALID_PARAMETER;

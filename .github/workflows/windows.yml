@@ -72,14 +72,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python windows/tests/audio_end_to_end.py --dotnet dotnet --control windows/control/bin/Debug/net10.0/sonicanvasd.dll --native build/windows-x64/Release/sc-graph-lab.exe --web web
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build complete Windows x64 preview
-        run: python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: sonicanvas-windows-preview-2-x64
+          name: sonicanvas-windows-native-x64
           path: |
-            build/windows-preview/sonicanvas-windows-preview.2-x64.zip
-            build/windows-preview/sonicanvas-windows-preview.2-x64.zip.sha256
+            build/windows-x64/Release/sc-audio-win.exe
+            build/windows-x64/Release/sc-driver-setup.exe
           if-no-files-found: error
   wdk_driver:
     runs-on: windows-2022
@@ -93,13 +91,40 @@ jobs:
       - name: Build owned WaveRT driver with pinned SDK and WDK
         shell: powershell
         run: windows/scripts/build-driver.ps1 -Configuration Release -RestorePackages
+      - name: Create separately marked test-signed driver package
+        shell: powershell
+        run: windows/scripts/package-driver-test.ps1 -Configuration Release
       - uses: actions/upload-artifact@v4
         with:
-          name: sonicanvas-wavert-unsigned-x64
+          name: sonicanvas-wavert-test-x64
+          path: build/windows-driver-test/driver/*
+          include-hidden-files: true
+          if-no-files-found: error
+  package_preview:
+    needs: [user_mode, wdk_driver, control, portable]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.401'
+      - uses: actions/download-artifact@v4
+        with:
+          name: sonicanvas-windows-native-x64
+          path: build/windows-native
+      - uses: actions/download-artifact@v4
+        with:
+          name: sonicanvas-wavert-test-x64
+          path: build/windows-driver
+      - name: Build and verify Windows desktop preview with optional driver test package
+        run: python windows/scripts/package_windows.py --native build/windows-native/sc-audio-win.exe --driver-package build/windows-driver
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonicanvas-windows-preview-3-x64
           path: |
-            build/wdk/x64/Release/SonicanvasAudio.sys
-            build/wdk/x64/Release/SonicanvasAudio.inf
-            build/wdk/x64/Release/SonicanvasAudio.pdb
+            build/windows-preview/sonicanvas-windows-preview.3-x64.zip
+            build/windows-preview/sonicanvas-windows-preview.3-x64.zip.sha256
           if-no-files-found: error
   wdk_transport:
     if: github.event_name == 'workflow_dispatch' && inputs.build_wdk

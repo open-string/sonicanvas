@@ -89,6 +89,10 @@ void WaveStream::UpdateLocked() {
             }
         } else {
             adapter_->cable.write(processed_, buffer_ + offset, count);
+            // Retired render frames are no longer owned by the producer.
+            // Clear them before notifying the client so an underrun is silent
+            // instead of replaying the last DMA ring indefinitely.
+            RtlZeroMemory(buffer_ + offset, count * sizeof(StereoFrame));
         }
         KeReleaseSpinLock(&adapter_->lock, irql);
         processed_ += count;

@@ -108,10 +108,14 @@ internal sealed class StudioWindow : Form
         try
         {
             var request=JsonNode.Parse(e.WebMessageAsJson);string? id=request?["id"]?.GetValue<string>();
-            if(id is null || id.Length>100 || request?["command"]?.GetValue<string>()!="pick-audio")return;
-            using var dialog=new OpenFileDialog { Title="选择音频文件",Filter="音频文件|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.wma|所有文件|*.*",CheckFileExists=true,Multiselect=false };
+            string? command=request?["command"]?.GetValue<string>();
+            if(id is null || id.Length>100 || command is not ("pick-audio" or "pick-application"))return;
+            bool application=command=="pick-application";
+            using var dialog=new OpenFileDialog { Title=application ? "选择应用程序" : "选择音频文件",Filter=application ? "Windows 应用程序|*.exe" : "音频文件|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.wma|所有文件|*.*",CheckFileExists=true,Multiselect=false };
             JsonObject? result=null;
-            if(dialog.ShowDialog(this)==DialogResult.OK)result=new() { ["file"]=dialog.FileName,["name"]=Path.GetFileName(dialog.FileName) };
+            if(dialog.ShowDialog(this)==DialogResult.OK)
+                result=application ? new() { ["executablePath"]=dialog.FileName,["name"]=Path.GetFileNameWithoutExtension(dialog.FileName),["platform"]="windows" }
+                                   : new() { ["file"]=dialog.FileName,["name"]=Path.GetFileName(dialog.FileName) };
             browser.CoreWebView2.PostWebMessageAsJson(new JsonObject { ["id"]=id,["result"]=result }.ToJsonString());
         }
         catch(JsonException) { }

@@ -202,7 +202,8 @@ public sealed class NativeAudio : IAsyncDisposable
         if((spec["kind"] ?? spec["type"]).Text()=="application" && spec["pid"] is null)
         {
             string? name=(spec["app"] ?? spec["name"] ?? spec["ref"]?["name"]).Text();
-            var matches=Apps.OfType<JsonObject>().Where(a=>a["name"].Text()==name).ToArray();
+            string? path=(spec["executablePath"] ?? spec["ref"]?["executablePath"]).Text();
+            var matches=Apps.OfType<JsonObject>().Where(a=>path is not null ? string.Equals(a["executablePath"].Text(),path,StringComparison.OrdinalIgnoreCase) : a["name"].Text()==name).ToArray();
             if(matches.Length>1)throw new ModelException("同名应用有多个进程，请先关闭多余实例后重新选择");
             if(matches.Length==1)foreach(var key in new[] { "platform","pid","executablePath","processCreatedAt" })spec[key]=matches[0][key].Copy();
         }

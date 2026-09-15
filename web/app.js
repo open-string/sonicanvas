@@ -4293,12 +4293,12 @@ const ACTIONS = {
     if (!popover) return;
     closePopover();
     toast(t('add.pickHint'));
-    const res = await doAction(() => api('POST', '/api/apps/pick', {}));
+    const res = await doAction(() => IS_WINDOWS && window.chrome?.webview ? pickWindowsAudio('pick-application') : api('POST', '/api/apps/pick', {}));
     if (!res || res.canceled || !res.name || !p) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
       const spot = placeVisible(p, 36, 36 + cnt * 168);
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, ...(res.executablePath ? { executablePath: res.executablePath, platform: 'windows' } : {}), pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
       toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
       await refreshProfiles();
@@ -5885,7 +5885,7 @@ async function autoRequestPerms() {
 
 // Only the Windows shell owns the native file picker. The page sends a
 // bounded request and receives a path after the user chooses a local file.
-function pickWindowsAudio() {
+function pickWindowsAudio(command = 'pick-audio') {
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const bridge = window.chrome.webview;
@@ -5900,7 +5900,7 @@ function pickWindowsAudio() {
       reject(new Error(t('player.pickTimeout')));
     }, 300000);
     bridge.addEventListener('message', receive);
-    bridge.postMessage({ id, command: 'pick-audio' });
+    bridge.postMessage({ id, command });
   });
 }
 
