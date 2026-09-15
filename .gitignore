@@ -21,6 +21,7 @@ bin/SonicanvasApp
 # Windows SDK/WDK build and IDE state (source .vcxproj files remain tracked)
 windows/**/.vs/
 windows/**/obj/
+windows/**/bin/
 windows/**/x64/
 windows/**/Debug/
 windows/**/Release/

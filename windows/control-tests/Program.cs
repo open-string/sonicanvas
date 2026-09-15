@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+using System.Text.Json.Nodes;
+using Sonicanvas;
+
+int checks=0;
+void Check(bool value,string message) { checks++;if(!value)throw new Exception(message); }
+void Reject(Action action,string contains)
+{
+    try { action(); } catch(Exception e) { Check(e.Message.Contains(contains,StringComparison.OrdinalIgnoreCase),$"expected {contains}, got {e.Message}");return; }
+    throw new Exception("expected failure: "+contains);
+}
+JsonObject Obj(string json)=>JsonNode.Parse(json)!.AsObject();
+string Id(JsonNode n)=>n["id"]!.GetValue<string>();
+JsonObject Edge(string f,string t,int fc=0,int tc=0)=>new() { ["from"]=new JsonObject { ["node"]=f,["ch"]=fc },["to"]=new JsonObject { ["node"]=t,["ch"]=tc } };
+using(var e=new RoutingEngine())
+{
+    string a=Id(e.AddProfile(Obj("{\"name\":\"Meeting 递归\",\"active\":true}")));
+    string b=Id(e.AddProfile(Obj("{\"name\":\"Music\"}")));
+    Check(Id(e.GetProfile("meeting 递归"))==a,"name resolution");Check(Id(e.GetProfile(a[..8]))==a,"prefix resolution");
+    e.UpdateProfile(b,Obj("{\"active\":true}"));Check(Id(e.ActiveProfile()!)==b,"single active profile");
+    string tone=Id(e.AddNode(a,Obj("{\"kind\":\"tone\",\"on\":true,\"channels\":2}")));
+    string mix=Id(e.AddNode(a,Obj("{\"kind\":\"mixer\",\"inChannels\":4}")));
+    string rec=Id(e.AddNode(a,Obj("{\"kind\":\"recorder\",\"inChannels\":2}")));
+    e.AddEdge(a,Edge(tone,mix));e.AddEdge(a,Edge(tone,mix,1,1));e.AddEdge(a,Edge(mix,rec));
+    Check(e.GetProfile(a)["edges"].Array().Count==3,"channel-level routing");
+    var before=e.Snapshot();Reject(()=>e.AddEdge(a,Edge(tone,mix)),"连线已存在");Check(JsonNode.DeepEquals(before,e.Snapshot()),"failed mutation preserves snapshot/history");
+    Reject(()=>e.AddEdge(a,Edge(tone,mix,3)),"源端口越界");
+    e.UpdateNode(a,mix,Obj("{\"inputGain\":{\"port\":1,\"volume\":0.25}}"));
+    var mixer=e.GetProfile(a)["nodes"].Array().First(n=>n!["id"].Text()==mix)!;
+    Check(mixer["params"]!["inputGains"]![1].Number()==.25,"mixer per-port gain");
+    e.UpdateNode(a,tone,Obj("{\"channels\":1}"));Check(e.GetProfile(a)["edges"].Array().Count==2,"prune removed channel");
+    string first=Id(e.AddNode(a,Obj("{\"kind\":\"filter\"}"))),second=Id(e.AddNode(a,Obj("{\"kind\":\"filter\"}")));
+    var link=e.AddEdge(a,Edge(first,second));Reject(()=>e.AddEdge(a,Edge(second,first)),"feedback");
+    e.UpdateEdge(a,Id(link),Obj("{\"muted\":true}"));e.AddEdge(a,Edge(second,first));
+    Reject(()=>e.UpdateEdge(a,Id(link),Obj("{\"muted\":false}")),"feedback");
+    Thread.Sleep(650);
+    e.RemoveNode(a,rec);Check(e.GetProfile(a)["edges"].Array().All(x=>x?["to"]?["node"].Text()!=rec),"delete cascades");
+    e.Undo();Check(e.GetProfile(a)["nodes"].Array().Any(x=>x?["id"].Text()==rec),"undo restores node and routes");
+    var withRedo=e.Snapshot();Reject(()=>e.AddNode(a,Obj("{\"kind\":\"invalid\"}")),"kind");Check(JsonNode.DeepEquals(withRedo,e.Snapshot()),"failed request preserves redo");
+    e.Undo(true);Check(!e.GetProfile(a)["nodes"].Array().Any(x=>x?["id"].Text()==rec),"redo deletion");
+    var clone=e.Snapshot();clone["profiles"].Array().Clear();Check(e.Snapshot()["profiles"].Array().Count==2,"snapshot cannot mutate engine");
+    e.RemoveProfile(b);Check(e.ActiveProfile() is null,"deleting active profile stops it");
+    string app=Id(e.AddNode(a,Obj("{\"kind\":\"application\",\"app\":\"Player\",\"pid\":123,\"platform\":\"windows\"}")));
+    Reject(()=>e.AddEdge(a,Edge(tone,app)),"无法直接向应用");
+    Reject(()=>e.AddNode(a,Obj("{\"kind\":\"application\",\"app\":\"Player\"}")),"已存在");
+    var imported=e.ImportProfile(e.GetProfile(a));Check(imported["nodes"].Array().Count==e.GetProfile(a)["nodes"].Array().Count,"profile import retains all valid nodes");
+    var importedApp=imported["nodes"].Array().First(n=>n!["kind"].Text()=="application")!;
+    Check(importedApp["ref"]!["pid"].Rounded()==123,"Windows application identity survives import");
+}
+using(var e=new RoutingEngine())
+{
+    string p=Id(e.AddProfile(Obj("{\"name\":\"Block\"}")));
+    string source=Id(e.AddNode(p,Obj("{\"kind\":\"tone\",\"x\":30,\"y\":40}")));
+    string filter=Id(e.AddNode(p,Obj("{\"kind\":\"filter\",\"x\":320,\"y\":40}")));
+    string outNode=Id(e.AddNode(p,Obj("{\"kind\":\"recorder\"}")));
+    e.AddEdge(p,Edge(source,filter));e.AddEdge(p,Edge(source,filter,1,1));
+    var block=e.SaveBlock(p,[source,filter],"Tone filter");
+    Check(block["inputs"].Array().Count==0 && block["outputs"].Array().Count==2,"derive exposed Block ports");
+    string inst=Id(e.AddNode(p,new JsonObject { ["kind"]="block",["blockId"]=Id(block),["x"]=500,["y"]=300 }));
+    e.AddEdge(p,Edge(inst,outNode,1,1));e.RemoveBlock(Id(block));
+    Check(e.GetProfile(p)["nodes"].Array().First(n=>n!["id"].Text()==inst)!["block"] is not null,"library deletion preserves embedded instance");
+    var result=e.DissolveBlock(p,inst);Check(result["nodes"].Array().Count==2,"dissolve creates fresh node identities");
+    Check(e.GetProfile(p)["edges"].Array().Any(x=>x?["to"]?["node"].Text()==outNode && x?["to"]?["ch"].Rounded()==1),"dissolve preserves external channel mapping");
+    Check(e.ImportBlock(block.Object())["outputs"].Array().Count==2,"Block roundtrip");
+}
+string home=Path.Combine(Path.GetTempPath(),"sonicanvas-control-test-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(home);
+try
+{
+    JsonObject saved;
+    using(var e=new RoutingEngine(home))
+    {
+        string p=Id(e.AddProfile(Obj("{\"name\":\"持久化\"}")));e.AddNode(p,Obj("{\"kind\":\"player\",\"file\":\"C:\\\\Music\\\\track.wav\",\"loop\":true}"));
+        saved=e.GetProfile(p);Reject(()=> { using var other=new RoutingEngine(home); },"file");
+    }
+    using(var e=new RoutingEngine(home))Check(JsonNode.DeepEquals(e.GetProfile("持久化"),saved),"config roundtrip");
+    File.WriteAllText(Path.Combine(home,"config.json"),"corrupt");Reject(()=> { using var e=new RoutingEngine(home); },"损坏");
+    Check(File.ReadAllText(Path.Combine(home,"config.json"))=="corrupt" && Directory.GetFiles(home,"*.corrupt.*").Length==1,"corrupt file retained and copied before rejecting");
+    File.Delete(Path.Combine(home,"config.json"));Directory.CreateDirectory(Path.Combine(home,"config.json"));
+    using(var e=new RoutingEngine(home))
+    {
+        var before=e.Snapshot();try { e.AddProfile(Obj("{\"name\":\"cannot-save\"}"));throw new Exception("write should fail"); }catch(IOException) { }
+        Check(JsonNode.DeepEquals(before,e.Snapshot()),"disk failure does not commit memory state");
+    }
+}
+finally { Directory.Delete(home,true); }
+Console.WriteLine($"PASS control: {checks} behavioral assertions (routing, history, Block, import, persistence failure)");

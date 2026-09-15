@@ -14,7 +14,24 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 | WDK 接入 | 非分页内存、自旋锁包装、x64 MSBuild 静态库工程 | 工程已建立；本机无 WDK，尚未编译 |
 | 持续集成 | Linux 可移植测试、Windows MSVC 构建及 CLI 测试、手动 WDK 作业 | 工作流已编写；本次未推送或执行远程 CI |
 
-**目前没有可安装的 Sonicanvas Windows 驱动，也没有完成 GUI 迁移。** WDK 工程的目标产物是 `SonicanvasTransport.lib`。WaveRT miniport、设备拓扑、INF、`.sys`、签名和安装程序属于下一阶段。
+**目前没有可安装的 Sonicanvas Windows 驱动。** WDK 工程的目标产物是 `SonicanvasTransport.lib`。WaveRT miniport、设备拓扑、INF、`.sys`、签名和安装程序属于下一阶段。
+
+控制面已新增 .NET 10 实现，原 Web 画布可通过该服务编辑 Profile、节点、声道连线及 Block，支持撤销/重做、导入导出、SSE 同步与配置持久化。当前启动页如实显示音频核离线；下一步接入常驻原生音频图。该状态仍属于开发构建，完整功能清单见 [功能对齐记录](parity.md)。
+
+### 编译和检查控制面
+
+安装 .NET SDK 10.0.401，在仓库根目录执行：
+
+```sh
+dotnet build windows/control
+dotnet run --project windows/control-tests
+python3 windows/tests/control_http.py --dotnet dotnet --control windows/control/bin/Debug/net10.0/sonicanvasd.dll --web web
+dotnet windows/control/bin/Debug/net10.0/sonicanvasd.dll --home build/windows-control-state --web web --port 18439
+```
+
+开发页面为 `http://127.0.0.1:18439`，仅监听回环地址。默认正式配置位置为 `%LOCALAPPDATA%/Sonicanvas`，开发时显式使用隔离目录。每次修改先保存完整草稿再提交内存状态；存储失败不消耗撤销记录。配置目录通过文件锁防止两个服务实例同时写入。
+
+本次在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 构建/运行结果仍需另行记录。
 
 ## 源码布局
 
