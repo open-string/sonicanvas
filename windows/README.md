@@ -6,6 +6,8 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 
 ## Windows Preview 3
 
+[交付构建与验证记录](../docs/windows-preview-3-validation.zh.md)列出准确提交、下载入口、哈希和证据范围。
+
 首个完整用户态测试包包括 `Sonicanvas.exe`（WinForms / WebView2）、`.NET 10` 控制服务、C++ 原生音频核心、现有 Web 画布、运行时、许可文件和 SHA-256 清单。测试入口见 [Windows 测试说明](WINDOWS-TEST-GUIDE.md)，完整未完成项见 [功能对齐记录](parity.md)。
 
 | 模块 | 已实现 | 当前证据 |
@@ -15,7 +17,7 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 | 应用识别 | 音频会话枚举、同路径父进程归组、路径/PID/创建时间绑定、退出与重新绑定 | Windows 代码编译；真实应用捕获范围待测 |
 | 文件/录音 | Media Foundation 文件解码与循环、异步多声道 PCM16 WAV、周期性文件头更新、排空/失败保留 | WAV/队列/录音自动化信号验证；Windows Media Foundation 转换/播放专项测试通过 |
 | 控制和生命周期 | 图更新保留健康采集流、配置事务、HTTP/SSE、核心监督与重启、关闭时保存录音 | 32 个行为断言、HTTP/SSE、崩溃恢复端到端测试通过 |
-| Web / 桌面壳 | 原画布、Windows 快捷键与权限分支、文件选择、菜单、诊断导出 | 浏览器实际点击音源/录音机、自动连线、开始/停止及文件列表验证；Windows 主机编译打包 |
+| Web / 桌面壳 | 原画布、Windows 快捷键与权限分支、文件选择、菜单、诊断导出 | 浏览器实际点击音源/录音机、自动连线、开始/停止及文件列表验证；Windows 原生窗口、新建/设置菜单、画布录音/停止、WAV 校验和正常退出通过 |
 | 自有驱动 | 统一时钟、WaveRT 固定端点、DMA 转送、INF、安装工具、测试签名包 | 核心算法通过；驱动装载与真实音频待独立 Windows 测试 |
 
 **已实现自有 WaveRT 驱动并加入独立测试签名包的构建流程**，实际可用性仍以 Windows 装载和传音验收为准。完整 CI 包的 `driver/` 目录提供内核实验材料，普通启动不安装驱动；详见 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)。没有 VB-CABLE 依赖。MIDI、第三方插件、原声接管和多设备漂移校正继续列在迁移目标内。
@@ -43,7 +45,7 @@ dotnet windows/control/bin/Debug/net10.0/sonicanvasd.dll --home build/windows-co
 
 开发页面为 `http://127.0.0.1:18439`，仅监听回环地址。默认正式配置位置为 `%LOCALAPPDATA%/Sonicanvas`，开发时显式使用隔离目录。每次修改先保存完整草稿再提交内存状态；存储失败不消耗撤销记录。配置目录通过文件锁防止两个服务实例同时写入。
 
-模型对照在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 主机的控制测试、HTTP/SSE、Media Foundation 转换、C++ DSP 与录音集成已通过；实际设备与桌面窗口需真机验收。
+模型对照在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 主机的控制测试、HTTP/SSE、Media Foundation 转换、C++ DSP 与录音集成已通过；原生 WinForms/WebView2 窗口启动及菜单桥接已在 Windows CI 验证；物理设备、单应用捕获和内核驱动仍需真机验收。
 
 ## 源码布局
 

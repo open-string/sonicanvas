@@ -10,7 +10,7 @@
 
 **2026-09-15 用户决定：Windows 采用 Sonicanvas 自有虚拟音频驱动，不使用、捆绑或推荐 VB-CABLE，也不以第三方虚拟声卡作为验收兜底。** 自有驱动从第一阶段启动；内部采集原型可先运行，Windows 产品 MVP 的跨应用送音必须由自有驱动完成。
 
-同一仓库、共用 Web UI 与协议，Mac 与 Windows 原生后端分别维护。这里的自研允许在许可明确的微软 SysVAD 框架上开发，保留上游来源与许可证；不等于宣称所有框架代码独立原创。
+同一仓库、共用 Web UI 与协议，Mac 与 Windows 原生后端分别维护。本轮驱动直接使用 WDK 公开接口，实现代码采用项目 MIT 许可；SysVAD 仅作为固定版本设计参考，未链接进产品。参考文件与许可边界见 [驱动第三方说明](../windows/driver/THIRD_PARTY_NOTICES.md)。
 
 **值得迁移，核心使用场景可实现，但应当把它当作“共用产品与协议、重新实现 Windows 音频后端”的项目。**
 
@@ -207,7 +207,7 @@ flowchart TB
 - 实时核在当前交互用户会话内运行；安装驱动所需权限不扩散到整个音频进程和 WebView。
 - WebView 限制导航与消息来源。REST/SSE 保留浏览器/CLI 支持，增加准确的回环 Host/Origin 校验和会话鉴权；浏览器原生 EventSource 的鉴权需采用同源 cookie 等可行机制，不能假定它能随意设置请求头。
 
-### 4.3 建议目录，不在本次创建实现
+### 4.3 目标目录与当前实现
 
 ```text
 windows/
@@ -224,7 +224,7 @@ web/                      继续共用
 native/                   继续保留现有 Mac 实现
 ```
 
-在同一仓库维护，Windows 实现已使用 `codex/windows-migration` 开发分支。落地后的 CI 必须继续保护 Mac，避免共享 UI 被 Windows 修改破坏。
+在同一仓库维护，Windows 实现已使用 `codex/windows-migration` 开发分支。上图是目标布局；`shell`、`control`、`audio`、`driver`、`tests` 已落地，正式安装器和共享目录抽取仍待完成。CI 包含 Mac 模型对照和多平台控制面测试；共享 UI 改动仍需保护现有 Mac 行为。
 
 ## 5. 重点一：获取单应用输出音频
 
