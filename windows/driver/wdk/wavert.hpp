@@ -5,7 +5,7 @@
 #include <ntddk.h>
 #include <portcls.h>
 #include <ksdebug.h>
-#include <new>
+#include "kernel_placement.hpp"
 #include <sonicanvas/cable_clock.hpp>
 
 namespace sonicanvas {

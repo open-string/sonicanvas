@@ -28,6 +28,10 @@
     <RunCodeAnalysis>true</RunCodeAnalysis>
   </PropertyGroup>
   <ItemDefinitionGroup>
+    <Inf>
+      <DateStamp>09/15/2026</DateStamp>
+      <TimeStamp>0.3.0.0</TimeStamp>
+    </Inf>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <WarningLevel>Level4</WarningLevel>

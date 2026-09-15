@@ -22,7 +22,7 @@ $builder = Get-Command msbuild.exe -ErrorAction SilentlyContinue
 if (-not $builder) {
     throw 'Run from a Visual Studio Developer PowerShell with matching Windows SDK and WDK installed.'
 }
-& $builder.Source $project /m /t:Build "/p:Configuration=$Configuration" /p:Platform=x64 "/p:WindowsTargetPlatformVersion=$KitVersion"
+& $builder.Source $project /m /t:Build "/p:Configuration=$Configuration" /p:Platform=x64 /p:PreferredToolArchitecture=x64 "/p:WindowsTargetPlatformVersion=$KitVersion"
 if ($LASTEXITCODE -ne 0) { throw "WDK build failed: $LASTEXITCODE" }
 if ($TransportOnly) { Write-Host 'Built transport static library.' }
 else { Write-Host 'Built SonicanvasAudio.sys. This unsigned build is not a verified or production-signed driver.' }

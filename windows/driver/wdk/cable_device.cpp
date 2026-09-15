@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cable_device.hpp"
-#include <new>
+#include "kernel_placement.hpp"
 
 namespace sonicanvas {
 namespace { constexpr ULONG pool_tag = 'bCnS'; }

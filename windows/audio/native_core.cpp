@@ -48,7 +48,7 @@ private:
 int run_native_core() {
     GraphRuntime runtime([](const GraphNode& node,bool render)->std::shared_ptr<GraphStream>{if(node.kind==GraphNode::Kind::player)return make_media_player(node);return std::make_shared<Stream>(node,render);});
     return core_protocol(runtime,[](const std::string& method,const Json&)->Json {
-        if(method=="core.hello")return {{"name","sc-audio-win"},{"protocol",1},{"platform","windows"},{"audioGraph",true},{"processLoopback",true},{"ownedCableSupport",true},{"virtualDriver",!physical_devices()["cards"].empty()},{"rate",48000},{"quantum",480}};
+        if(method=="core.hello")return {{"name","sc-audio-win"},{"protocol",1},{"platform","windows"},{"audioGraph",true},{"processLoopback",true},{"ownedCableSupport",true},{"rate",48000},{"quantum",480}};
         if(method=="core.devices")return physical_devices();
         if(method=="core.processes")return audio_processes();
         throw std::runtime_error("unknown native method: "+method);

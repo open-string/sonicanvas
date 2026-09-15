@@ -82,7 +82,8 @@ NTSTATUS install(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources,
     PPORT port = nullptr;
     auto status = PcNewPort(&port, clsid);
     if (NT_SUCCESS(status)) status = port->Init(device, irp, miniport, nullptr, resources);
-    if (NT_SUCCESS(status)) status = PcRegisterSubdevice(device, name, port);
+    // PortCls declares this input PWSTR for historical reasons; it reads it.
+    if (NT_SUCCESS(status)) status = PcRegisterSubdevice(device, const_cast<PWSTR>(name), port);
     if (NT_SUCCESS(status)) *installed = port;
     else if (port) port->Release();
     return status;

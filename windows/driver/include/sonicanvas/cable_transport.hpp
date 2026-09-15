@@ -2,10 +2,21 @@
 // Owned PCM transport core. No OS calls, allocation, blocking, exceptions or CRT
 // containers. A caller MUST serialize every operation (WDK wrapper: spin lock).
 #pragma once
+#if defined(_KERNEL_MODE)
+#include <ntdef.h>
+#else
 #include <stddef.h>
 #include <stdint.h>
+#endif
 
 namespace sonicanvas {
+#if defined(_KERNEL_MODE)
+using int16_t = SHORT;
+using uint16_t = USHORT;
+using uint32_t = ULONG;
+using uint64_t = ULONGLONG;
+#endif
+inline constexpr uint64_t cable_uint64_max = static_cast<uint64_t>(-1);
 inline constexpr uint32_t cable_sample_rate = 48000;
 inline constexpr uint16_t cable_channels = 2;
 inline constexpr uint16_t cable_bits = 16;
@@ -85,7 +96,7 @@ public:
 private:
     bool valid_range(uint64_t first, size_t count) const noexcept {
         return capacity_ != 0 && count <= capacity_ &&
-            static_cast<uint64_t>(count) <= UINT64_MAX - first;
+            static_cast<uint64_t>(count) <= cable_uint64_max - first;
     }
     CableSlot* slots_;
     size_t capacity_;
