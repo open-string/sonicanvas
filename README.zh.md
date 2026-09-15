@@ -9,7 +9,7 @@
 
 [English README →](README.md)
 
-**Windows 迁移版：** 同一仓库的 `codex/windows-migration` 分支提供 Windows 11 x64 预览版，共用画布并使用自研 WaveRT 音频驱动。交付见 [Preview 5 验证记录](docs/windows-preview-5-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，剩余验收见 [功能对齐表](windows/parity.md)；真实设备与内核驱动仍需 Windows 验收。
+**Windows 迁移版：** 同一仓库的 `codex/windows-migration` 分支提供 Windows 11 x64 预览版，共用画布并使用自研 WaveRT 音频驱动。安装见 [单文件 EXE 安装包](docs/windows-preview-5-installer.zh.md)，交付见 [Preview 5 验证记录](docs/windows-preview-5-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，剩余验收见 [功能对齐表](windows/parity.md)；真实设备与内核驱动仍需 Windows 验收。
 
 ![画布](docs/canvas-zh-dark.png)
 *绿色实线 = 正在流动的音频；每个节点自带音量与实时电平*

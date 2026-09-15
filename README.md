@@ -9,7 +9,7 @@
 
 [中文文档 →](README.zh.md)
 
-**Windows migration:** a Windows 11 x64 preview is maintained in this repository on `codex/windows-migration`. It shares the canvas and uses our own WaveRT audio driver. See the [Preview 5 delivery and validation](docs/windows-preview-5-validation.zh.md), [Windows test guide](windows/WINDOWS-TEST-GUIDE.md) and [parity checklist](windows/parity.md). Physical-device and driver acceptance is still required.
+**Windows migration:** a Windows 11 x64 preview is maintained in this repository on `codex/windows-migration`. It shares the canvas and uses our own WaveRT audio driver. See the [single-file EXE installer](docs/windows-preview-5-installer.zh.md), [Preview 5 delivery and validation](docs/windows-preview-5-validation.zh.md), [Windows test guide](windows/WINDOWS-TEST-GUIDE.md) and [parity checklist](windows/parity.md). Physical-device and driver acceptance is still required.
 
 ![Canvas](docs/canvas-en-light.png)
 *Solid green wires carry live audio; every node has its own volume and real-time meters*

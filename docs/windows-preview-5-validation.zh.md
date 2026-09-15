@@ -83,6 +83,8 @@ Windows MIDI Services 使用微软官方 `inbox-dev-preview-8` / `0.99.75-devpre
 
 ## 在 Windows 上开始测试
 
+现在可使用[单文件 EXE 安装包](windows-preview-5-installer.zh.md)，通过向导安装并自动检查所需运行库。下列步骤保留便携 ZIP 的启动方式。
+
 1. 使用 Windows 11 x64，完整解压应用 ZIP，运行 `Sonicanvas.exe`；可先测试文件播放、录音、插件和配置。包含 .NET 运行时，缺少 WebView2 时按包内说明安装微软运行时。
 2. 需要开始菜单和升级/回退时，运行包内 `installer/Install.cmd`。配置、日志和录音继续保存在 `%LOCALAPPDATA%\Sonicanvas.WindowsPreview`。
 3. 动态虚拟声卡和原声接管另按 `driver/WINDOWS-DRIVER-TEST.txt` 准备测试环境；普通应用启动不会安装驱动。
