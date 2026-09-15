@@ -211,7 +211,13 @@ public:
   void write(const float *, size_t) noexcept override {}
   void midi_read(MidiBatch &batch) noexcept override {
     if (panic_.exchange(false)) {
-      batch.panic();TimedNote discarded;while(queue_.peek(discarded))queue_.pop();while(long_queue_.peek())long_queue_.pop();return;
+      batch.panic();
+      TimedNote discarded;
+      while (queue_.peek(discarded))
+        queue_.pop();
+      while (long_queue_.peek())
+        long_queue_.pop();
+      return;
     }
     for (;;) {
       TimedNote short_note;
@@ -307,15 +313,21 @@ private:
     if (!self.raw_.push({event, {}, self.order_.fetch_add(1)})) {
       self.dropped_.fetch_add(1);
       self.panic_.store(true);
-      if (event.status == 0xf0 || event.status == 0xf7)
+      if (event.status == 0xf0 || event.status == 0xf7) {
         self.requeue_[event.data1].store(true);
+        self.discard_sysex_.store(true);
+      }
     }
   }
   void receive() noexcept {
     size_t used = 0;
     while (!stopping_.load()) {
+      if (discard_sysex_.exchange(false))
+        used = 0;
       TimedNote item;
       while (raw_.peek(item)) {
+        if (discard_sysex_.exchange(false))
+          used = 0;
         raw_.pop();
         const auto &event = item.note;
         if (event.status == 0xf0 || event.status == 0xf7) {
@@ -326,6 +338,18 @@ private:
           } else
             for (DWORD i = 0; i < header.dwBytesRecorded; ++i) {
               const auto byte = static_cast<uint8_t>(header.lpData[i]);
+              if (byte >= 0xf8) {
+                if (!queue_.push({{0, byte, 0, 0}, {}, item.order})) {
+                  dropped_.fetch_add(1);
+                  panic_.store(true);
+                }
+                continue;
+              }
+              if (byte >= 0x80 && byte != 0xf0 && byte != 0xf7) {
+                used = 0;
+                dropped_.fetch_add(1);
+                continue;
+              }
               if (byte == 0xf0)
                 used = 0;
               else if (used == 0)
@@ -477,21 +501,23 @@ private:
   std::array<std::atomic_bool, 4> requeue_{};
   std::array<uint8_t, 65536> assembly_{};
   MIDIHDR out_header_{};
-  std::atomic_bool stopping_{false}, panic_{false}, long_done_{true};
+  std::atomic_bool stopping_{false}, panic_{false}, long_done_{true},
+      discard_sysex_{false};
   std::atomic<uint64_t> dropped_{0}, errors_{0}, events_{0}, sysex_events_{0},
       order_{0};
   std::thread worker_;
 };
 } // namespace
 Json midi_devices() {
-  Json result = {{"devices", Json::array()},
-                 {"destinations", Json::array()},
-                 {"available", true},
-                 {"virtualOutput", midi_service_capability().value("available",false)},
-                 {"virtualService",midi_service_capability()},
-                 {"sysex", true},
-                 {"maxSysexBytes", 65536},
-                 {"backend", "WinMM"}};
+  Json result = {
+      {"devices", Json::array()},
+      {"destinations", Json::array()},
+      {"available", true},
+      {"virtualOutput", midi_service_capability().value("available", false)},
+      {"virtualService", midi_service_capability()},
+      {"sysex", true},
+      {"maxSysexBytes", 65536},
+      {"backend", "WinMM"}};
   for (bool output : {false, true})
     for (const auto &port : ports(output))
       result[output ? "destinations" : "devices"].push_back(

@@ -59,7 +59,7 @@ public:
       if (!std::filesystem::is_regular_file(source))
         throw std::runtime_error("LV2 state asset must be a regular file");
       const auto size = std::filesystem::file_size(source);
-      if (size > limit || used_ + size > limit)
+      if (size > limit)
         throw std::runtime_error(
             "LV2 inline assets exceed 768 KiB; state was not saved");
       auto &key = names_[source.wstring()];
@@ -68,6 +68,8 @@ public:
           key = "assets/" + std::to_string(++serial_) + ".bin";
         } while (std::filesystem::exists(local(key.c_str())));
       if (!assets_.contains(key)) {
+        if (used_ + size > limit)
+          throw std::runtime_error("LV2 inline assets exceed 768 KiB");
         if (assets_.size() >= 128)
           throw std::runtime_error("too many LV2 state assets");
         std::ifstream input(source, std::ios::binary);
@@ -93,6 +95,8 @@ public:
       throw std::runtime_error("invalid LV2 state asset manifest");
     size_t total = 0;
     for (auto it = assets.begin(); it != assets.end(); ++it) {
+      if (it.key().find('\0') != std::string::npos)
+        throw std::runtime_error("invalid LV2 state asset name");
       auto destination = local(it.key().c_str());
       const auto bytes = state_decode(it.value().get<std::string>());
       total += bytes.size();

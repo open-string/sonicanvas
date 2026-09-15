@@ -91,6 +91,21 @@ internal sealed partial class StudioWindow
         await using(var picture=File.Create(Path.Combine(smokeOutput!,"virtual-card-create.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
         // Inspect the creation form only. The CI never presses Create or installs a driver.
+        await browser.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));");
+        await SmokeClick("[data-action='open-add']");
+        await SmokeClick("[data-action='add-tab'][data-tab='plugin']");
+        await SmokeClick("[data-action='add-3p'][data-format='clap'][data-id='org.sonicanvas.test.clap']");
+        await SmokeClick("[data-action='plug-params']");
+        await SmokeClick("[data-action='plugin-replace']");
+        await SmokeClick("[data-action='plugin-replace-choice']");
+        await SmokeWait(async()=>await browser.ExecuteScriptAsync("Boolean(document.querySelector('[data-m=ok]'))")=="true","Plugin replacement confirmation missing");
+        await using(var picture=File.Create(Path.Combine(smokeOutput!,"plugin-replacement.png")))
+            await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
+        await SmokeClick("[data-m='ok']");
+        await SmokeWait(async()=> (await SmokeData("profiles"))?["profiles"]?[0]?["nodes"]?.AsArray().Any(n=>n?["replacementBackup"] is not null)==true,"Plugin replacement backup was not persisted");
+        await SmokeClick("[data-action='plug-params']");
+        await SmokeClick("[data-action='plugin-retry']");
+        await SmokeWait(async()=>await browser.ExecuteScriptAsync("!document.querySelector('[data-action=\"plugin-retry\"]')")=="true","Plugin retry did not complete");
         HideToTray();if(Visible || tray?.Visible!=true)throw new IOException("Tray hide failed");
         ShowStudio();if(!Visible)throw new IOException("Tray restore failed");
     }

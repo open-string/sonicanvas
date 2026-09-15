@@ -115,6 +115,7 @@ jobs:
           path: |
             build/windows-x64/Release/sc-audio-win.exe
             build/windows-x64/Release/sc-driver-setup.exe
+            build/windows-x64/Release/sc_fixture_clap.clap
           if-no-files-found: error
   wdk_driver:
     runs-on: windows-2022
@@ -165,6 +166,8 @@ jobs:
           $setup = Start-Process $installer -ArgumentList '/silent','/install' -PassThru -Wait
           if ($setup.ExitCode -ne 0) { throw "WebView2 Runtime setup failed: $($setup.ExitCode)" }
       - name: Launch packaged WinForms and WebView2 and exercise native menu
+        env:
+          SONICANVAS_PLUGIN_PATH: ${{ github.workspace }}\build\windows-native
         timeout-minutes: 3
         run: |
           $smoke = Join-Path $env:GITHUB_WORKSPACE 'build\windows-ui-smoke'

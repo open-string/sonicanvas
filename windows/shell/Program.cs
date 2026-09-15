@@ -153,7 +153,7 @@ internal sealed partial class StudioWindow : Form
         smokeResult=new JsonObject {
             ["passed"]=true,["nativeWindowCreated"]=true,["canvasRendered"]=true,["nativeSettingsMenu"]=true,
             ["nativeNewProfileMenu"]=true,["canvasAddNodes"]=true,["canvasStereoAutoWire"]=true,
-            ["canvasPlayRecordStop"]=true,["canvasMidiKeyboard"]=true,["canvasKeyboardEvents"]=true,["trayHideRestore"]=true,["canvasSequencerStartStop"]=true,["firstVirtualCardForm"]=true,["channelChoices"]=64,["recording"]=recording,
+            ["canvasPlayRecordStop"]=true,["canvasMidiKeyboard"]=true,["canvasKeyboardEvents"]=true,["canvasPluginReplacement"]=true,["canvasPluginRetry"]=true,["trayHideRestore"]=true,["canvasSequencerStartStop"]=true,["firstVirtualCardForm"]=true,["channelChoices"]=64,["recording"]=recording,
             ["webView2"]=browser.CoreWebView2.Environment.BrowserVersionString,["driverInstalledByTest"]=false,
             ["hardwareAudioValidated"]=false,["operatingSystem"]=Environment.OSVersion.VersionString
         };

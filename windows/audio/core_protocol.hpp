@@ -15,7 +15,7 @@ inline int core_protocol(
     char c = 0;
     bool overflow = false;
     while (std::cin.get(c) && c != '\n') {
-      if (line.size() < 4 * 1024 * 1024)
+      if (line.size() < 16 * 1024 * 1024)
         line.push_back(c);
       else
         overflow = true;
@@ -26,7 +26,7 @@ inline int core_protocol(
     bool stop = false;
     try {
       if (overflow)
-        throw std::runtime_error("native request exceeds 4 MiB");
+        throw std::runtime_error("native request exceeds 16 MiB");
       const auto request = Json::parse(line);
       id = request.at("id");
       if (!id.is_string() && !id.is_number_integer())
