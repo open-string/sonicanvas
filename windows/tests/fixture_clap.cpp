@@ -78,6 +78,11 @@ struct Fixture {
                               if (e->time > f)
                                   break;
                               ++event;
+                              if(e->type==CLAP_EVENT_MIDI_SYSEX) {
+                                  const auto* msg=reinterpret_cast<const clap_event_midi_sysex_t*>(e);
+                                  if(msg->size==5 && msg->buffer[0]==0xf0 && msg->buffer[1]==0x7d && msg->buffer[2]==0x7e) {if(msg->buffer[3]==1)TerminateProcess(GetCurrentProcess(),77);if(msg->buffer[3]==2)Sleep(INFINITE);}
+                                  if(msg->size==5 && msg->buffer[0]==0xf0 && msg->buffer[1]==0x7d && msg->buffer[2]==1 && msg->buffer[4]==0xf7) {s.note=msg->buffer[3]!=0;s.pitch=69;}
+                              }
                               if (e->type == CLAP_EVENT_PARAM_VALUE)
                                   s.gain.store(reinterpret_cast<const clap_event_param_value_t *>(e)->value);
                               if (e->type == CLAP_EVENT_NOTE_ON) {
@@ -135,7 +140,7 @@ struct Fixture {
                     return false;
                 *info = {};
                 info->id = 0;
-                info->supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+                info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
                 info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
                 return true;
             }};

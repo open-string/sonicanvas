@@ -85,6 +85,14 @@ app.MapPost("/api/shell/shutdown",(HttpContext context)=>
     context.Response.OnCompleted(()=> { app.Lifetime.StopApplication();return Task.CompletedTask; });
     return Ok(new JsonObject { ["stopping"]=true });
 });
+app.MapPost("/api/shell/power",async (HttpContext c)=>
+{
+    string? token=Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN");
+    if(string.IsNullOrEmpty(token) || c.Request.Headers["X-Sonicanvas-Shell"].ToString()!=token)return Results.StatusCode(403);
+    var b=await Body(c.Request);string? action=b["action"].Text();
+    if(action is not ("suspend" or "resume"))throw new ModelException("power action must be suspend or resume");
+    return Ok(await audio.Power(action=="suspend"));
+});
 app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? ""))),["version"]=3,["appVersion"]="1.1.0-windows-preview.4",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
 app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=virtualCards.CanManage,["pluginFormats"]=new JsonArray("clap","vst3","lv2") }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
@@ -128,6 +136,8 @@ app.MapGet("/api/events",(HttpContext c)=>events.Connect(c,routing,app.Lifetime.
 app.MapGet("/api/events/log",()=>Ok(new JsonObject { ["events"]=audio.Logs }));
 app.MapPost("/api/log",async (HttpRequest r)=> { var b=await Body(r);app.Logger.LogInformation("GUI: {Message}",b["message"].Text());return Ok(new JsonObject { ["logged"]=true }); });
 app.MapGet("/api/physical",()=>Ok(audio.Physical));
+app.MapPost("/api/devices/control",async (HttpRequest r)=>Ok(await audio.DeviceControl("device.control",await Body(r))));
+app.MapPost("/api/system/default",async (HttpRequest r)=>Ok(await audio.DeviceControl("system.setDefault",await Body(r))));
 app.MapGet("/api/apps",()=>Ok(audio.Apps));
 app.MapGet("/api/hardware",()=>Ok(audio.Hardware));
 app.MapGet("/api/diagnostics",()=>Ok(audio.Diagnostics));
@@ -171,10 +181,20 @@ app.MapPost("/api/record/reveal",async (HttpRequest r)=>
     info.ArgumentList.Add("/select,"+file);System.Diagnostics.Process.Start(info)?.Dispose();return Ok(new JsonObject { ["file"]=file });
 });
 app.MapGet("/api/plugins",async (HttpRequest r)=>Ok(await pluginCatalog.Scan(r.Query["refresh"]=="1")));
+app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-replace/preview",async (string id,string node,HttpRequest r)=> {
+    var b=await Body(r);await audio.FlushPluginState();return Ok(routing.PreviewPluginReplacement(id,node,await pluginCatalog.Resolve(b["plugin"].Object())));
+});
+app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-replace",async (string id,string node,HttpRequest r)=> {
+    var b=await Body(r);return Ok(routing.ReplacePlugin(id,node,await pluginCatalog.Resolve(b["plugin"].Object()),b["expected"].Object()));
+});
 app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-gui",async (string id,string node,HttpRequest r)=>
 {
     if(routing.ActiveProfile()?["id"].Text()!=id)throw new ModelException("plugin editor requires the active profile");
     var body=await Body(r);body["nodeId"]=node;var result=await audio.Command("plugin.gui",body);events.Publish("ambient",new JsonObject { ["kind"]="plugin-gui",["nodeId"]=node,["open"]=result["open"].Copy() });return Ok(result);
+});
+app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-retry",async (string id,string node)=> {
+    var n=routing.GetProfile(id)["nodes"].Array().OfType<JsonObject>().FirstOrDefault(n=>n["id"].Text()==node && n["kind"].Text()=="plugin") ?? throw new ModelException("plugin not found");
+    return Ok(await audio.Command("plugin.retry",new JsonObject { ["nodeId"]=node,["parameters"]=n["params"].Copy() }));
 });
 app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-state",async (string id,string node)=>
 {
@@ -182,6 +202,7 @@ app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-state",async (string id,stri
     return Ok(await audio.Command("plugin.state",new JsonObject { ["nodeId"]=node }));
 });
 app.MapGet("/api/midi",async ()=>Ok(await audio.Command("midi.list")));
+app.MapPost("/api/midi/send",async (HttpRequest r)=>Ok(await audio.Command("midi.send",await Body(r))));
 app.MapPost("/api/midi/keys",async (HttpRequest r)=>Ok(await audio.Command("midi.note",await Body(r))));
 app.Map("/api/{**rest}",(HttpRequest r)=>Unavailable(r.Path));
 app.MapGet("/{**path}",(string? path)=>

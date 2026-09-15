@@ -109,6 +109,7 @@ THEME_MEDIA.addEventListener?.('change', () => { if (settings.theme === 'auto') 
 
 /* ---------------- 语言（zh / en）：静态骨架属性 + 文档标题 ---------------- */
 
+const hardwareId = value => state.platform === 'windows' ? String(value) : Number(value);
 function keyLabel(text) { return state.platform === 'windows' ? text.replaceAll('⇧⌘', 'Ctrl+Shift+').replaceAll('⌘', 'Ctrl+').replaceAll('⌥', 'Alt+') : text; }
 
 function applyLang() {
@@ -726,6 +727,7 @@ async function duplicateSelection() {
       if (n.kind === 'plugin') {
         spec.ref = n.ref; // createNode 兼容 spec.ref（插件身份：format/id/path）
         spec.pluginParams = n.params?.pluginParams;
+        spec.replacementBackup = n.replacementBackup;
         if (n.params?.pluginState) spec.pluginState = n.params.pluginState;
         spec.inChannels = n.inChannels;
         spec.channels = n.channels;
@@ -1538,13 +1540,13 @@ function devCtlHtml(hwId, scope, entry) {
   const vol = isIn ? entry.inVolume : entry.outVolume;
   const muted = isIn ? entry.inputMuted : entry.outMuted;
   const volInput = (vol === null || vol === undefined) ? '' : `
-      <input type="range" min="0" max="100" value="${pct(vol)}" data-action="devvol" data-hwid="${hwId}" data-scope="${scope}"
+      <input type="range" min="0" max="100" value="${pct(vol)}" data-action="devvol" data-hwid="${esc(hwId)}" data-scope="${scope}"
         style="--fill:${pct(vol)}%" aria-label="${esc(t(isIn ? 'vol.devAriaIn' : 'vol.devAriaOut', { name: entry.name }))}" />`;
   return `
   <div class="vol-row" title="${t('vol.sysTitle')}">
     <span class="sys-chip">${t('vol.sys')}</span>
     <div class="vol">${volInput}<span class="vol-val">${vol === null || vol === undefined ? '' : pct(vol) + '%'}</span></div>
-    <button class="btn icon sm mute-btn ${muted ? 'toggled' : ''}" data-action="devmute" data-hwid="${hwId}" data-scope="${scope}"
+    <button class="btn icon sm mute-btn ${muted ? 'toggled' : ''}" data-action="devmute" data-hwid="${esc(hwId)}" data-scope="${scope}"
       title="${t(isIn ? 'vol.muteIn' : 'vol.muteOut')}" aria-label="${muted ? t('common.muted') : t('common.mute')}">${muted ? ICON.speakerOff : ICON.speaker}</button>
   </div>`;
 }
@@ -2055,7 +2057,7 @@ function drawFlows() {
     const appNode = p.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
     if (!appNode) continue;
     for (const info of (a.inputDeviceInfo || []).slice(0, 2)) {
-      let entry = (state.physical.inputs || []).find((x) => x.hwId === info.id);
+      let entry = (state.physical.inputs || []).find((x) => String(x.hwId) === String(info.id));
       let devNode = entry && p.nodes.find((n) => n.kind === 'input' && n.ref?.id === entry.id);
       if (!devNode) {
         // 录音来源是虚拟双向设备 → soundcard 合一节点（出端口 = 采集侧）
@@ -2318,7 +2320,7 @@ async function toggleFlowMute(info) {
     const node = p.nodes.find((n) => n.id === info.from);
     if (node) await toggleOriginal(node); // 函数声明有提升，定义在下文
   } else if (info.type === 'live') {
-    const hwId = Number(info.hwId);
+    const hwId = hardwareId(info.hwId);
     const entry = (state.physical.inputs || []).find((x) => x.hwId === hwId);
     const muted = !!entry?.inputMuted;
     await doAction(async () => {
@@ -2955,6 +2957,10 @@ function openNodeMenu(e, card) {
       label: t(state.pluginGui[node.id] ? 'ctx.pluginNativeClose' : 'ctx.pluginNative'),
       action: () => togglePluginNative(node.id, p),
     },
+    node.kind === 'plugin' && state.platform === 'windows' && {
+      icon: tiny(ICON.knobs, 13), label: t('plugin.replace'),
+      action: () => doAction(() => openPluginReplacement(node, $(`[data-node="${node.id}"]`))),
+    },
     node.kind === 'recorder' && {
       icon: tiny(ICON.folder, 13), label: t('ctx.recFiles'),
       action: () => { const b = $(`.pnode[data-node="${node.id}"] [data-action="rec-files"]`); if (b) openRecFilesPopover(b); },
@@ -3252,7 +3258,7 @@ function computeTargets() {
         meterTargets[`nd-${node.id}-cap-R`] = e.outCh?.[1] ?? e.outCh?.[0] ?? 0;
       } else {
         const card = (state.physical.cards || []).find((x) => (node.ref?.uid && x.uid === node.ref.uid) || x.id === node.ref?.id);
-        const amb = card && ambient[String(card.hwId)];
+        const amb = card && ambient[String(card.captureHwId ?? card.hwId)];
         if (amb) {
           meterTargets[`nd-${node.id}-cap`] = amb.rms;
           meterTargets[`nd-${node.id}-cap-L`] = amb.ch?.[0] ?? 0;
@@ -3285,7 +3291,7 @@ function computeTargets() {
           const info = state.apps.find((a) => a.name === app.ref?.name);
           if (!info?.playing) continue;
           const targets = (info.outputDeviceInfo || []).map((d) => d.id);
-          if (targets.includes(Number(entry.hwId)) || (!targets.length && defOut)) {
+          if (targets.includes(hardwareId(entry.hwId)) || (!targets.length && defOut)) {
             boost = Math.max(boost, lv[app.id]?.out || 0, ...(lv[app.id]?.outCh || [0]));
           }
         }
@@ -3677,12 +3683,30 @@ function openPluginParamsPopover(node, anchor) {
           ${params.length ? params.map(row).join('') : `<div class="pop-empty">${t('plugin.noParams')}</div>`}
           ${(meta?.params || []).length > params.length ? `<div class="pop-hint">${t('plugin.moreParams', { n: (meta.params || []).length - params.length })}</div>` : ''}
           ${!meta ? `<div class="pop-hint">${t('plugin.metaMissing')}</div>` : ''}
+          ${state.platform === 'windows' ? `<button class="btn" data-action="plugin-replace" data-node="${node.id}">${t('plugin.replace')}</button><button class="btn" data-action="plugin-retry" data-node="${node.id}">${t('plugin.retry')}</button>` : ''}
         </div>`;
       const first = $('input[type="range"]', el) || $('[role="button"]', el);
       if (first) first.focus();
     },
   });
   return el;
+}
+
+async function openPluginReplacement(node, anchor) {
+  const catalog = await api('GET', '/api/plugins');
+  const plugins = (catalog.plugins || []).filter(p => ['clap', 'vst3', 'lv2'].includes(p.format));
+  openPopoverBase({ anchor, kind: 'plugin-replacement', ariaLabel: t('plugin.replace'), render: el => {
+    el.innerHTML = `<div class="pop-head"><div class="pop-title">${t('plugin.replace')}</div></div>
+      <div class="pop-body"><label>${t('plugin.chooseReplacement')}<input type="search" style="width:100%" /></label>
+      <p class="pop-hint">${t('plugin.replaceState')}</p><div class="replacement-choices"></div></div>`;
+    const choices = $('.replacement-choices', el), search = $('input', el);
+    const renderChoices = () => {
+      const query = search.value.toLowerCase();
+      const matched = plugins.filter(p => `${p.name} ${p.vendor} ${p.format}`.toLowerCase().includes(query));
+      choices.innerHTML = matched.map(p => `<button class="btn" style="display:block;width:100%;margin:6px 0;text-align:start" data-action="plugin-replace-choice" data-node="${node.id}" data-plugin="${esc(JSON.stringify({format:p.format,id:p.id,path:p.path}))}">${esc(p.name || p.id)} · ${esc(p.format.toUpperCase())} · ${p.inChannels || 0} → ${p.outChannels || 0}</button>`).join('') || `<p role="status">${t('plugin.noReplacement')}</p>`;
+    };
+    search.addEventListener('input', renderChoices);renderChoices();search.focus();
+  }});
 }
 
 /** 插件参数值展示（位数自适应：整数不带小数）。 */
@@ -4157,6 +4181,7 @@ const EARLY_ACTIONS = new Set([
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
   'add-3p', 'add-midi', 'add-midiout', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
   'add-block', 'block-del-row', 'block-export-row', 'block-import',
+  'plugin-retry', 'plugin-replace', 'plugin-replace-choice',
 ]);
 const ACTIONS = {
   'open-profiles': () => {
@@ -4393,7 +4418,7 @@ const ACTIONS = {
   },
   // 设备行 hover 星标：切换系统默认输入/输出（徽标随 physical 刷新移动）
   'set-default': async (el) => {
-    const hwId = Number(el.dataset.hwId);
+    const hwId = hardwareId(el.dataset.hwId);
     const scope = el.dataset.scope === 'input' ? 'input' : 'output';
     const name = el.dataset.name || '';
     await doAction(async () => {
@@ -4422,6 +4447,28 @@ const ACTIONS = {
       await autoWire(p.id, node);
     });
     markPopoverAdded();
+  },
+  'plugin-retry': async (el,p) => {
+    try {await api('POST', `/api/profiles/${p.id}/nodes/${el.dataset.node}/plugin-retry`, {});closePopover();toast(t('plugin.retryStarted'));}catch(e){toast(e.message);}
+  },
+  'plugin-replace': async (el, p) => {
+    const node = p?.nodes.find(n => n.id === el.dataset.node);
+    if (node) await doAction(() => openPluginReplacement(node, el));
+  },
+  'plugin-replace-choice': async (el, p) => {
+    if (!p) return;
+    const node = el.dataset.node, plugin = JSON.parse(el.dataset.plugin);
+    closePopover();
+    await doAction(async () => {
+      const base = `/api/profiles/${p.id}/nodes/${node}/plugin-replace`;
+      const preview = await api('POST', `${base}/preview`, { plugin });
+      const confirmed = await confirmModal({ title: t('plugin.replace'),
+        body: `${esc(preview.node.ref.name)}<br>${t('plugin.replaceImpact', {keep:preview.retainedEdges,drop:preview.removedEdges.length})}<br>${t('plugin.replaceState')}`,
+        confirmText: t('plugin.replace'), danger: preview.removedEdges.length > 0 });
+      if (!confirmed) return;
+      await api('POST', base, { plugin, expected:preview.expected });
+      delete state.pluginGui[node];await refreshProfiles();toast(t('plugin.replaced'));
+    });
   },
   'add-plugin': async (el, p) => {
     closePopover();
@@ -4629,7 +4676,7 @@ const ACTIONS = {
   },
   'devmute': async (el) => {
     // 系统设备静音（node ↔ 系统设置双向同步）
-    const hwId = Number(el.dataset.hwid);
+    const hwId = hardwareId(el.dataset.hwid);
     const scope = el.dataset.scope === 'input' ? 'input' : 'output';
     const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
     const muted = scope === 'input' ? !!entry?.inputMuted : !!entry?.outMuted;
@@ -4933,7 +4980,7 @@ document.addEventListener('input', (e) => {
     const val = box && box.querySelector('.vol-val');
     if (val) val.textContent = el.value + '%';
     el.style.setProperty('--fill', el.value + '%');
-    const hwId = Number(el.dataset.hwid);
+    const hwId = hardwareId(el.dataset.hwid);
     const scope = el.dataset.scope;
     const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
     if (entry) {

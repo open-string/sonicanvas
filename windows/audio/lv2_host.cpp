@@ -114,23 +114,16 @@ public:
         if (definition.input && definition.midi)
           for (size_t i = 0; i < notes.size; ++i) {
             const auto &note = notes.events[i];
-            struct Event {
-              LV2_Atom_Event event;
-              uint8_t data[8];
-            } event{};
-            event.event.time.frames = note.frame;
-            event.event.body.type = midi_id_;
-            event.event.body.size =
-                (note.status & 0xf0) == 0xc0 || (note.status & 0xf0) == 0xd0
-                    ? 2
-                    : 3;
-            event.data[0] = note.status;
-            event.data[1] = note.data1;
-            event.data[2] = note.data2;
-            if (!lv2_atom_sequence_append_event(
-                    sequence, static_cast<uint32_t>(port.atom.size() * 8),
-                    &event.event))
-              dropped_.fetch_add(1);
+            const uint32_t count=note.sysex_size ? note.sysex_size : ((note.status & 0xf0)==0xc0 || (note.status & 0xf0)==0xd0 ? 2u : note.status>=0xf8 ? 1u : 3u);
+            const auto needed=lv2_atom_pad_size(static_cast<uint32_t>(sizeof(LV2_Atom_Event))+count);
+            const auto capacity=port.atom.size()*8-sizeof(LV2_Atom);
+            if(needed>capacity-sequence->atom.size) {dropped_.fetch_add(1);continue;}
+            auto* event=lv2_atom_sequence_end(&sequence->body,sequence->atom.size);
+            std::memset(event,0,needed);event->time.frames=note.frame;event->body.type=midi_id_;event->body.size=count;
+            auto* data=reinterpret_cast<uint8_t*>(event+1);
+            if(note.sysex_size)std::memcpy(data,notes.sysex.data()+note.sysex_offset,count);
+            else {data[0]=note.status;if(count>1)data[1]=note.data1;if(count>2)data[2]=note.data2;}
+            sequence->atom.size+=needed;
           }
       }
     }
@@ -347,7 +340,7 @@ private:
       } else if (definition.control)
         data = &port.control;
       else if (definition.atom) {
-        port.atom.resize(8192);
+        port.atom.resize(16384);
         data = port.atom.data();
       }
       descriptor_->connect_port(instance_, definition.index, data);

@@ -58,6 +58,14 @@ int main() {
         require(replacement.note("keys", {0, 0x90, 72, 100}), "keyboard enqueue");
         replacement.process(io);
         require(io.sent.size == 1 && io.sent.events[0].data1 == 72, "keyboard reaches MIDI destination");
+        const std::array<uint8_t,6> exclusive={0xf0,0x7d,0x01,0x02,0x03,0xf7};
+        require(replacement.sysex("keys",exclusive.data(),exclusive.size()),"SysEx enqueue");
+        replacement.process(io);
+        require(io.sent.size==1 && io.sent.events[0].sysex_size==exclusive.size() && std::equal(exclusive.begin(),exclusive.end(),io.sent.sysex.begin()),"SysEx survives graph routing and fanout arena copy");
+        auto large=std::make_unique<MidiBatch>();std::array<uint8_t,65536> full{};full.front()=0xf0;full.back()=0xf7;
+        require(large->push_sysex(full.data(),full.size()),"64 KiB SysEx accepted");
+        require(!large->push_sysex(exclusive.data(),exclusive.size()) && large->dropped==1,"SysEx arena overflow bounded");
+        large->clear();require(large->push_sysex(exclusive.data(),exclusive.size()),"SysEx arena reclaimed each quantum");
         replacement.panic(io);
         require(io.sent.size == 48 && io.sent.events[2].data1 == 120,
                 "graph teardown sends sustain-off and panic to all channels");

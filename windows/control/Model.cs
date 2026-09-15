@@ -150,6 +150,10 @@ public static class Model
         }
         JsonObject nout = new() { ["id"]=J.Id("nd"), ["type"]=type, ["kind"]=k, ["channels"]=channels, ["inChannels"]=inputs, ["params"]=p, ["createdAt"]=J.Now() };
         if (reference is not null) nout["ref"]=reference;
+        if(k=="plugin" && s["replacementBackup"] is JsonObject backup) {
+            if(backup.ToJsonString().Length>3*1024*1024)throw new ModelException("plugin replacement backup exceeds 3 MiB");
+            nout["replacementBackup"]=backup.Copy();
+        }
         if (block is not null) { nout["block"]=block; nout["ref"]=new JsonObject { ["id"]="block", ["name"]=p["name"].Text() ?? "Block" }; }
         foreach (var axis in new[] { "x", "y" }) if (s[axis].Rounded() is { } value) nout[axis]=value;
         return nout;

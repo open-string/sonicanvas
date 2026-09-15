@@ -79,6 +79,10 @@ jobs:
         if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
         timeout-minutes: 2
         run: python windows/tests/plugins_native.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/fixture.lv2
+      - name: Plugin crash and hang isolation
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: python windows/tests/plugins_faults.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/sc_fixture_clap.clap
       - name: HTTP to native DSP integration and restart
         run: |
           dotnet build windows/control

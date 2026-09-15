@@ -33,6 +33,7 @@ public:
     Json set(const Json& profile);
     Json status();
     Json midi_note(const Json& params);
+    Json midi_send(const Json& params);
     Json plugin_command(const std::string& id,const std::string& method,const Json& params);
     Json record_start(const std::string& node,const std::filesystem::path& file);
     Json record_stop(const std::string& node);

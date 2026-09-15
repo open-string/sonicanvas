@@ -124,3 +124,43 @@ using(var engine=new RoutingEngine())
     Check(current["params"]!["pluginParams"]!["7"].Number()==0.75 && current["params"]!["pluginState"].Text()=="c3RhdGU=","new plugin state retained");
     Console.WriteLine("PASS plugin snapshots: persist GUI edits and reject stale saves");
 }
+
+using(var engine=new RoutingEngine())
+{
+    var devices=Obj("""{"inputs":[{"id":"mic","channels":1}],"outputs":[{"id":"speaker","channels":2,"default":true}],"cards":[]}""");
+    var apps=JsonNode.Parse("""[{"name":"Recorder","recording":true,"audioActive":true,"inputDevices":["mic"]},{"name":"Player","playing":true,"audioActive":true,"outputDevices":["speaker"]}]""").Array();
+    engine.ReconcileActivity(devices,apps);
+    var p=engine.Snapshot()["profiles"].Array().Single()!.Object();string id=Id(p);
+    Check(engine.ActiveProfile() is null && p["nodes"].Array().Count==4,"autolife creates inactive carrier and real application input/output paths");
+    var app=p["nodes"].Array().OfType<JsonObject>().Single(n=>n["ref"]?["name"].Text()=="Player");
+    engine.RemoveNode(id,Id(app));engine.ReconcileActivity(devices,apps);
+    Check(engine.GetProfile(id)["nodes"].Array().Count==3,"manual deletion suppresses autolife for 60 seconds");
+    engine.ReconcileActivity(devices,apps,J.Now()+61000);
+    Check(engine.GetProfile(id)["nodes"].Array().Count==4,"autolife tombstone expires");
+    var mic=engine.GetProfile(id)["nodes"].Array().OfType<JsonObject>().Single(n=>n["kind"].Text()=="input");
+    string rec=Id(engine.AddNode(id,new() {["kind"]="recorder"}));engine.AddEdge(id,Edge(Id(mic),rec));
+    engine.ReconcileActivity(devices,[]);
+    Check(engine.GetProfile(id)["nodes"].Array().Count==2,"inactive unpinned nodes reclaimed; wired and processor nodes retained");
+    long rev=engine.Snapshot()["revision"].Rounded()!.Value;engine.ReconcileActivity(devices,[]);
+    Check(engine.Snapshot()["revision"].Rounded()==rev,"unchanged discovery does not write config or publish graph changes");
+    Console.WriteLine("PASS automatic lifecycle: activity, input/output attribution, manual suppression, pins, wiring and idempotence");
+}
+
+using(var engine=new RoutingEngine())
+{
+    string p=Id(engine.AddProfile(new() {["name"]="AU migration"}));
+    var original=engine.AddNode(p,new() {["kind"]="plugin",["plugin"]=Obj("""{"format":"au","id":"aumu:TEST:USER","inChannels":2,"outChannels":2,"notes":true}"""),["pluginParams"]=new JsonObject {["old-param"]=.8}}).Object();
+    string id=Id(original),tone=Id(engine.AddNode(p,new() {["kind"]="tone"})),rec=Id(engine.AddNode(p,new() {["kind"]="recorder"}));
+    engine.AddEdge(p,Edge(tone,id));engine.AddEdge(p,Edge(tone,id,1,1));engine.AddEdge(p,Edge(id,rec));
+    var target=Obj("""{"format":"clap","id":"mono","path":"mono.clap","inChannels":1,"outChannels":1}""");
+    var preview=engine.PreviewPluginReplacement(p,id,target);
+    Check(preview["removedEdges"].Array().Count==1 && engine.GetNode(p,id)["ref"]!["format"].Text()=="au","replacement preview reports channel loss without editing");
+    engine.UpdateNode(p,id,new() {["volume"]=.4});Reject(()=>engine.ReplacePlugin(p,id,target,preview["expected"].Object()),"changed since");
+    preview=engine.PreviewPluginReplacement(p,id,target);engine.ReplacePlugin(p,id,target,preview["expected"].Object());
+    var replaced=engine.GetNode(p,id);
+    Check(replaced["ref"]!["format"].Text()=="clap" && replaced["params"]!["pluginParams"].Object().Count==0,"replacement uses new ABI and fresh parameters");
+    Check(replaced["replacementBackup"]!["params"]!["pluginParams"]!["old-param"].Number()==.8 && replaced["params"]!["volume"].Number()==.4,"original parameters retained; graph gain survives");
+    var imported=engine.ImportProfile(engine.GetProfile(p)).Object();
+    Check(imported["nodes"].Array().Any(n=>n?["replacementBackup"] is not null),"replacement backup survives profile export and import");
+    Console.WriteLine("PASS plugin replacement: preview, incompatible ports, stale-edit refusal, original backup, profile exchange");
+}

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include <sonicanvas/wave_writer.hpp>
+#include <sonicanvas/async_recorder.hpp>
 #include <sonicanvas/cable_transport.hpp>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -56,6 +58,27 @@ int main() {
             require(closed, "reject writes after close");
         }
         require(load(dir / "empty.wav").size() == 44, "empty WAV is valid");
+        {
+            AsyncRecorder recording(dir/"segmented.wav",2,4800,701);
+            std::vector<float> signal(2200*2);
+            for(size_t i=0;i<signal.size();++i)signal[i]=static_cast<float>(static_cast<int>(i%401)-200)/256;
+            recording.push(signal.data(),2200);recording.finish();
+            require(!recording.failed() && recording.frames()==2200,"segmented recording frame count");
+            const auto files=recording.files();require(files.size()==4,"segment rollover");
+            size_t frame=0;
+            for(const auto& segment:files) {
+                auto data=load(segment);require(u32(data,4)+8==data.size() && u32(data,40)+44==data.size(),"each segment has final WAV header");
+                for(size_t i=44;i<data.size();i+=2) {
+                    const auto actual=static_cast<int16_t>(static_cast<uint16_t>(data[i]) | static_cast<uint16_t>(data[i+1]<<8));
+                    const auto value=signal[frame++];
+                    require(actual==static_cast<int16_t>(std::lround(value*(value<0 ? 32768.0f : 32767.0f))),"no skipped or repeated samples across segments");
+                }
+            }
+            require(frame==signal.size(),"all segment samples preserved");
+            WaveWriter collision(dir/"collision.part-2.wav");collision.finish();
+            AsyncRecorder refuses(dir/"collision.wav",2,4800,500);refuses.push(signal.data(),1000);refuses.finish();
+            require(refuses.failed() && load(dir/"collision.wav").size()==2044 && load(dir/"collision.part-2.wav").size()==44,"segment collision preserves valid prefix and existing file");
+        }
         std::filesystem::remove_all(dir);
         std::cout << "PASS WAV: headers, PCM, silence, checkpoint, salvage, Unicode, no overwrite, size limit\n";
         return 0;

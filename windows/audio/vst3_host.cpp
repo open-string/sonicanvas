@@ -444,7 +444,9 @@ public:
       event.busIndex = 0;
       event.sampleOffset = static_cast<int32>(n.frame);
       event.flags = Event::kIsLive;
-      if (kind == 0x90 && n.data2 > 0) {
+      if(n.sysex_size) {
+        event.type=Event::kDataEvent;event.data={n.sysex_size,DataEvent::kMidiSysEx,notes.sysex.data()+n.sysex_offset};notes_.addEvent(event);
+      } else if (kind == 0x90 && n.data2 > 0) {
         event.type = Event::kNoteOnEvent;
         event.noteOn = {
             static_cast<int16>(channel), n.data1, 0, n.data2 / 127.0f, 0, -1};

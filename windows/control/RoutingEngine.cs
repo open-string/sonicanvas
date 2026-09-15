@@ -72,6 +72,7 @@ public sealed partial class RoutingEngine : IDisposable
             var draft=(JsonObject)state.DeepClone();
             JsonObject? before=historyProfile is null ? null : (JsonObject)ProfileIn(state,historyProfile).DeepClone();
             result=operation(draft).DeepClone();
+            if(JsonNode.DeepEquals(state,draft))return result;
             store?.Save(draft); // Failed persistence leaves state and undo/redo untouched.
             state=draft;
             revision++;
@@ -144,6 +145,8 @@ public sealed partial class RoutingEngine : IDisposable
     public JsonNode RemoveNode(string profile,string node)=>Mutate(s=>
     {
         var p=ProfileIn(s,profile);var n=NodeIn(p,node);string id=n["id"].Text()!;
+        s["meta"]!["autoHidden"] ??=new JsonObject();
+        s["meta"]!["autoHidden"]![p["id"].Text()+"|"+Model.NodeKey(n)]=J.Now()+60000;
         p["nodes"].Array().Remove(n);Model.Prune(p);p["updatedAt"]=J.Now();return new JsonObject { ["removed"]=id };
     },profile);
     public JsonNode AddEdge(string profile,JsonObject spec)=>Mutate(s=>

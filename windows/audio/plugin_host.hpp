@@ -46,6 +46,8 @@ class PluginUi final {
     std::unordered_map<void *, std::function<void()>> ticks_;
 };
 std::shared_ptr<GraphStream> make_plugin(const GraphNode &node);
+std::shared_ptr<GraphStream> make_plugin_direct(const GraphNode &node);
+int plugin_worker(uintptr_t mapping,uintptr_t request,uintptr_t response);
 std::shared_ptr<GraphStream> make_clap(const GraphNode &node);
 std::shared_ptr<GraphStream> make_vst3(const GraphNode &node);
 std::shared_ptr<GraphStream> make_lv2(const GraphNode &node);

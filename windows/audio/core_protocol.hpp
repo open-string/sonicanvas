@@ -38,6 +38,8 @@ inline int core_protocol(
         result = runtime.set(params.value("profile", Json()));
       else if (method == "core.status")
         result = runtime.status();
+      else if (method == "midi.send")
+        result = runtime.midi_send(params);
       else if (method == "midi.note")
         result = runtime.midi_note(params);
       else if (method.starts_with("plugin."))

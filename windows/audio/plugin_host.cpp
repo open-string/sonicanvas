@@ -80,7 +80,7 @@ std::vector<uint8_t> state_decode(const std::string &text) {
             "decode plugin state");
   return bytes;
 }
-std::shared_ptr<GraphStream> make_plugin(const GraphNode &node) {
+std::shared_ptr<GraphStream> make_plugin_direct(const GraphNode &node) {
   const auto format = node.reference.value("format", std::string());
   if (format == "lv2")
     return make_lv2(node);

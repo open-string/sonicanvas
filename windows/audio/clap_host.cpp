@@ -115,7 +115,10 @@ class Clap final : public GraphStream {
         for (size_t i = 0; i < notes.size && event_count_ < events_.size(); ++i) {
             const auto &note = notes.events[i];
             auto &storage = events_[event_count_++];
-            if (native_notes_ && (note.status & 0xf0) == 0x90 && note.data2 > 0) {
+            if(note.sysex_size) {
+                auto& e=storage.sysex;e={};e.header={sizeof(e),note.frame,CLAP_CORE_EVENT_SPACE_ID,CLAP_EVENT_MIDI_SYSEX,0};
+                e.port_index=0;e.buffer=notes.sysex.data()+note.sysex_offset;e.size=note.sysex_size;
+            } else if (native_notes_ && (note.status & 0xf0) == 0x90 && note.data2 > 0) {
                 auto &e = storage.note;
                 e = {};
                 e.header = {sizeof(e), note.frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0};
@@ -247,6 +250,7 @@ class Clap final : public GraphStream {
         clap_event_header_t header;
         clap_event_note_t note;
         clap_event_midi_t midi;
+        clap_event_midi_sysex_t sysex;
         clap_event_param_value_t param;
     };
     static Clap &self(const clap_host_t *host) {

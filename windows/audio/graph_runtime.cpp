@@ -256,14 +256,36 @@ Json GraphRuntime::set(const Json &profile) {
 Json GraphRuntime::recording_json(const std::string &id, const Recording &rec,
                                   bool complete) const {
   auto file = rec.file.u8string();
+  Json files=Json::array();
+  for(const auto& segment:rec.writer->files()) {auto path=segment.u8string();files.push_back(std::string(path.begin(),path.end()));}
   return {{"nodeId", id},
           {"file", std::string(file.begin(), file.end())},
+          {"files", files},
           {"frames", rec.writer->frames()},
           {"ms", rec.writer->frames() / 48},
           {"channels", rec.channels},
           {"rate", 48000},
           {"complete", complete},
           {"error", rec.writer->error()}};
+}
+Json GraphRuntime::midi_send(const Json& params) {
+  const auto& data=params.at("bytes");
+  if(!data.is_array() || data.empty() || data.size()>65536)throw std::runtime_error("MIDI bytes must contain 1..65536 bytes");
+  std::vector<uint8_t> bytes;bytes.reserve(data.size());
+  for(const auto& value:data) {if(!value.is_number_integer() || value.get<int64_t>()<0 || value.get<int64_t>()>255)throw std::runtime_error("invalid MIDI byte");bytes.push_back(value.get<uint8_t>());}
+  const auto status=bytes[0];
+  if(status==0xf0) {
+    if(bytes.size()<2 || bytes.back()!=0xf7)throw std::runtime_error("SysEx requires F0 ... F7 framing");
+    for(size_t i=1;i+1<bytes.size();++i)if(bytes[i]>=128)throw std::runtime_error("SysEx payload must be 7-bit");
+  }else {
+    const size_t count=status<0x80 || status==0xf4 || status==0xf5 || status==0xf7 || status==0xf9 || status==0xfd ? 0 : status<0xc0 ? 3 : status<0xe0 ? 2 : status<0xf0 ? 3 : status==0xf1 || status==0xf3 ? 2 : status==0xf2 ? 3 : 1;
+    if(bytes.size()!=count)throw std::runtime_error("invalid short MIDI message length/status");
+    for(size_t i=1;i<bytes.size();++i)if(bytes[i]>=128)throw std::runtime_error("MIDI data must be 7-bit");
+  }
+  const auto id=params.at("nodeId").get<std::string>();std::lock_guard guard(lock_);
+  const bool accepted=plan_ && (status==0xf0 ? plan_->graph.sysex(id,bytes.data(),bytes.size()) : plan_->graph.note(id,{0,status,bytes.size()>1 ? bytes[1] : uint8_t{0},bytes.size()>2 ? bytes[2] : uint8_t{0}}));
+  if(!accepted)throw std::runtime_error("MIDI keyboard is not active or its queue is full");
+  return {{"accepted",true},{"bytes",bytes.size()}};
 }
 Json GraphRuntime::midi_note(const Json &params) {
   const int note = params.value("note", 60),

@@ -7,6 +7,10 @@ public sealed class PluginCatalog(string executable)
 {
     private readonly SemaphoreSlim gate=new(1,1);
     private JsonObject? cached;
+    public async Task<JsonObject> Resolve(JsonObject reference)
+    {
+        var catalog=await Scan();return catalog["plugins"].Array().OfType<JsonObject>().SingleOrDefault(p=>p["format"].Text()==reference["format"].Text() && p["id"].Text()==reference["id"].Text() && p["path"].Text()==reference["path"].Text())?.DeepClone() as JsonObject ?? throw new ModelException("plugin not found in the current scan; refresh plugins");
+    }
     public async Task<JsonObject> Scan(bool refresh=false)
     {
         await gate.WaitAsync();

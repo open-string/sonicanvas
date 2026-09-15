@@ -27,6 +27,8 @@ public sealed class NativeAudio : IAsyncDisposable
     private string? appliedGraph;
     private JsonObject? appliedProfile;
     private string? graphError;
+    private bool suspended;
+    private readonly HashSet<string> resumeRecorders=[];
     private string stderr="";
     private JsonObject hello=new(),physical=new() { ["inputs"]=new JsonArray(),["outputs"]=new JsonArray(),["cards"]=new JsonArray() },nativeState=new();
     private JsonArray apps=new();
@@ -34,6 +36,8 @@ public sealed class NativeAudio : IAsyncDisposable
     private readonly Queue<JsonObject> log=new();
     private readonly Dictionary<string,string> pluginEdits=new(),pluginWindows=new();
     private DateTimeOffset nextPluginSave=DateTimeOffset.MinValue;
+    private DateTimeOffset nextAmbient=DateTimeOffset.MinValue;
+    private JsonObject ambient=new();
     private string lastErrors="",lastRecordings="",lastPhysical="",lastApps="",lastHardware="";
     public NativeAudio(RoutingEngine engine,EventHub hub,string home,string? native)
     {
@@ -82,6 +86,12 @@ public sealed class NativeAudio : IAsyncDisposable
         { Kill();throw new IOException("audio core command timed out; core was restarted to avoid stale replies"); }
     }
     public async Task FlushPluginState() {await operations.WaitAsync(stop.Token);try {if(process is not null && !process.HasExited)await SavePluginChanges((await Call("core.status")).Object(),true);}finally {operations.Release();}}
+    public async Task<JsonNode> DeviceControl(string method,JsonObject parameters)
+    {
+        await operations.WaitAsync(stop.Token);
+        try {if(suspended)throw new ModelException("audio is suspended");var result=await Call(method,parameters);await Discover();return result;}
+        finally {operations.Release();}
+    }
     public async Task WithGraphSuspended(Func<Task> action)
     {
         await operations.WaitAsync(stop.Token);
@@ -97,7 +107,7 @@ public sealed class NativeAudio : IAsyncDisposable
     public async Task<JsonNode> Command(string method,JsonObject? parameters=null)
     {
         await operations.WaitAsync(stop.Token);
-        try { await Synchronize();return await Call(method,parameters); }
+        try { if(suspended)throw new ModelException("audio is suspended; wait for system resume");await Synchronize();return await Call(method,parameters); }
         finally { operations.Release(); }
     }
     private void Kill()
@@ -154,6 +164,7 @@ public sealed class NativeAudio : IAsyncDisposable
     }
     private async Task Synchronize(bool retry=false)
     {
+        if(suspended)return;
         var desired=BoundGraph();await takeover.Prepare(desired,Physical);string key=desired?.ToJsonString() ?? "null";
         if(key==appliedGraph && !retry)return;
         if(appliedProfile is not null) {
@@ -174,6 +185,7 @@ public sealed class NativeAudio : IAsyncDisposable
         var devices=(await Call("core.devices")).Object();var processes=(await Call("core.processes")).Array();
         string deviceKey=devices.ToJsonString(),appKey=processes.ToJsonString();
         lock(stateLock) { physical=devices;apps=processes; }
+        routing.ReconcileActivity(devices,processes);
         if(deviceKey!=lastPhysical) { lastPhysical=deviceKey;events.Publish("ambient",new JsonObject { ["kind"]="devices" }); }
         if(appKey!=lastApps) { lastApps=appKey;events.Publish("apps",processes); }
     }
@@ -213,7 +225,13 @@ public sealed class NativeAudio : IAsyncDisposable
                     routing.UpdateNode(active["id"].Text()!,id,new JsonObject { ["on"]=false });
         var hw=new JsonObject { ["started"]=true,["ready"]=true,["platform"]=hello["platform"].Copy(),["active"]=status["active"].Copy(),["error"]=graphError,["sourceErrors"]=errors.DeepClone(),["processId"]=process?.Id,["rate"]=48,["lateQuanta"]=status["lateQuanta"].Copy() };
         lock(stateLock) { nativeState=status;hardware=hw; }
-        events.Publish("levels",status["levels"]);
+        if(hello["platform"].Text()=="windows" && DateTimeOffset.UtcNow>=nextAmbient) {
+            nextAmbient=DateTimeOffset.UtcNow.AddMilliseconds(250);
+            try {ambient=(await Call("core.ambient")).Object();}catch(ModelException) {ambient=new();}
+        }
+        var levels=status["levels"]?.DeepClone() as JsonObject ?? new();levels["__ambient"]=ambient.Copy();
+        foreach(var profile in routing.Snapshot()["profiles"].Array())levels[profile!["id"].Text()!] ??=new JsonObject {["nodes"]=new JsonObject()};
+        events.Publish("levels",levels);
         string hwKey=hw.ToJsonString();if(hwKey!=lastHardware) { lastHardware=hwKey;events.Publish("hardware",hw); }
         string encodedErrors=errors.ToJsonString();
         if(encodedErrors!=lastErrors)
@@ -238,10 +256,11 @@ public sealed class NativeAudio : IAsyncDisposable
                 await operations.WaitAsync(stop.Token);
                 try
                 {
+                    if(suspended) {await Task.Delay(100,stop.Token);continue;}
                     if(process is null || process.HasExited) { await Launch();nextDiscovery=DateTimeOffset.MinValue; }
                     bool discover=DateTimeOffset.UtcNow>=nextDiscovery;
                     if(discover) { await Discover();nextDiscovery=DateTimeOffset.UtcNow.AddSeconds(5); }
-                    bool retry=discover && (graphError is null) && ((nativeState["sourceErrors"] as JsonObject)?.Count>0 || (nativeState["streams"] as JsonObject)?.Any(x=>x.Value?.AsObject().Any(y=>y.Value?["running"].Boolean()==false)==true)==true);
+                    bool retry=discover && (graphError is null) && ((nativeState["sourceErrors"] as JsonObject)?.Count>0 || (nativeState["streams"] as JsonObject)?.Any(x=>x.Value?.AsObject().Any(y=>y.Value?["running"].Boolean()==false && y.Value?["quarantined"].Boolean()!=true)==true)==true);
                     await Synchronize(retry);await Poll();
                 }
                 catch { Kill();throw; }
@@ -280,6 +299,7 @@ public sealed class NativeAudio : IAsyncDisposable
         await operations.WaitAsync();
         try
         {
+            if(suspended)throw new ModelException("audio is suspended");
             await Synchronize();
             if(graphError is not null)throw new ModelException(graphError);
             string file=Path.Combine(recordingsDirectory,$"sonicanvas-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}-{Guid.NewGuid().ToString("N")[..8]}.wav");
@@ -294,6 +314,43 @@ public sealed class NativeAudio : IAsyncDisposable
         finally { operations.Release(); }
     }
     public JsonArray Files()=>new(Directory.EnumerateFiles(recordingsDirectory,"*.wav").Select(p=>new FileInfo(p)).OrderByDescending(f=>f.LastWriteTimeUtc).Take(100).Select(f=>(JsonNode)new JsonObject { ["file"]=f.FullName,["name"]=f.Name,["size"]=f.Length,["mtime"]=new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds() }).ToArray());
+    public async Task<JsonNode> Power(bool suspend)
+    {
+        await operations.WaitAsync(stop.Token);
+        try
+        {
+            if(suspend==suspended)return new JsonObject {["suspended"]=suspended};
+            if(suspend)
+            {
+                suspended=true;resumeRecorders.Clear();
+                if(process is not null && !process.HasExited)
+                {
+                    var status=(await Call("core.status")).Object();
+                    foreach(var record in status["recordings"] as JsonArray ?? [])if(record?["nodeId"].Text() is {} id)resumeRecorders.Add(id);
+                    await SavePluginChanges(status,true);await Call("graph.set",new() {["profile"]=null});await takeover.RestoreAll();
+                }
+                appliedProfile=null;appliedGraph=null;
+                lock(stateLock) {nativeState=new();hardware=new() {["started"]=true,["ready"]=true,["suspended"]=true};}
+                events.Publish("hardware",Hardware);events.Publish("recordings",new JsonArray());
+                Log("System suspend: audio released; recordings finalized. Resume continues in new WAV files.");
+            }
+            else
+            {
+                suspended=false;await Launch();await Discover();await Synchronize();
+                var profile=routing.ActiveProfile();
+                foreach(string id in resumeRecorders)
+                    if(profile?["nodes"].Array().Any(n=>n?["id"].Text()==id && n?["kind"].Text()=="recorder")==true)
+                    {
+                        string file=Path.Combine(recordingsDirectory,$"sonicanvas-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}-resumed-{Guid.NewGuid().ToString("N")[..8]}.wav");
+                        try {await Call("record.start",new() {["nodeId"]=id,["file"]=file});}catch(ModelException e) {Log("Resume recording: "+e.Message);}
+                    }
+                resumeRecorders.Clear();await Poll();Log("System resume: endpoints rediscovered and active profile restored.");
+            }
+            return new JsonObject {["suspended"]=suspended};
+        }
+        catch {Kill();throw;}
+        finally {operations.Release();}
+    }
     public string OwnRecording(string file)
     {
         var full=Path.GetFullPath(file);

@@ -72,6 +72,10 @@ internal sealed partial class StudioWindow
         await SmokeClick("[data-action='add-tab'][data-tab='midi']");
         await SmokeClick("[data-action='add-midi'][data-virtual='1']");
         await SmokeWait(async()=>await browser.ExecuteScriptAsync("Boolean(document.querySelector('[data-action=\"midi-play\"]'))")=="true","MIDI keyboard card missing");
+        await SmokeClick("[data-action='midi-play']");
+        await SmokeWait(async()=>await browser.ExecuteScriptAsync("Boolean(document.querySelector('[data-action=\"midi-play\"]')?.classList.contains('toggled'))")=="true","MIDI keyboard play mode failed");
+        await browser.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',bubbles:true}));document.dispatchEvent(new KeyboardEvent('keyup',{key:'a',code:'KeyA',bubbles:true}));document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));");
+        await SmokeWait(async()=>await browser.ExecuteScriptAsync("!document.querySelector('[data-action=\"midi-play\"]')?.classList.contains('toggled')")=="true","MIDI keyboard Escape failed");
         await SmokeClick("[data-action='open-add']");
         await SmokeClick("[data-action='add-tab'][data-tab='midi']");
         await SmokeClick("[data-action='add-plugin'][data-kind='seq']");
@@ -80,12 +84,15 @@ internal sealed partial class StudioWindow
         await using(var picture=File.Create(Path.Combine(smokeOutput!,"midi-sequencer.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
         await SmokeClick("[data-action='seq-play']");
+        await SmokeWait(async()=>await browser.ExecuteScriptAsync("!document.querySelector('[data-action=\"seq-play\"]')?.classList.contains('toggled')")=="true","Sequencer stop failed");
         await SmokeClick("[data-action='open-add']");
         await SmokeClick("[data-action='add-tab'][data-tab='vcard']");
         await SmokeWait(async()=>await browser.ExecuteScriptAsync("document.querySelectorAll('.vd-create .vd-ch option').length === 64")=="true","First virtual card creation and 1..64 channel choices are not available");
         await using(var picture=File.Create(Path.Combine(smokeOutput!,"virtual-card-create.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
         // Inspect the creation form only. The CI never presses Create or installs a driver.
+        HideToTray();if(Visible || tray?.Visible!=true)throw new IOException("Tray hide failed");
+        ShowStudio();if(!Visible)throw new IOException("Tray restore failed");
     }
     private static JsonObject InspectSmokeWave(string path)
     {

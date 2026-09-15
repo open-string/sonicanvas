@@ -9,6 +9,8 @@
 namespace sonicanvas::win {
 Json midi_devices();
 Json app_route(const std::string &, const Json &);
+Json device_control(const std::string &, const Json &);
+Json ambient_levels();
 std::shared_ptr<GraphStream> make_midi(const GraphNode &, bool);
 std::shared_ptr<GraphStream> make_media_player(const GraphNode &node);
 namespace {
@@ -126,12 +128,14 @@ int run_native_core() {
                   {"rate", 48000},           {"quantum", 480}};
         if (method.starts_with("app.route."))
           return app_route(method, params);
+        if(method=="device.control" || method=="system.defaults" || method=="system.setDefault")return device_control(method,params);
         if (method == "midi.list")
           return midi_devices();
         if (method == "core.devices")
           return physical_devices();
         if (method == "core.processes")
           return audio_processes();
+        if(method=="core.ambient")return ambient_levels();
         throw std::runtime_error("unknown native method: " + method);
       },
       [&](const std::string &text) {

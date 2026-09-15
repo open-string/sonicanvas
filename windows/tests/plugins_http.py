@@ -70,6 +70,10 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-plugin-http-') as home:
             assert saved_plugin['params']['pluginParams']['7']==.75,saved_plugin
             api('POST','midi/keys',{'nodeId':keys,'note':69,'on':True,'velocity':100})
             api('POST','record/start',{'nodeId':recorder});time.sleep(.4);recorded=api('POST','record/stop',{'nodeId':recorder})['wav'];level=rms(recorded['file']);assert .10<level<.113,level
+            api('POST','midi/send',{'nodeId':keys,'bytes':[240,125,1,0,247]});time.sleep(.1)
+            api('POST','record/start',{'nodeId':recorder});time.sleep(.3);assert rms(api('POST','record/stop',{'nodeId':recorder})['wav']['file'])<.001
+            api('POST','midi/send',{'nodeId':keys,'bytes':[240,125,1,1,247]})
+            api('POST','record/start',{'nodeId':recorder});time.sleep(.3);assert .10<rms(api('POST','record/stop',{'nodeId':recorder})['wav']['file'])<.113
             api('PATCH',prefix+'nodes/'+plugin,{'pluginParams':{'7':.25}})
             wait(lambda:api('GET','diagnostics')['native']['streams'][plugin]['capture']['pluginParams']['7']==.25)
             api('POST','shell/shutdown');assert proc.wait(timeout=10)==0
@@ -77,6 +81,20 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-plugin-http-') as home:
             wait(lambda:api('GET','diagnostics')['native']['streams'][plugin]['capture']['pluginParams']['7']==.25)
             api('POST','midi/keys',{'nodeId':keys,'note':69,'on':True,'velocity':100})
             api('POST','record/start',{'nodeId':recorder});time.sleep(.4);recorded=api('POST','record/stop',{'nodeId':recorder})['wav'];level=rms(recorded['file']);assert .032<level<.039,level
+            # Sleep handling closes current WAV, releases the graph, then rebinds
+            # current endpoints and continues active recorders in a fresh file.
+            api('POST','record/start',{'nodeId':recorder});time.sleep(.2)
+            api('POST','shell/power',{'action':'suspend'});assert api('GET','record/status')==[]
+            assert api('GET','hardware')['suspended']
+            api('POST','shell/power',{'action':'resume'})
+            wait(lambda:len(api('GET','record/status'))==1)
+            api('POST','midi/keys',{'nodeId':keys,'note':69,'on':True,'velocity':100})
+            time.sleep(.4);resumed=api('POST','record/stop',{'nodeId':recorder})['wav']
+            assert '-resumed-' in resumed['file'] and .032<rms(resumed['file'])<.039,resumed
+            preview=api('POST',prefix+'nodes/'+plugin+'/plugin-replace/preview',{'plugin':fixture})
+            assert not preview['removedEdges']
+            api('POST',prefix+'nodes/'+plugin+'/plugin-replace',{'plugin':fixture,'expected':preview['expected']})
+            assert node()['replacementBackup']['params']['pluginParams']['7']==.25
             api('POST','shell/shutdown');assert proc.wait(timeout=10)==0
             print('PASS HTTP plugin: isolated scan, GUI edit autosave, MIDI->DLL->WAV, API parameter change, graceful state save, full control/core restart and restored sound')
         except BaseException:

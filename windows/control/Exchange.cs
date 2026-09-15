@@ -20,7 +20,7 @@ public sealed partial class RoutingEngine
     private static JsonObject RestoreNode(JsonObject raw)
     {
         var spec=raw["params"].Copy() as JsonObject ?? new();
-        foreach(string key in new[] { "kind","channels","inChannels","ref","block","x","y" })if(raw[key] is not null)spec[key]=raw[key].Copy();
+        foreach(string key in new[] { "kind","channels","inChannels","ref","block","x","y","replacementBackup" })if(raw[key] is not null)spec[key]=raw[key].Copy();
         spec["name"]=raw["params"]?["name"].Copy() ?? raw["ref"]?["name"].Copy();
         if(raw["ref"]?["virtual"].Flag()==true)spec["virtual"]=true;
         return Model.Node(spec);

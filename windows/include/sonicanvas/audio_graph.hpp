@@ -32,6 +32,7 @@ struct GraphNode {
     MidiBatch notes,pending;
     uint64_t panic_drops=0;
     Json parameters;
+    std::string plugin_spec; // Serialized by compile(), outside the audio callback.
     std::array<int,16> steps{}; // -1 is a rest; otherwise a MIDI note number.
     bool playing=false;
     double bpm=120,division=4,gate=.6,until_step=0,until_off=-1;
@@ -61,6 +62,7 @@ public:
     void adopt_state(const AudioGraph& old) noexcept;
     bool process(GraphIo& io, size_t frames = graph_quantum) noexcept;
     bool note(const std::string& node,MidiEvent event) noexcept;
+    bool sysex(const std::string& node,const uint8_t* bytes,size_t size) noexcept;
     void panic(GraphIo& io) noexcept;
     void compensate(const std::unordered_map<std::string,size_t>& latencies);
     const std::string& midi_signature() const noexcept { return midi_signature_; }

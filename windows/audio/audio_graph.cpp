@@ -99,7 +99,7 @@ AudioGraph AudioGraph::compile(const Json& profile) {
         if(n.kind==GraphNode::Kind::mixer && n.channels!=1)throw std::runtime_error("mixer must have one output channel");
         const auto p=spec.value("params",Json::object());n.reference=spec.value("ref",Json::object());
         if(n.kind==GraphNode::Kind::plugin && (n.reference.value("path",std::string()).empty() || n.reference.value("pluginId",std::string()).empty()))throw std::runtime_error("plugin requires path and pluginId");
-        n.parameters=p;
+        n.parameters=p;n.plugin_spec=Json({{"pluginParams",p.value("pluginParams",Json::object())}}).dump();
         n.muted=p.value("muted",false);n.mono=p.value("mono",false);n.on=p.value("on",false);n.loop=p.value("loop",false);
         n.gain=static_cast<float>(number(p,"volume",1,0,1));n.amplitude=static_cast<float>(number(p,"amp",.85,0,1));
         n.frequency=number(p,"freq",n.kind==GraphNode::Kind::tone ? 440 : 1000,20,20000);n.file=p.contains("file") && !p["file"].is_null() ? p["file"].get<std::string>() : "";
@@ -240,6 +240,10 @@ bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
 bool AudioGraph::note(const std::string& id,MidiEvent event) noexcept {
     const auto found=index_.find(id);if(found==index_.end())return false;
     auto& node=nodes_[found->second];return node.kind==GraphNode::Kind::midi && node.reference.value("virtual",false) && node.pending.push(event);
+}
+bool AudioGraph::sysex(const std::string& id,const uint8_t* bytes,size_t size) noexcept {
+    const auto found=index_.find(id);if(found==index_.end())return false;
+    auto& node=nodes_[found->second];return node.kind==GraphNode::Kind::midi && node.reference.value("virtual",false) && node.pending.push_sysex(bytes,size);
 }
 void AudioGraph::panic(GraphIo& io) noexcept {
     MidiBatch all;all.panic();
