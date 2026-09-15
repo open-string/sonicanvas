@@ -29,8 +29,13 @@ struct MidiBatch {
             push(other.events[i]);
     }
     void sort() noexcept {
-        std::sort(events.begin(), events.begin() + static_cast<std::ptrdiff_t>(size),
-                  [](auto a, auto b) { return a.frame < b.frame; });
+        // Stable insertion sort uses no heap. Same-frame note-off / note-on
+        // ordering matters when retriggering the same key at a step boundary.
+        for(size_t i=1;i<size;++i) {
+            const auto event=events[i];size_t at=i;
+            while(at && events[at-1].frame>event.frame) {events[at]=events[at-1];--at;}
+            events[at]=event;
+        }
     }
     void panic() noexcept {
         clear();

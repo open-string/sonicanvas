@@ -188,7 +188,7 @@ bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
         for(const auto source:n.midi_sources)n.notes.append(nodes_[source].notes);
         if(n.notes.dropped+n.pending.dropped!=n.panic_drops) { n.notes.panic();n.panic_drops=n.notes.dropped+n.pending.dropped; }
         n.notes.sort();
-        if(n.kind==GraphNode::Kind::midiout)io.midi_write(n,n.notes);
+        if(n.kind==GraphNode::Kind::midiout) {if(n.muted)n.notes.clear();io.midi_write(n,n.notes);}
         const float end=n.muted ? 0 : n.gain,start=n.previous_gain<0 ? end : n.previous_gain;
         n.previous_gain=end;
         for(auto& edge:n.edges) {

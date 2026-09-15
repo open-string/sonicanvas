@@ -61,6 +61,13 @@ int main() {
         replacement.panic(io);
         require(io.sent.size == 48 && io.sent.events[2].data1 == 120,
                 "graph teardown sends sustain-off and panic to all channels");
+        profile["nodes"][2]["params"]["muted"]=true;
+        auto muted=AudioGraph::compile(profile);muted.note("keys",{0,0x90,60,100});muted.process(io);
+        require(io.sent.size==0,"muted MIDI destination must not transmit notes");
+        MidiBatch simultaneous;
+        for(uint32_t i=0;i<128;++i)simultaneous.push({i%4,static_cast<uint8_t>(i%2 ? 0x90 : 0x80),static_cast<uint8_t>(i),100});
+        simultaneous.sort();
+        for(size_t i=1;i<simultaneous.size;++i)require(simultaneous.events[i-1].frame<simultaneous.events[i].frame || (simultaneous.events[i-1].frame==simultaneous.events[i].frame && simultaneous.events[i-1].data1<simultaneous.events[i].data1),"equal-offset MIDI event order must remain stable");
         for (uint32_t channels = 1; channels <= 64; ++channels) {
             auto cable = std::make_unique<MultichannelCable>(channels);
             std::vector<int16_t> input(480 * channels), first(input.size()), second(input.size());
