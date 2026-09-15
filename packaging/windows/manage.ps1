@@ -19,4 +19,15 @@ if(!$Source) {
     $Source=Join-Path $Root ('versions\'+$state.version)
 }
 $engine=Join-Path $Source 'installer\Install-Sonicanvas.ps1'
+$shortcut=Join-Path ([Environment]::GetFolderPath('Programs')) 'Sonicanvas Windows Preview.lnk'
+$shortcutHash=$null
+if($Action -eq 'Uninstall' -and !$NoShortcuts) {
+    $registration=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicanvasWindowsPreview' -ErrorAction SilentlyContinue
+    if($registration.InstallLocation -eq $Root) {$shortcutHash=$registration.ShortcutSha256}
+}
 & $engine -Action $Action -Source $Source -Root $Root -NoShortcuts:$NoShortcuts
+# The old engine reads links through WSH, which can lose Unicode arguments.
+# Remove an Inno-created link only if its bytes still match our registration.
+if($shortcutHash -and (Test-Path -LiteralPath $shortcut) -and (Get-FileHash -LiteralPath $shortcut).Hash -eq $shortcutHash) {
+    Remove-Item -LiteralPath $shortcut -Force
+}

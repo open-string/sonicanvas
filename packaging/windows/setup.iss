@@ -48,6 +48,9 @@ Source: "install.ps1"; Flags: dontcopy
 Source: "manage.ps1"; Flags: dontcopy
 Source: "{#PrerequisitePath}\*"; Flags: dontcopy nocompression
 
+[Icons]
+Name: "{userprograms}\Sonicanvas Windows Preview"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\Start-Sonicanvas.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\versions\{#InstallVersion}\Sonicanvas.exe"
+
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\Start-Sonicanvas.ps1"""; Description: "{cm:Launch}"; Flags: postinstall nowait skipifsilent
 
@@ -106,4 +109,14 @@ end;
 function NeedRestart: Boolean;
 begin
   Result := RebootNeeded;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Link: String;
+begin
+  if CurStep = ssPostInstall then begin
+    Link := ExpandConstant('{userprograms}\Sonicanvas Windows Preview.lnk');
+    RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicanvasWindowsPreview', 'ShortcutSha256', GetSHA256OfFile(Link));
+  end;
 end;

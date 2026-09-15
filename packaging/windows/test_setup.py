@@ -131,6 +131,9 @@ try:
         uninstall=winreg.QueryValueEx(key,'UninstallString')[0]
     shortcut=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Sonicanvas Windows Preview.lnk'
     assert shortcut.is_file();result['startMenuAndUninstallRegistration']=True
+    shutil.copy2(shortcut,evidence/'start-menu.lnk')
+    link_args=f'-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{target / "Start-Sonicanvas.ps1"}"'
+    assert link_args.encode('utf-16-le') in shortcut.read_bytes(),'Shortcut arguments must preserve Unicode'
     app_evidence=evidence/'installed-app'
     p=execute([str(directory/'Sonicanvas.exe'),'--smoke-test',str(app_evidence)],180)
     assert p.returncode==0,p.stdout

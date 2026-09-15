@@ -45,6 +45,7 @@ foreach($name in @('setup.iss','install.ps1','manage.ps1','ChineseSimplified.isl
 }
 @"
 #define AppVersion "$($source.version)"
+#define InstallVersion "$($source.version)-$($source.appCommit.Substring(0,12))"
 #define PayloadPath "$Archive"
 #define PayloadSha256 "$($source.sha256)"
 #define PrerequisitePath "$dependencies"
