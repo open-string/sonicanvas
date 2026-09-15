@@ -4,31 +4,31 @@
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。Windows 使用 **Sonicanvas 自有虚拟声卡驱动**。完整路线、排期和验收标准见 [迁移方案](../docs/windows-migration-plan.zh.md)。
 
-## Windows Preview 2
+## Windows Preview 3
 
 首个完整用户态测试包包括 `Sonicanvas.exe`（WinForms / WebView2）、`.NET 10` 控制服务、C++ 原生音频核心、现有 Web 画布、运行时、许可文件和 SHA-256 清单。测试入口见 [Windows 测试说明](WINDOWS-TEST-GUIDE.md)，完整未完成项见 [功能对齐记录](parity.md)。
 
 | 模块 | 已实现 | 当前证据 |
 |---|---|---|
 | 原生音频图 | 输入/应用/系统声音、tone、mixer、gain/LP/HP、Block 展开、监听、录音、电平 | ASan/UBSan 信号测试通过；真实 HTTP → C++ DSP → WAV 测试通过 |
-| WASAPI | 48 kHz 浮点共享流、声道绑定、独立采集/播放线程、起始预缓冲、错误与队列统计 | Windows x64 交叉编译；硬件采集与监听待 Windows 真机 |
+| WASAPI | 48 kHz 浮点共享流、声道绑定、独立采集/播放线程、起始预缓冲、错误与队列统计 | Windows x64 MSVC 编译；硬件采集与监听待 Windows 真机 |
 | 应用识别 | 音频会话枚举、同路径父进程归组、路径/PID/创建时间绑定、退出与重新绑定 | Windows 代码编译；真实应用捕获范围待测 |
-| 文件/录音 | Media Foundation 文件解码与循环、异步多声道 PCM16 WAV、周期性文件头更新、排空/失败保留 | WAV/队列/录音自动化信号验证；Windows 解码专项测试已加入 CI |
+| 文件/录音 | Media Foundation 文件解码与循环、异步多声道 PCM16 WAV、周期性文件头更新、排空/失败保留 | WAV/队列/录音自动化信号验证；Windows Media Foundation 转换/播放专项测试通过 |
 | 控制和生命周期 | 图更新保留健康采集流、配置事务、HTTP/SSE、核心监督与重启、关闭时保存录音 | 32 个行为断言、HTTP/SSE、崩溃恢复端到端测试通过 |
-| Web / 桌面壳 | 原画布、Windows 快捷键与权限分支、文件选择、菜单、诊断导出 | 浏览器实际点击音源/录音机、自动连线、开始/停止及文件列表验证；Windows 壳交叉编译 |
-| 自有驱动 | 带时间戳的转送核心、WDK 非分页内存和自旋锁静态库接入 | 可移植转送测试通过；尚无可安装驱动 |
+| Web / 桌面壳 | 原画布、Windows 快捷键与权限分支、文件选择、菜单、诊断导出 | 浏览器实际点击音源/录音机、自动连线、开始/停止及文件列表验证；Windows 主机编译打包 |
+| 自有驱动 | 统一时钟、WaveRT 固定端点、DMA 转送、INF、安装工具、测试签名包 | 核心算法通过；驱动装载与真实音频待独立 Windows 测试 |
 
-**目前仍没有可安装的 Sonicanvas Windows 驱动。** WaveRT miniport、设备拓扑、INF、`.sys`、签名和安装流程仍须完成。此用户态测试包没有 VB-CABLE 依赖，也不安装第三方音频线缆。MIDI、第三方插件、原声接管和多设备漂移校正继续列在迁移目标内。
+**已实现自有 WaveRT 驱动并加入独立测试签名包的构建流程**，实际可用性仍以 Windows 装载和传音验收为准。完整 CI 包的 `driver/` 目录提供内核实验材料，普通启动不安装驱动；详见 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)。没有 VB-CABLE 依赖。MIDI、第三方插件、原声接管和多设备漂移校正继续列在迁移目标内。
 
 ### 生成测试包
 
-先按下文编译 `sc-audio-win.exe`，再执行：
+先编译用户态和 [自有驱动测试包](driver/README.md)，再执行（省略 `--driver-package` 可只打包用户态）：
 
 ```powershell
-python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe
+python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe --driver-package build/windows-driver-test/driver
 ```
 
-输出 `build/windows-preview/sonicanvas-windows-preview.2-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
+输出 `build/windows-preview/sonicanvas-windows-preview.3-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 
@@ -43,7 +43,7 @@ dotnet windows/control/bin/Debug/net10.0/sonicanvasd.dll --home build/windows-co
 
 开发页面为 `http://127.0.0.1:18439`，仅监听回环地址。默认正式配置位置为 `%LOCALAPPDATA%/Sonicanvas`，开发时显式使用隔离目录。每次修改先保存完整草稿再提交内存状态；存储失败不消耗撤销记录。配置目录通过文件锁防止两个服务实例同时写入。
 
-模型对照在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 构建/运行结果仍需另行记录。
+模型对照在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 主机的控制测试、HTTP/SSE、Media Foundation 转换、C++ DSP 与录音集成已通过；实际设备与桌面窗口需真机验收。
 
 ## 源码布局
 
@@ -52,7 +52,7 @@ windows/
   audio/                 WASAPI CLI、COM 资源管理、写盘队列、WAV
   include/sonicanvas/     用户态公共头文件
   driver/include/         自有、可脱离操作系统测试的 PCM 转送核心
-  driver/wdk/             WDK 非分页内存/同步封装及静态库工程
+  driver/wdk/             自有 WaveRT miniport、流、INF 及 WDK 工程
   driver/reference.lock.json  微软参考文件的提交与 SHA-256
   tests/                 传输、WAV、CLI 参数验证
   scripts/               驱动参考下载与 WDK 构建入口
@@ -106,7 +106,7 @@ $audio = '.\build\windows-x64\Release\sc-audio-win.exe'
 - `silentFrames` 只统计 WASAPI 的静音标记；尚未对每个样本计算能量，不能当作可听性证明。
 - 录音暂时按收到的音频包顺序保存。报告时间戳/断流异常，但尚未按设备时钟补齐丢失的时间；WAV 时长可能短于请求时间。
 - 写盘队列满时停止并报告错误，不悄悄丢帧。每秒更新文件头；正常停止会完整收尾。断电/强制终止不保证完整恢复，`fflush` 也不等于物理磁盘持久化。
-- 这些命令是底层验证程序，尚未实现 Mac `sc-audio` 的完整 JSON 行协议、图调度、混音、效果器或 Web 控制面。
+- 这些命令是底层诊断入口。同一个 `sc-audio-win.exe core` 已提供常驻 JSON 行协议、图调度、基础 DSP 和录音，由控制服务连接 Web 画布。
 
 ## 在 macOS / Linux 验证公共代码
 
@@ -132,12 +132,6 @@ cmake --build build/windows-x64-cross
 
 ## 自有驱动的下一步
 
-详见 [驱动开发说明](driver/README.md)。按下面顺序推进：
+固定端点、统一时钟、DMA/通知、INF 与显式安装工具已写入项目。请按 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)在独立 Windows x64 测试环境验证真实 Render → Capture 转送、多客户端、停止重启、睡眠、Verifier 和 HVCI；通过后再推进动态实例与正式签名。
 
-1. 在 Windows WDK 主机编译传输静态库，修复编译与静态分析结果。
-2. 接入自有 WaveRT adapter/stream，定义一对固定的播放与录音端点、统一帧时钟、读写延迟和停止/恢复行为。
-3. 加入 INF、设备身份和测试包，在测试机验证端点枚举及实际 Render→Capture 传音。
-4. 完成多客户端、睡眠唤醒、服务重启、拔插、Driver Verifier、HVCI 等测试，再推进正式签名与安装/卸载。
-5. 将通过验证的捕获/播放路径接入图引擎、控制协议和现有 Web UI。
-
-固定端点驱动是 Windows 产品 MVP 的发布条件。驱动未完成期间交付开发原型；不引入 VB-CABLE 或其他第三方虚拟声卡来替代该条件。
+MIDI、插件、原声接管、动态声道、多设备漂移及安装升级继续是与 Mac 对齐的工作。测试包交付不代表完整目标已经完成。

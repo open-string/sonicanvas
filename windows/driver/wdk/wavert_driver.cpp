@@ -26,15 +26,19 @@ STDMETHODIMP_(ULONG) WaveMiniport::Release() {
     if (!refs) destroy_object(this);
     return static_cast<ULONG>(refs);
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::Init(PUNKNOWN, PRESOURCELIST, PPORTWAVERT) { return STATUS_SUCCESS; }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDescription(PPCFILTER_DESCRIPTOR* description) {
     *description = WaveDescription(capture_); return STATUS_SUCCESS;
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::DataRangeIntersection(ULONG pin, PKSDATARANGE range,
     PKSDATARANGE, ULONG size, PVOID output, PULONG required) {
     if (pin != (capture_ ? 1u : 0u)) return STATUS_NO_MATCH;
     return FormatIntersection(pin, range, size, output, required);
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDeviceDescription(PDEVICE_DESCRIPTION description) {
     RtlZeroMemory(description, sizeof(*description));
     description->Version = DEVICE_DESCRIPTION_VERSION;
@@ -46,6 +50,8 @@ STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDeviceDescription(PDEVICE_DESCRIPTION d
     description->MaximumLength = 19200;
     return STATUS_SUCCESS;
 }
+#pragma code_seg("PAGE")
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::NewStream(PMINIPORTWAVERTSTREAM* stream,
     PPORTWAVERTSTREAM port, ULONG pin, BOOLEAN capture, PKSDATAFORMAT format) {
     PAGED_CODE();
@@ -63,6 +69,7 @@ STDMETHODIMP_(NTSTATUS) WaveMiniport::NewStream(PMINIPORTWAVERTSTREAM* stream,
     *stream = result;
     return STATUS_SUCCESS;
 }
+#pragma code_seg()
 STDMETHODIMP TopologyMiniport::QueryInterface(REFIID iid, PVOID* object) {
     if (!object) return STATUS_INVALID_PARAMETER;
     *object = nullptr;
@@ -77,10 +84,13 @@ STDMETHODIMP_(ULONG) TopologyMiniport::Release() {
     if (!refs) destroy_object(this);
     return static_cast<ULONG>(refs);
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) TopologyMiniport::Init(PUNKNOWN, PRESOURCELIST, PPORTTOPOLOGY) { return STATUS_SUCCESS; }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) TopologyMiniport::GetDescription(PPCFILTER_DESCRIPTOR* description) {
     *description = TopologyDescription(capture_); return STATUS_SUCCESS;
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) TopologyMiniport::DataRangeIntersection(ULONG, PKSDATARANGE,
     PKSDATARANGE, ULONG, PVOID, PULONG required) { *required = 0; return STATUS_NOT_IMPLEMENTED; }
 
@@ -97,6 +107,7 @@ NTSTATUS install(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources,
     else if (port) port->Release();
     return status;
 }
+#pragma code_seg("PAGE")
 NTSTATUS StartDevice(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
     PAGED_CODE();
     auto adapter = allocate_object<CableAdapter>();
@@ -129,6 +140,7 @@ NTSTATUS AddDevice(PDRIVER_OBJECT driver, PDEVICE_OBJECT physical) {
     PAGED_CODE();
     return PcAddAdapterDevice(driver, physical, StartDevice, 4, 0);
 }
+#pragma code_seg()
 } // namespace
 } // namespace sonicanvas
 

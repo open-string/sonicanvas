@@ -143,7 +143,9 @@ def main():
         for phase, on, duration in [('first', True, 2), ('paused', False, 1.2), ('restart', True, 2)]:
             for i, core in enumerate(cores): marks[i][phase] = core.frames()
             graphs[0]['nodes'][2]['params']['on'] = on
-            applied = first.call('graph.set', {'profile': graphs[0]})
+            # Remove the render endpoint to exercise actual WaveRT STOP/free,
+            # while both capture streams stay alive. Restart opens a new stream.
+            applied = first.call('graph.set', {'profile': graphs[0] if on else graph(card)})
             assert not applied['sourceErrors'], applied
             time.sleep(duration)
         report['nativeStatus'] = [c.call('core.status') for c in cores]

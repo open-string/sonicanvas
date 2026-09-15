@@ -26,6 +26,7 @@ WaveStream::WaveStream(CableAdapter* adapter, PPORTWAVERTSTREAM port, bool captu
     KeInitializeSpinLock(&lock_);
     timer_ = ExAllocateTimer(Tick, this, EX_TIMER_HIGH_RESOLUTION);
 }
+#pragma code_seg("PAGE")
 WaveStream::~WaveStream() {
     PAGED_CODE();
     // Wait for the callback before releasing its context or buffer. PortCls has
@@ -40,6 +41,7 @@ WaveStream::~WaveStream() {
     port_->Release();
     adapter_->Release();
 }
+#pragma code_seg()
 STDMETHODIMP WaveStream::QueryInterface(REFIID iid, PVOID* object) {
     if (!object) return STATUS_INVALID_PARAMETER;
     *object = nullptr;
@@ -116,6 +118,7 @@ void WaveStream::Tick(PEX_TIMER, PVOID context) {
     stream->UpdateLocked();
     KeReleaseSpinLock(&stream->lock_, irql);
 }
+#pragma code_seg("PAGE")
 void WaveStream::StopTimer() {
     PAGED_CODE();
     if (timer_) {
@@ -125,9 +128,13 @@ void WaveStream::StopTimer() {
         KeFlushQueuedDpcs();
     }
 }
+#pragma code_seg()
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::SetFormat(PKSDATAFORMAT format) {
     return ValidFormat(format) ? STATUS_SUCCESS : STATUS_NO_MATCH;
 }
+#pragma code_seg("PAGE")
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::SetState(KSSTATE state) {
     PAGED_CODE();
     if (state < KSSTATE_STOP || state > KSSTATE_RUN) return STATUS_INVALID_PARAMETER;
@@ -160,6 +167,8 @@ STDMETHODIMP_(NTSTATUS) WaveStream::SetState(KSSTATE state) {
     }
     return STATUS_SUCCESS;
 }
+#pragma code_seg()
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::GetPosition(PKSAUDIO_POSITION position) {
     if (!position) return STATUS_INVALID_PARAMETER;
     KIRQL irql;
@@ -171,6 +180,8 @@ STDMETHODIMP_(NTSTATUS) WaveStream::GetPosition(PKSAUDIO_POSITION position) {
     KeReleaseSpinLock(&lock_, irql);
     return STATUS_SUCCESS;
 }
+#pragma code_seg("PAGE")
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::AllocateAudioBuffer(ULONG requested, PMDL* mdl,
     PULONG actual, PULONG offset, MEMORY_CACHING_TYPE* cache) {
     PAGED_CODE();
@@ -196,6 +207,7 @@ STDMETHODIMP_(NTSTATUS) WaveStream::AllocateAudioBuffer(ULONG requested, PMDL* m
     *mdl = allocation; *actual = requested;
     return STATUS_SUCCESS;
 }
+_Use_decl_annotations_
 STDMETHODIMP_(VOID) WaveStream::FreeAudioBuffer(PMDL mdl, ULONG) {
     PAGED_CODE();
     SetState(KSSTATE_STOP);
@@ -211,6 +223,7 @@ STDMETHODIMP_(VOID) WaveStream::FreeAudioBuffer(PMDL mdl, ULONG) {
     port_->UnmapAllocatedPages(mapped, mdl);
     port_->FreePagesFromMdl(mdl);
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::AllocateBufferWithNotification(ULONG count, ULONG requested,
     PMDL* mdl, PULONG actual, PULONG offset, MEMORY_CACHING_TYPE* cache) {
     PAGED_CODE();
@@ -220,7 +233,10 @@ STDMETHODIMP_(NTSTATUS) WaveStream::AllocateBufferWithNotification(ULONG count, 
     if (NT_SUCCESS(status)) notification_frames_ = *actual / (count * sizeof(StereoFrame));
     return status;
 }
+_Use_decl_annotations_
 STDMETHODIMP_(VOID) WaveStream::FreeBufferWithNotification(PMDL mdl, ULONG size) { FreeAudioBuffer(mdl, size); }
+#pragma code_seg()
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::RegisterNotificationEvent(PKEVENT event) {
     if (!event) return STATUS_INVALID_PARAMETER;
     KIRQL irql;
@@ -237,6 +253,7 @@ STDMETHODIMP_(NTSTATUS) WaveStream::RegisterNotificationEvent(PKEVENT event) {
     KeReleaseSpinLock(&lock_, irql);
     return STATUS_INSUFFICIENT_RESOURCES;
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::UnregisterNotificationEvent(PKEVENT event) {
     KIRQL irql;
     KeAcquireSpinLock(&lock_, &irql);
@@ -244,10 +261,13 @@ STDMETHODIMP_(NTSTATUS) WaveStream::UnregisterNotificationEvent(PKEVENT event) {
     KeReleaseSpinLock(&lock_, irql);
     return STATUS_SUCCESS;
 }
+_Use_decl_annotations_
 STDMETHODIMP_(VOID) WaveStream::GetHWLatency(KSRTAUDIO_HWLATENCY* latency) {
     RtlZeroMemory(latency, sizeof(*latency));
     if (capture_) latency->ChipsetDelay = 300000; // 30 ms, units are 100 ns.
 }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::GetPositionRegister(KSRTAUDIO_HWREGISTER*) { return STATUS_NOT_SUPPORTED; }
+_Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::GetClockRegister(KSRTAUDIO_HWREGISTER*) { return STATUS_NOT_SUPPORTED; }
 } // namespace sonicanvas
