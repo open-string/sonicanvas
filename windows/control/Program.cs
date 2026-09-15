@@ -83,7 +83,7 @@ app.MapPost("/api/shell/shutdown",(HttpContext context)=>
     context.Response.OnCompleted(()=> { app.Lifetime.StopApplication();return Task.CompletedTask; });
     return Ok(new JsonObject { ["stopping"]=true });
 });
-app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? ""))),["version"]=3,["appVersion"]="1.1.0-windows-preview.2",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
+app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? ""))),["version"]=3,["appVersion"]="1.1.0-windows-preview.3",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
 app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=false,["pluginFormats"]=new JsonArray() }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
 app.MapPost("/api/profiles",async (HttpRequest r)=>Ok(routing.AddProfile(await Body(r)),201));

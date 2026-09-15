@@ -24,7 +24,7 @@ internal static class Program
         return Environment.ExitCode;
     }
 }
-internal sealed class StudioWindow : Form
+internal sealed partial class StudioWindow : Form
 {
     private readonly WebView2 browser=new() { Dock=DockStyle.Fill };
     private readonly Label loading=new() { Dock=DockStyle.Fill,Text="正在启动 Sonicanvas…",TextAlign=ContentAlignment.MiddleCenter };
@@ -143,11 +143,14 @@ internal sealed class StudioWindow : Form
         if(!menuWorked)throw new IOException("Native Settings menu did not open the canvas settings");
         await using(var picture=File.Create(Path.Combine(smokeOutput!,"settings.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
-        await File.WriteAllTextAsync(Path.Combine(smokeOutput!,"result.json"),new JsonObject {
+        var recording=await SmokeRecording();
+        smokeResult=new JsonObject {
             ["passed"]=true,["nativeWindowCreated"]=true,["canvasRendered"]=true,["nativeSettingsMenu"]=true,
+            ["nativeNewProfileMenu"]=true,["canvasAddNodes"]=true,["canvasStereoAutoWire"]=true,
+            ["canvasPlayRecordStop"]=true,["recording"]=recording,
             ["webView2"]=browser.CoreWebView2.Environment.BrowserVersionString,["driverInstalledByTest"]=false,
             ["hardwareAudioValidated"]=false,["operatingSystem"]=Environment.OSVersion.VersionString
-        }.ToJsonString(new JsonSerializerOptions { WriteIndented=true }));
+        };
         Close();
     }
     private void Receive(CoreWebView2WebMessageReceivedEventArgs e)
@@ -191,6 +194,7 @@ internal sealed class StudioWindow : Form
     private static void OpenLocal(string path) { if(File.Exists(path))Process.Start(new ProcessStartInfo(path) { UseShellExecute=true })?.Dispose(); }
     private async Task Stop()
     {
+        bool graceful=false;
         loading.Text="正在停止音频并保存录音…";loading.Visible=true;loading.BringToFront();
         if(daemon is not null && !daemon.HasExited)
         {
@@ -198,12 +202,21 @@ internal sealed class StudioWindow : Form
             {
                 using var request=new HttpRequestMessage(HttpMethod.Post,new Uri(origin!,"/api/shell/shutdown"));request.Headers.Add("X-Sonicanvas-Shell",token);
                 using var response=await http.SendAsync(request);
+                response.EnsureSuccessStatusCode();
                 await daemon.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                graceful=daemon.ExitCode==0;
             }
             catch(Exception e) when(e is HttpRequestException or TaskCanceledException or TimeoutException or InvalidOperationException)
             { try { if(!daemon.HasExited)daemon.Kill(entireProcessTree:true); }catch(InvalidOperationException) {} }
         }
         browser.Dispose();daemon?.Dispose();http.Dispose();
         await logGate.WaitAsync();try { if(log is not null)await log.DisposeAsync();log=null; }finally { logGate.Release(); }
+        if(smokeResult is not null)
+        {
+            smokeResult["gracefulDaemonExit"]=graceful;
+            smokeResult["passed"]=graceful;
+            await File.WriteAllTextAsync(Path.Combine(smokeOutput!,"result.json"),smokeResult.ToJsonString(new JsonSerializerOptions { WriteIndented=true }));
+            if(!graceful)Environment.ExitCode=1;
+        }
     }
 }
