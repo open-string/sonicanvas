@@ -12,7 +12,7 @@ import sys
 import time
 import wave
 import winreg
-from PIL import ImageGrab
+from PIL import ImageGrab, ImageStat
 
 setup=Path(sys.argv[1]).resolve();evidence=Path(sys.argv[2]).resolve();evidence.mkdir(parents=True,exist_ok=True)
 target=evidence.parent/"安装 test's directory"
@@ -60,7 +60,16 @@ def children(hwnd):
     user.EnumChildWindows(hwnd,visit,0);return result
 def screenshot(hwnd,file):
     rect=wintypes.RECT();assert user.GetWindowRect(hwnd,ctypes.byref(rect))
-    ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(evidence/file)
+    def capture():return ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom))
+    if file=='setup-welcome-zh.png':
+        # HWND visibility precedes the first presented client frame on CI.
+        # Require painted client content rather than a title bar over white.
+        def painted():
+            frame=capture();client=frame.crop((10,40,frame.width-10,frame.height-70))
+            return frame if max(ImageStat.Stat(client).stddev)>5 else None
+        frame=wait(painted)
+    else:frame=capture()
+    frame.save(evidence/file)
 def execute(args,timeout=420):
     print('RUN',args,flush=True)
     return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout)
@@ -81,8 +90,6 @@ try:
     setup_pid=process_id(hwnd)
     buttons=children(hwnd)
     assert any('下一步' in label(x) for x in buttons),[label(x) for x in buttons]
-    # Controls can exist before Windows has presented the first painted frame.
-    time.sleep(1)
     screenshot(hwnd,'setup-welcome-zh.png')
     # BM_CLICK may open a modal confirmation. Queue it so our thread can dismiss
     # that dialog instead of blocking inside SendMessage until it is dismissed.
