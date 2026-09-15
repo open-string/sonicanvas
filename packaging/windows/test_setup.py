@@ -14,10 +14,12 @@ import wave
 import winreg
 from PIL import ImageGrab, ImageStat
 
+sys.stdout.reconfigure(encoding='utf-8',errors='backslashreplace')
+sys.stderr.reconfigure(encoding='utf-8',errors='backslashreplace')
 setup=Path(sys.argv[1]).resolve();evidence=Path(sys.argv[2]).resolve();evidence.mkdir(parents=True,exist_ok=True)
 target=evidence.parent/"安装 test's directory"
 cancelled_target=evidence.parent/'cancelled-install'
-source=json.loads((Path(__file__).parent/'source.json').read_text())
+source=json.loads((Path(__file__).parent/'source.json').read_text(encoding='utf-8-sig'))
 user=ctypes.windll.user32
 user.FindWindowW.argtypes=[wintypes.LPCWSTR,wintypes.LPCWSTR];user.FindWindowW.restype=wintypes.HWND
 user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
@@ -76,9 +78,9 @@ def execute(args,timeout=420):
 def installed():
     state=json.loads((target/'current.json').read_text(encoding='utf-8-sig'))
     directory=target/'versions'/state['version']
-    manifest=json.loads((directory/'SHA256SUMS.json').read_text())
+    manifest=json.loads((directory/'SHA256SUMS.json').read_text(encoding='utf-8-sig'))
     for name,digest in manifest.items():assert hashlib.sha256((directory/name).read_bytes()).hexdigest().lower()==digest.lower(),name
-    assert json.loads((directory/'BUILD-INFO.json').read_text())['sourceCommit']==source['appCommit']
+    assert json.loads((directory/'BUILD-INFO.json').read_text(encoding='utf-8-sig'))['sourceCommit']==source['appCommit']
     return directory,state,manifest
 result={'passed':False,'driverInstalled':False};wizard=None;core=None
 try:
@@ -127,7 +129,7 @@ try:
     app_evidence=evidence/'installed-app'
     p=execute([str(directory/'Sonicanvas.exe'),'--smoke-test',str(app_evidence)],180)
     assert p.returncode==0,p.stdout
-    app=json.loads((app_evidence/'result.json').read_text())
+    app=json.loads((app_evidence/'result.json').read_text(encoding='utf-8-sig'))
     assert app['passed'] and app['gracefulDaemonExit'] and app['nativeAudioFileDialog'] and app['canvasPluginReplacement']
     with wave.open(str(app_evidence/'recorded.wav')) as wav:
         assert (wav.getnchannels(),wav.getframerate(),wav.getsampwidth())==(2,48000,2)
@@ -168,4 +170,4 @@ finally:
     logdir=Path(os.environ['LOCALAPPDATA'])/'Sonicanvas.WindowsPreview/logs'
     for log in logdir.glob('install-*.log'):
         shutil.copy2(log,evidence/log.name)
-    (evidence/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+    (evidence/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
