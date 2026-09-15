@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "plugin_host.hpp"
+#include "lv2_files.hpp"
 #include <charconv>
 #include <cstring>
 #include <limits>
@@ -286,12 +287,16 @@ private:
                    sizeof(int32_t),
                    map(LV2_ATOM__Int),
                    &sequence_size_};
+    map_path_={&files_,[](LV2_State_Map_Path_Handle h,const char* path){return static_cast<Lv2Files*>(h)->abstract(path);},[](LV2_State_Map_Path_Handle h,const char* path){return static_cast<Lv2Files*>(h)->absolute(path);}};
+    make_path_={&files_,[](LV2_State_Make_Path_Handle h,const char* path){return static_cast<Lv2Files*>(h)->make(path);}};
+    free_path_={nullptr,[](LV2_State_Free_Path_Handle,char* path){std::free(path);}};
     feature_values_ = {{{LV2_URID__map, &map_},
                         {LV2_URID__unmap, &unmap_},
                         {LV2_OPTIONS__options, options_.data()},
                         {LV2_BUF_SIZE__boundedBlockLength, nullptr},
                         {LV2_BUF_SIZE__fixedBlockLength, nullptr},
-                        {LV2_WORKER__schedule, &schedule_}}};
+                        {LV2_WORKER__schedule, &schedule_},
+                        {LV2_STATE__mapPath,&map_path_},{LV2_STATE__makePath,&make_path_},{LV2_STATE__freePath,&free_path_}}};
     for (size_t i = 0; i < feature_values_.size(); ++i)
       features_[i] = &feature_values_[i];
     for (const auto &required : definition_.required)
@@ -402,6 +407,7 @@ private:
   }
   std::string save() {
     std::lock_guard guard(worker_state_);
+    files_.begin_save();
     Json values = Json::object(), properties = Json::array();
     for (const auto &port : definition_.ports)
       if (port.control && port.input)
@@ -440,8 +446,9 @@ private:
       if (result != LV2_STATE_SUCCESS)
         throw std::runtime_error("LV2 state save failed");
     }
+    files_.check_error();
     const auto text =
-        Json({{"controls", values}, {"properties", properties}}).dump();
+        Json({{"controls", values}, {"properties", properties},{"assets",files_.assets()}}).dump();
     return state_encode(std::vector<uint8_t>(text.begin(), text.end()));
   }
   void restore(const std::string &encoded) {
@@ -450,6 +457,7 @@ private:
       return;
     const auto bytes = state_decode(encoded);
     const auto state = Json::parse(bytes);
+    files_.restore(state.value("assets",Json::object()));
     std::vector<Property> properties;
     for (const auto &prop : state.value("properties", Json::array()))
       properties.push_back(
@@ -476,6 +484,7 @@ private:
           },
           &properties, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE,
           features_.data());
+      files_.check_error();
       if (result != LV2_STATE_SUCCESS)
         throw std::runtime_error("LV2 state restore failed");
     }
@@ -657,8 +666,10 @@ private:
   float rate_ = 48000;
   int32_t block_ = 480, sequence_size_ = 65536;
   std::array<LV2_Options_Option, 6> options_{};
-  std::array<LV2_Feature, 6> feature_values_{};
-  std::array<const LV2_Feature *, 7> features_{};
+  std::array<LV2_Feature, 9> feature_values_{};
+  std::array<const LV2_Feature *, 10> features_{};
+  Lv2Files files_;
+  LV2_State_Map_Path map_path_{};LV2_State_Make_Path make_path_{};LV2_State_Free_Path free_path_{};
   const LV2_State_Interface *state_ = nullptr;
   const LV2_Worker_Interface *worker_interface_ = nullptr;
   LV2_Worker_Schedule schedule_{};
@@ -674,7 +685,7 @@ private:
   LV2UI_Resize resize_{};
   LV2_Extension_Data_Feature access_{};
   std::array<LV2_Feature, 4> ui_feature_values_{};
-  std::array<const LV2_Feature *, 11> ui_features_{};
+  std::array<const LV2_Feature *, 14> ui_features_{};
   std::atomic<uint32_t> latency_{0};
   std::atomic_bool dirty_{false}, gui_open_{false};
   std::atomic<uint64_t> edited_{0}, dropped_{0};

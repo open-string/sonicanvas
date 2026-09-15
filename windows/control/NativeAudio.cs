@@ -143,6 +143,7 @@ public sealed class NativeAudio : IAsyncDisposable
         var devices=Physical;
         foreach(var n in profile["nodes"].Array().OfType<JsonObject>())
         {
+            n.Remove("replacementBackup");
             string? kind=n["kind"].Text();
             if(kind=="soundcard")
             {

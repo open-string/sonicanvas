@@ -50,8 +50,15 @@ var pluginCatalog=new PluginCatalog(native);
 var virtualCards=new VirtualCards(audio,routing,native);
 var builder=WebApplication.CreateBuilder();
 builder.Logging.AddFilter("Microsoft.AspNetCore",LogLevel.Warning);
-builder.WebHost.ConfigureKestrel(k=> { k.Listen(IPAddress.Loopback,port);k.Limits.MaxRequestBodySize=4*1024*1024; });
+builder.WebHost.ConfigureKestrel(k=> { k.Listen(IPAddress.Loopback,port);k.Limits.MaxRequestBodySize=16*1024*1024; });
 var app=builder.Build();
+string instanceId=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? Guid.NewGuid().ToString())));
+string endpointFile=Path.Combine(home,"endpoint.json");
+app.Lifetime.ApplicationStarted.Register(()=> {
+    string temp=endpointFile+"."+Guid.NewGuid()+".tmp";
+    File.WriteAllText(temp,JsonSerializer.Serialize(new { port,instanceId,processId=Environment.ProcessId }));File.Move(temp,endpointFile,true);
+});
+app.Lifetime.ApplicationStopped.Register(()=> {try {if(JsonNode.Parse(File.ReadAllText(endpointFile))?["instanceId"]?.ToString()==instanceId)File.Delete(endpointFile);}catch(IOException){} });
 app.Use(async (context,next)=>
 {
     try
@@ -93,7 +100,7 @@ app.MapPost("/api/shell/power",async (HttpContext c)=>
     if(action is not ("suspend" or "resume"))throw new ModelException("power action must be suspend or resume");
     return Ok(await audio.Power(action=="suspend"));
 });
-app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? ""))),["version"]=3,["appVersion"]="1.1.0-windows-preview.4",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
+app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=instanceId,["processId"]=Environment.ProcessId,["version"]=3,["appVersion"]="1.1.0-windows-preview.5",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
 app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=virtualCards.CanManage,["pluginFormats"]=new JsonArray("clap","vst3","lv2") }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
 app.MapPost("/api/profiles",async (HttpRequest r)=>Ok(routing.AddProfile(await Body(r)),201));

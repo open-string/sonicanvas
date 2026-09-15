@@ -28,9 +28,14 @@ if folder.exists():
     shutil.rmtree(folder)
 folder.mkdir(parents=True)
 marker.write_text('generated preview build\n')
-for project in ['control', 'shell']:
+for project in ['control', 'shell', 'cli']:
     subprocess.run([a.dotnet, 'publish', str(root / 'windows' / project), '-c', 'Release', '-r', 'win-x64',
                     '--self-contained', 'true', '-o', str(folder), '-p:DebugType=None', '-v:q'], check=True)
+subprocess.run(['python', str(root / 'windows/scripts/prepare-midi-sdk.py')], check=True)
+subprocess.run([a.dotnet, 'publish', str(root / 'windows/midi-service'), '-c', 'Release', '-r', 'win-x64',
+                '--self-contained', 'true', '-o', str(folder / 'midi-service'), '-p:DebugType=None', '-v:q'], check=True)
+# SDK debug symbols are build-only, not a runtime dependency.
+for pdb in (folder / 'midi-service').rglob('*.pdb'): pdb.unlink()
 shutil.copy2(native, folder / 'sc-audio-win.exe')
 setup = native.with_name('sc-driver-setup.exe')
 assert setup.is_file(), setup
@@ -50,6 +55,7 @@ test_dir = folder / 'tests'
 test_dir.mkdir()
 shutil.copy2(root / 'windows/tests/validate_cable.py', test_dir / 'validate_cable.py')
 shutil.copytree(root / 'web', folder / 'web')
+shutil.copytree(root / 'windows/installer', folder / 'installer')
 shutil.copy2(root / 'windows/WINDOWS-TEST-GUIDE.md', folder / 'WINDOWS-TEST-GUIDE.md')
 shutil.copy2(root / 'windows/WINDOWS-TEST-GUIDE.md', folder / 'WINDOWS-TEST-GUIDE.txt')
 shutil.copy2(root / 'LICENSE', folder / 'LICENSE.txt')
@@ -64,7 +70,7 @@ for license_file in (root / 'windows/vendor/notices').glob('*.txt'):
     shutil.copy2(license_file, notices / license_file.name)
 nuget = subprocess.check_output([a.dotnet, 'nuget', 'locals', 'global-packages', '--list'], text=True).strip().split(': ', 1)[-1]
 packages = Path(nuget)
-for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.netcore.app.runtime.win-x64', '10.0.12'),
+for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.windows.cswinrt', '2.2.0'), ('microsoft.netcore.app.runtime.win-x64', '10.0.12'),
                       ('microsoft.aspnetcore.app.runtime.win-x64', '10.0.12'), ('microsoft.windowsdesktop.app.runtime.win-x64', '10.0.12')]:
     directory = packages / name / version
     assert directory.is_dir(), directory
@@ -75,7 +81,7 @@ for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.net
     if not found:
         raise SystemExit(f'Missing distribution license: {directory}')
 info = {
-    'version': '1.1.0-windows-preview.4', 'architecture': 'x64',
+    'version': '1.1.0-windows-preview.5', 'architecture': 'x64',
     'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
     'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
@@ -87,7 +93,7 @@ info = {
     'validationNote': 'See CI logs and WINDOWS-TEST-GUIDE.md; compilation and offline tests do not verify WASAPI devices or the desktop UI.',
 }
 (folder / 'BUILD-INFO.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
-required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe', 'sc-driver-setup.exe',
+required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe', 'sc-driver-setup.exe', 'sonicanvas-cli.exe',
             'coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll', 'WebView2Loader.dll', 'web/index.html']
 for relative in required:
     assert (folder / relative).is_file(), f'Missing package file: {relative}'
@@ -99,7 +105,7 @@ for file in sorted(folder.rglob('*')):
     if file.is_file():
         manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
 (folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
-archive = base / 'sonicanvas-windows-preview.4-x64.zip'
+archive = base / 'sonicanvas-windows-preview.5-x64.zip'
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for file in sorted(folder.rglob('*')):
         if file.is_file():

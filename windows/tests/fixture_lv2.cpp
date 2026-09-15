@@ -9,9 +9,12 @@
 #include <lv2/ui/ui.h>
 #include <lv2/urid/urid.h>
 #include <windows.h>
+#include <fstream>
+#include <lv2/state/state.h>
 struct Fixture {
   void *ports[8]{};
   uint32_t midi = 0;
+  LV2_URID_Map map{};
   bool on = false;
   double phase = 0;
   std::array<std::array<float, 2>, 37> delay{};
@@ -25,7 +28,7 @@ LV2_Handle instantiate(const LV2_Descriptor *, double rate, const char *,
   for (size_t i = 0; features && features[i]; ++i)
     if (std::strcmp(features[i]->URI, LV2_URID__map) == 0) {
       auto *map = static_cast<LV2_URID_Map *>(features[i]->data);
-      self->midi = map->map(map->handle, LV2_MIDI__MidiEvent);
+      self->map=*map;self->midi = map->map(map->handle, LV2_MIDI__MidiEvent);
     }
   if (!self->midi) {
     delete self;
@@ -66,6 +69,29 @@ void run(LV2_Handle instance, uint32_t frames) {
   }
   *static_cast<float *>(self.ports[5]) = 37;
 }
+const LV2_State_Interface state_interface{
+ [](LV2_Handle h,LV2_State_Store_Function store,LV2_State_Handle handle,uint32_t,const LV2_Feature* const* features)->LV2_State_Status {
+   auto& s=*static_cast<Fixture*>(h);const LV2_State_Map_Path* map=nullptr;const LV2_State_Make_Path* make=nullptr;const LV2_State_Free_Path* release=nullptr;
+   for(size_t i=0;features && features[i];++i) {auto f=features[i];if(std::strcmp(f->URI,LV2_STATE__mapPath)==0)map=static_cast<LV2_State_Map_Path*>(f->data);if(std::strcmp(f->URI,LV2_STATE__makePath)==0)make=static_cast<LV2_State_Make_Path*>(f->data);if(std::strcmp(f->URI,LV2_STATE__freePath)==0)release=static_cast<LV2_State_Free_Path*>(f->data);}
+   if(!map || !make || !release)return LV2_STATE_ERR_NO_FEATURE;
+   char* path=make->path(make->handle,"fixture/data.bin");if(!path)return LV2_STATE_ERR_UNKNOWN;
+   {std::ofstream file(path,std::ios::binary);file<<"sonicanvas-state-asset";}
+   char* key=map->abstract_path(map->handle,path);release->free_path(release->handle,path);if(!key)return LV2_STATE_ERR_UNKNOWN;
+   const auto result=store(handle,s.map.map(s.map.handle,"urn:sonicanvas:fixture:file"),key,std::strlen(key)+1,s.map.map(s.map.handle,LV2_ATOM__Path),LV2_STATE_IS_POD|LV2_STATE_IS_PORTABLE);
+   release->free_path(release->handle,key);return result;
+ },
+ [](LV2_Handle h,LV2_State_Retrieve_Function retrieve,LV2_State_Handle handle,uint32_t,const LV2_Feature* const* features)->LV2_State_Status {
+   auto& s=*static_cast<Fixture*>(h);size_t size=0;uint32_t type=0,flags=0;auto* key=static_cast<const char*>(retrieve(handle,s.map.map(s.map.handle,"urn:sonicanvas:fixture:file"),&size,&type,&flags));
+   if(!key)return LV2_STATE_SUCCESS;
+   if(!size || key[size-1]!=0 || type!=s.map.map(s.map.handle,LV2_ATOM__Path))return LV2_STATE_ERR_BAD_TYPE;
+   const LV2_State_Map_Path* map=nullptr;const LV2_State_Free_Path* release=nullptr;
+   for(size_t i=0;features && features[i];++i) {auto f=features[i];if(std::strcmp(f->URI,LV2_STATE__mapPath)==0)map=static_cast<LV2_State_Map_Path*>(f->data);if(std::strcmp(f->URI,LV2_STATE__freePath)==0)release=static_cast<LV2_State_Free_Path*>(f->data);}
+   if(!map || !release)return LV2_STATE_ERR_NO_FEATURE;
+   char* path=map->absolute_path(map->handle,key);if(!path)return LV2_STATE_ERR_UNKNOWN;
+   std::ifstream file(path,std::ios::binary);std::string value;file>>value;release->free_path(release->handle,path);
+   return value=="sonicanvas-state-asset" ? LV2_STATE_SUCCESS : LV2_STATE_ERR_UNKNOWN;
+ }
+};
 const LV2_Descriptor descriptor{
     "urn:sonicanvas:fixture",
     instantiate,
@@ -77,7 +103,7 @@ const LV2_Descriptor descriptor{
     run,
     nullptr,
     [](LV2_Handle h) { delete static_cast<Fixture *>(h); },
-    nullptr};
+    [](const char* uri)->const void* {return std::strcmp(uri,LV2_STATE__interface)==0 ? &state_interface : nullptr;}};
 struct Editor {
   HWND window = nullptr;
   LV2UI_Write_Function write = nullptr;

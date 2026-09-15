@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "discovery.hpp"
+#include "midi_bridge.hpp"
 #include "win_support.hpp"
 #include <chrono>
 // mmddk requires WinMM types from mmsystem.
@@ -137,9 +138,15 @@ class MidiStream final : public GraphStream {
 public:
   MidiStream(const GraphNode &node, bool output)
       : output_(output), id_(node.reference.value("id", std::string())) {
-    if (node.reference.value("virtual", false))
-      throw std::runtime_error("Windows MIDI Services is required for a "
-                               "Sonicanvas virtual MIDI output");
+    if (node.reference.value("virtual", false)) {
+      if (!output)
+        throw std::runtime_error(
+            "virtual MIDI input is handled by the graph keyboard");
+      bridge_ =
+          std::make_unique<MidiBridge>("Sonicanvas " + node.id.substr(0, 16));
+      worker_ = std::thread([this] { send(); });
+      return;
+    }
     std::vector<Port> matches;
     for (const auto &port : ports(output))
       if (port.id == id_)
@@ -188,6 +195,8 @@ public:
   }
   ~MidiStream() override {
     stopping_.store(true);
+    if (bridge_)
+      bridge_->stop();
     if (worker_.joinable())
       worker_.join();
     close_input();
@@ -239,8 +248,8 @@ public:
     }
   }
   Json status() const override {
-    bool present = false;
-    for (const auto &port : ports(output_))
+    bool present = bridge_ && bridge_->running();
+    for (const auto &port : bridge_ ? std::vector<Port>{} : ports(output_))
       if (port.index == index_ && port.id == id_)
         present = true;
     return {{"running", present && !stopping_.load() && errors_.load() == 0},
@@ -359,6 +368,14 @@ private:
     }
   }
   void send_long(const LongQueue::Packet &packet) noexcept {
+    if (bridge_) {
+      if (bridge_->send(packet.bytes.data(), packet.size)) {
+        events_.fetch_add(1);
+        sysex_events_.fetch_add(1);
+      } else
+        errors_.fetch_add(1);
+      return;
+    }
     out_header_ = {};
     out_header_.lpData =
         reinterpret_cast<char *>(const_cast<uint8_t *>(packet.bytes.data()));
@@ -392,10 +409,21 @@ private:
       stopping_.store(true);
     }
   }
+  void reset_output() noexcept {
+    if (!bridge_) {
+      midiOutReset(out_);
+      return;
+    }
+    for (uint8_t channel = 0; channel < 16; ++channel)
+      for (uint8_t control : {uint8_t{64}, uint8_t{123}, uint8_t{120}}) {
+        uint8_t data[] = {static_cast<uint8_t>(0xb0 | channel), control, 0};
+        bridge_->send(data, 3);
+      }
+  }
   void send() noexcept {
     while (!stopping_.load()) {
       if (panic_.exchange(false)) {
-        midiOutReset(out_);
+        reset_output();
         TimedNote discard;
         while (queue_.peek(discard))
           queue_.pop();
@@ -416,15 +444,25 @@ private:
         const DWORD packed = note.note.status |
                              (static_cast<DWORD>(note.note.data1) << 8) |
                              (static_cast<DWORD>(note.note.data2) << 16);
-        if (midiOutShortMsg(out_, packed) != MMSYSERR_NOERROR)
+        const auto status = note.note.status;
+        const uint8_t bytes[] = {status, note.note.data1, note.note.data2};
+        const size_t count = status < 0xc0                      ? 3
+                             : status < 0xe0                    ? 2
+                             : status < 0xf0                    ? 3
+                             : status == 0xf1 || status == 0xf3 ? 2
+                             : status == 0xf2                   ? 3
+                                                                : 1;
+        if (bridge_ ? !bridge_->send(bytes, count)
+                    : midiOutShortMsg(out_, packed) != MMSYSERR_NOERROR)
           errors_.fetch_add(1);
         else
           events_.fetch_add(1);
       } else
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    midiOutReset(out_);
+    reset_output();
   }
+  std::unique_ptr<MidiBridge> bridge_;
   bool output_;
   std::string id_;
   UINT index_ = 0;
@@ -448,7 +486,8 @@ Json midi_devices() {
   Json result = {{"devices", Json::array()},
                  {"destinations", Json::array()},
                  {"available", true},
-                 {"virtualOutput", false},
+                 {"virtualOutput", midi_service_capability().value("available",false)},
+                 {"virtualService",midi_service_capability()},
                  {"sysex", true},
                  {"maxSysexBytes", 65536},
                  {"backend", "WinMM"}};

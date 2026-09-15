@@ -3618,7 +3618,7 @@ window.addEventListener('blur', () => {
 async function fetchMidiDevices() {
   try {
     const r = await api('GET', '/api/midi');
-    state.midiDevices = r.devices || [];
+    state.midiDevices = r.devices || [];state.virtualMidiOutput = r.virtualOutput === true;
     state.midiDests = r.destinations || [];
   } catch { state.midiDevices = []; state.midiDests = []; }
   if (popover?.kind === 'add') refreshPopoverBody();
@@ -3979,7 +3979,7 @@ function addBodyHtml() {
     items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`);
     const outFor = (refId) => d.nodes.find((n) => n.kind === 'midiout' && String(n.ref?.id) === String(refId));
     const vOut = outFor('virtual');
-    if (state.platform !== 'windows' && (!q || t('midiout.virtualName').toLowerCase().includes(q))) {
+    if ((state.platform !== 'windows' || state.virtualMidiOutput) && (!q || t('midiout.virtualName').toLowerCase().includes(q))) {
       items.push(popoverRow({
         icon: ICON.cast, tint: 'var(--kind-midi)', name: t('midiout.virtualName'), meta: t('midiout.virtualRowMeta'),
         state: vOut ? 'unpin' : 'plus',
@@ -4094,7 +4094,7 @@ function addBodyHtml() {
   const items = [];
   // 「设为默认」hover 按钮：仅非默认设备显示（默认徽标已在 meta）
   const setDefaultBtn = (dev, scope) => (dev.default || dev.canSetDefault === false ? '' : `
-    <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${dev.hwId}" data-scope="${scope}" data-name="${esc(dev.name)}"
+    <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${esc(dev.hwId)}" data-scope="${scope}" data-name="${esc(dev.name)}"
       title="${t('add.setDefault')}" aria-label="${t('add.setDefault')}">${tiny(ICON.star, 13)}</button>`);
   if (outs.length) items.push(`<div class="pop-group"><span>${t('add.outGroup')}</span></div>`);
   for (const o of outs) {
