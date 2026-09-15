@@ -145,6 +145,7 @@ app.MapPost("/api/log",async (HttpRequest r)=> { var b=await Body(r);app.Logger.
 app.MapGet("/api/physical",()=>Ok(audio.Physical));
 app.MapPost("/api/devices/control",async (HttpRequest r)=>Ok(await audio.DeviceControl("device.control",await Body(r))));
 app.MapPost("/api/system/default",async (HttpRequest r)=>Ok(await audio.DeviceControl("system.setDefault",await Body(r))));
+app.MapGet("/api/apps/icon",async (HttpRequest r)=> { var image=await audio.Command("app.icon",new JsonObject { ["name"]=r.Query["name"].ToString() });return Results.File(Convert.FromBase64String(image["png"]!.GetValue<string>()),"image/png"); });
 app.MapGet("/api/apps",()=>Ok(audio.Apps));
 app.MapGet("/api/hardware",()=>Ok(audio.Hardware));
 app.MapGet("/api/diagnostics",()=>Ok(audio.Diagnostics));

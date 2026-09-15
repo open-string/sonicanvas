@@ -61,6 +61,7 @@ public:
   void write(const float *, size_t) noexcept override {}
   void process(const GraphNode &node, const float *input, float *output,
                size_t frames, const MidiBatch &midi) noexcept override {
+    std::lock_guard guard(ipc_lock_);
     if (!error_.empty() || !view_)
       return;
     if (frames > graph_quantum || node.inputs > 64 || node.channels > 64) {
@@ -94,12 +95,14 @@ public:
     std::copy_n(data.output.begin(), node.channels * frames, output);
   }
   void audio_stop() noexcept override {
+    std::lock_guard guard(ipc_lock_);
     if (view_ && error_.empty()) {
       view_->data->operation = 3;
       exchange(100);
     }
   }
   Json status() const override {
+    std::lock_guard guard(ipc_lock_);
     Json result = Json::object();
     if (view_ && view_->data->status_size)
       try {
@@ -117,6 +120,7 @@ public:
     return result;
   }
   Json command(const std::string &method, const Json &params) override {
+    std::lock_guard guard(ipc_lock_);
     if (method == "plugin.retry") {
       stop();
       error_.clear();
@@ -264,6 +268,7 @@ private:
     if (response.contains("error"))
       throw std::runtime_error(response["error"].get<std::string>());
   }
+  mutable std::recursive_mutex ipc_lock_;
   GraphNode node_;
   std::string error_, parameters_;
   DWORD pid_ = 0;

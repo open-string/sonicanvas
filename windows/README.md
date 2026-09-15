@@ -4,9 +4,9 @@
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。Windows 使用 **Sonicanvas 自有虚拟声卡驱动**。完整路线、排期和验收标准见 [迁移方案](../docs/windows-migration-plan.zh.md)。
 
-## Windows Preview 4
+## Windows Preview 5
 
-[交付构建与验证记录](../docs/windows-preview-4-validation.zh.md)列出准确提交、下载入口、哈希和证据范围。
+当前功能和验收步骤见 [测试指南](WINDOWS-TEST-GUIDE.md)；[Preview 4 验证记录](../docs/windows-preview-4-validation.zh.md)仅保留历史构建证据。Preview 5 增加 SysEx、系统服务虚拟 MIDI、插件进程隔离、LV2 资源状态、AU 替换、设备管理、长录音、休眠、托盘、完整 CLI 和安装更新。
 
 首个完整用户态测试包包括 `Sonicanvas.exe`（WinForms / WebView2）、`.NET 10` 控制服务、C++ 原生音频核心、现有 Web 画布、运行时、许可文件和 SHA-256 清单。测试入口见 [Windows 测试说明](WINDOWS-TEST-GUIDE.md)，完整未完成项见 [功能对齐记录](parity.md)。
 
@@ -33,7 +33,7 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe --driver-package build/windows-driver-test/driver
 ```
 
-输出 `build/windows-preview/sonicanvas-windows-preview.4-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
+输出 `build/windows-preview/sonicanvas-windows-preview.5-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 

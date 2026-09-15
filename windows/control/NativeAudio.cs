@@ -261,7 +261,8 @@ public sealed class NativeAudio : IAsyncDisposable
                     if(process is null || process.HasExited) { await Launch();nextDiscovery=DateTimeOffset.MinValue; }
                     bool discover=DateTimeOffset.UtcNow>=nextDiscovery;
                     if(discover) { await Discover();nextDiscovery=DateTimeOffset.UtcNow.AddSeconds(5); }
-                    bool retry=discover && (graphError is null) && ((nativeState["sourceErrors"] as JsonObject)?.Count>0 || (nativeState["streams"] as JsonObject)?.Any(x=>x.Value?.AsObject().Any(y=>y.Value?["running"].Boolean()==false && y.Value?["quarantined"].Boolean()!=true)==true)==true);
+                    var streams=nativeState["streams"] as JsonObject ?? new();
+                    bool retry=discover && graphError is null && ((nativeState["sourceErrors"] as JsonObject)?.Any(e=>streams[e.Key]?["capture"]?["quarantined"].Boolean()!=true)==true || streams.Any(x=>x.Value?.AsObject().Any(y=>y.Value?["running"].Boolean()==false && y.Value?["quarantined"].Boolean()!=true)==true));
                     await Synchronize(retry);await Poll();
                 }
                 catch { Kill();throw; }

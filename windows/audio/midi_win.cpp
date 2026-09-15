@@ -210,8 +210,9 @@ public:
   void read(float *, size_t) noexcept override {}
   void write(const float *, size_t) noexcept override {}
   void midi_read(MidiBatch &batch) noexcept override {
-    if (panic_.exchange(false))
-      batch.panic();
+    if (panic_.exchange(false)) {
+      batch.panic();TimedNote discarded;while(queue_.peek(discarded))queue_.pop();while(long_queue_.peek())long_queue_.pop();return;
+    }
     for (;;) {
       TimedNote short_note;
       bool has_short = queue_.peek(short_note);

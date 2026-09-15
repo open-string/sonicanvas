@@ -38,7 +38,10 @@ function Assert-Package([string]$Directory) {
 function Write-Current($value) {
     $temp=$current+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
     [IO.File]::WriteAllText($temp,($value | ConvertTo-Json))
-    if(Test-Path -LiteralPath $current) { [IO.File]::Replace($temp,$current,$null) } else { [IO.File]::Move($temp,$current) }
+    if(Test-Path -LiteralPath $current) {
+        $backup=$temp+'.backup'
+        try { [IO.File]::Replace($temp,$current,$backup) } finally { if(Test-Path -LiteralPath $backup) {Remove-Item -LiteralPath $backup -Force} }
+    } else { [IO.File]::Move($temp,$current) }
 }
 if($Action -eq 'Verify') { $info=Assert-Package ([IO.Path]::GetFullPath($Source)); @{ok=$true;version=$info.version} | ConvertTo-Json;return }
 # Updating an active version is safe because each version has its own directory.

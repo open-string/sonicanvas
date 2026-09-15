@@ -24,11 +24,13 @@ public:
     std::filesystem::remove_all(root_, ignored);
   }
   void begin_save() {
+    std::lock_guard guard(lock_);
     assets_ = Json::object();
     used_ = 0;
     error_.clear();
   }
   void check_error() const {
+    std::lock_guard guard(lock_);
     if (!error_.empty())
       throw std::runtime_error(error_);
   }
@@ -86,6 +88,7 @@ public:
     });
   }
   void restore(const Json &assets) {
+    std::lock_guard guard(lock_);
     if (!assets.is_object() || assets.size() > 128)
       throw std::runtime_error("invalid LV2 state asset manifest");
     size_t total = 0;
@@ -131,6 +134,7 @@ private:
     return result;
   }
   template <class F> char *protect(F action) noexcept {
+    std::lock_guard guard(lock_);
     try {
       const auto text = action();
       auto *copy = static_cast<char *>(std::malloc(text.size() + 1));
@@ -146,6 +150,7 @@ private:
       return nullptr;
     }
   }
+  mutable std::recursive_mutex lock_;
   static constexpr size_t limit = 768 * 1024;
   std::filesystem::path root_;
   Json assets_ = Json::object();

@@ -60,7 +60,7 @@ public sealed partial class RoutingEngine
                     spec["y"]=y;spec["origin"]="auto";nodes.Add(Model.Node(spec));added++;
                 }
             foreach(var node in nodes.OfType<JsonObject>().ToArray())
-                if(Model.Kind(node) is "input" or "device" or "application" or "soundcard" && !node["params"]?["pinned"].Flag()==true && !Wired(node) && !desired.ContainsKey(Model.NodeKey(node)) && !Hidden(Model.NodeKey(node)))
+                if(Model.Kind(node) is "input" or "device" or "application" or "soundcard" && node["params"]?["pinned"].Flag()!=true && !Wired(node) && !desired.ContainsKey(Model.NodeKey(node)) && !Hidden(Model.NodeKey(node)))
                 {nodes.Remove(node);removed++;}
         }
         return new JsonObject { ["added"]=added,["removed"]=removed };

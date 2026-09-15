@@ -11,6 +11,7 @@ Json midi_devices();
 Json app_route(const std::string &, const Json &);
 Json device_control(const std::string &, const Json &);
 Json ambient_levels();
+Json app_icon(const Json&);
 std::shared_ptr<GraphStream> make_midi(const GraphNode &, bool);
 std::shared_ptr<GraphStream> make_media_player(const GraphNode &node);
 namespace {
@@ -136,6 +137,7 @@ int run_native_core() {
         if (method == "core.processes")
           return audio_processes();
         if(method=="core.ambient")return ambient_levels();
+        if(method=="app.icon")return app_icon(params);
         throw std::runtime_error("unknown native method: " + method);
       },
       [&](const std::string &text) {

@@ -1,4 +1,4 @@
-# Sonicanvas Windows Preview 4 测试说明
+# Sonicanvas Windows Preview 5 测试说明
 
 ## 启动
 
@@ -8,7 +8,7 @@
 
 这是 Windows 音频预览构建，包含可独立测试的用户态应用和可选的内核驱动实验包。请按下面的步骤验证你的设备；编译与离线信号测试不代表已经验证你的声卡、权限或驱动环境。构建来源和验证环境记录在 `BUILD-INFO.json`。
 
-配置、录音与日志保存在 `%LOCALAPPDATA%\Sonicanvas.WindowsPreview`。退出窗口会停止音频核心并完成 WAV 文件头。再次打开会恢复配置。无需管理员权限。
+配置、录音与日志保存在 `%LOCALAPPDATA%\Sonicanvas.WindowsPreview`。关闭窗口会隐藏到托盘，音频继续运行。双击托盘图标恢复窗口；从托盘菜单或“文件 → 退出”结束应用，完成 WAV 文件头并恢复接管路由。再次打开会恢复配置。普通运行无需管理员权限。
 
 ## 建议按顺序测试
 
@@ -58,11 +58,11 @@
 3. 效果器测试：文件播放器 → 插件 → 录音机/耳机。改变参数、开关原生插件界面，再退出并重开应用，检查参数和音色恢复。
 4. 乐器测试：添加“键盘”和乐器插件，连接青色 MIDI 线；打开键盘弹奏并接好乐器的音频输出。音序器可以同样接到乐器；改变 BPM、步长、门长和各步音高，观察步进指示。
 5. 硬件测试：将实际 MIDI 键盘输入连接乐器；测试音符、延音踏板、弯音。将音序器连接实际 MIDI 输出设备，检查收音设备上的节奏。断开连线、静音、切换配置时，已按下的音不应持续悬挂。
-6. 测试 MIDI 设备拔出/重新插入；找不到设备时应显示错误，约 5 秒重试后恢复。此版支持 MIDI 1.0 短通道消息，不支持 SysEx，也尚未创建可供其他 DAW 选择的 Sonicanvas 虚拟 MIDI 输出端口。
+6. 测试 MIDI 设备拔出/重新插入；找不到设备时应显示错误，约 5 秒重试后恢复。支持短通道/系统消息及最大 64 KiB 的 SysEx7 消息。超出队列或单块容量时会显示丢弃计数并发送扫尾消息。
 
-CLAP 和 VST3 使用原生 Windows 编辑器；LV2 仅支持 Windows UI，GTK/X11 界面不可在这里打开，可用通用参数面板。LV2 支持 URID、音频/Control/Atom MIDI、Worker、块长 Options 和 POD 状态；需要文件资源路径保存等未提供扩展的插件会明确失败。macOS AU 或 macOS 插件二进制不能直接加载。
+CLAP 和 VST3 使用原生 Windows 编辑器；LV2 仅支持 Windows UI，GTK/X11 界面不可在这里打开，可用通用参数面板。LV2 支持 URID、音频/Control/Atom MIDI、Worker、块长 Options 和 POD 状态；现在支持 `mapPath` / `makePath` / `freePath`，资源随状态内嵌并在独立临时目录恢复。每实例最多 128 个文件、合计 768 KiB；较大采样库会明确拒绝保存状态，不能把它当作无限容量的采样器归档。macOS AU 或 macOS 插件二进制不能直接加载。
 
-自动化测试使用每种格式的实际测试 DLL，涵盖发声、参数、状态、延迟和窗口；仍需用你的实际插件验证兼容。实时插件在音频核心内运行，一个插件崩溃可能让音频核心重启并短暂中断全部音频。扫描隔离不等于实时处理隔离。
+自动化测试使用每种格式的实际测试 DLL，涵盖发声、参数、状态、延迟和窗口；仍需用你的实际插件验证兼容。每个实时插件使用独立进程。崩溃或单次处理超过 100 ms 会停止该实例、在节点显示错误，其他音轨继续运行；参数面板的“重新加载插件”用于显式重试。隔离用于限制故障影响，不是文件权限沙箱。卡死检测期间仍可能出现一次可听见的停顿。
 
 ### 7. 动态自研虚拟声卡（独立测试环境）
 
@@ -110,9 +110,53 @@ Windows 没有这里所需的稳定公开逐应用路由设置接口，本实现
 
 - **自有 WaveRT 驱动实验包位于 `driver/`**，包含 `.sys`、INF、测试签名 catalog 和公钥证书。普通启动不会自动安装驱动。安装和验收见 `driver/WINDOWS-DRIVER-TEST.txt`；它要求单独准备的 Windows x64 测试环境。本包没有 VB-CABLE 依赖。
 - 安装并成功加载自有驱动后，可测试“混音 → Sonicanvas Send → Sonicanvas Microphone → OBS”。这一驱动路径尚未经过真实 Windows 装载/音频验收；1–64 声道、多实例和界面管理已实现；真实设备验收仍未完成。
-- MIDI / 音序器、CLAP / VST3 / LV2 宿主和路径延迟补偿已接入；具体兼容范围见上文。AU 配置保留引用并提示替换，尚无完整等效插件替换流程。
-- 虚拟 MIDI 输出、SysEx、系统默认设备切换与恢复、长录音分段、完整休眠恢复、托盘与安装更新仍待对齐。原声接管和多设备漂移校正已实现，尚需实机验收。
-- 当前共享模式流使用 48 kHz float32，录音输出 48 kHz PCM16；WAV 接近 RIFF 4 GiB 上限时会明确停止并保留有效文件，不会无限长录制。
-- 应用尚无发布者代码签名；驱动只有测试签名，没有微软发行签名。程序不更改测试签名、安全启动或系统默认音频设备。
+- MIDI / 音序器、CLAP / VST3 / LV2 宿主和路径延迟补偿已接入；具体兼容范围见上文。导入 AU 配置后，可从节点右键菜单或参数面板选择“替换插件”：先预览保留/移除连线，再确认。新插件从默认参数开始，原引用和参数保存在 replacementBackup，可撤销或随配置导出。Block 中的 AU 可先解散 Block、替换，再重新保存 Block。
+- 虚拟 MIDI 输出依赖本机已启用的 Windows MIDI Services 虚拟设备传输。程序探测成功后才显示“Sonicanvas 虚拟输出”；没有服务时仍可使用 WinMM 硬件 MIDI、键盘、音序器和插件。参见下文的系统版本要求。
+- 当前共享模式流使用 48 kHz float32，录音输出 48 kHz PCM16；WAV 接近 RIFF 4 GiB 上限时会自动续写 `.part-2.wav`、`.part-3.wav` 等文件，跨文件样本连续，诊断包含完整 `files` 列表。已有同名文件不会覆盖；磁盘满或写入失败会停止录音并报告错误。
+- 应用尚无发布者代码签名；驱动只有测试签名，没有微软发行签名。程序不更改测试签名或安全启动。系统默认设备只在你明确点击设置默认设备时变更；每次设置会校验三种角色并在失败时尝试恢复仍属于本次操作的修改。
 
 这些暂缺项继续属于与 Mac 对齐的迁移目标；此预览版用于尽早验证 Windows 音频路径和交互。
+
+
+## Preview 5 新增验收步骤
+
+### 安装、升级与回退
+
+- 便携方式仍是解压后双击 `Sonicanvas.exe`。
+- 安装方式：运行 `installer\Install.cmd`，安装到 `%LOCALAPPDATA%\Programs\SonicanvasPreview`，创建开始菜单入口和当前用户卸载项。无需管理员权限，不自动安装驱动。
+- 从新包再次运行安装器即升级：先验证每个文件的 SHA-256，再复制完整新版本，最后原子切换版本指针。退出托盘中的旧应用后重新打开使用新版；原配置/录音目录保持不变。
+- 回退：`powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\SonicanvasPreview\Install-Sonicanvas.ps1" -Action Rollback`。该命令切回上一个版本，下一次启动生效。
+- 卸载：从 Windows“已安装的应用”移除，或运行同一脚本并使用 `-Action Uninstall`。先从托盘退出应用；卸载保留配置、录音、用户额外文件和独立驱动。驱动有自己的卸载流程。
+- 包哈希用于发现损坏，不能替代发布者代码签名；当前仍是未正式签名的预览应用。
+
+### 虚拟 MIDI 输出和 SysEx
+
+- 虚拟输出使用微软 [Windows MIDI Services Virtual Device API](https://microsoft.github.io/MIDI/kb/virtual-device-app/)，SDK 固定为官方 `inbox-dev-preview-8` / `0.99.75-devpreview.8`。这是系统服务的开发预览接口，要求匹配的 Windows 11 系统服务；仅安装本应用的 SDK DLL 不会给不支持的系统添加该服务。
+- 在“添加 → MIDI”看到虚拟输出后，将键盘/音序器接到它。其外部端口名为 `Sonicanvas <节点 ID 前缀>`；在另一 DAW 选择该 MIDI 输入并验证音符、踏板、弯音、SysEx 和停止扫尾。旧 WinMM 软件可能需要刷新端口或重启。
+- 端口随活动图中的节点建立、在释放时消失。它没有使用 VB-CABLE，也没有替换自研 WaveRT 音频驱动。
+- 诊断 API `/api/midi` 的 `virtualService` 给出系统可用性或失败原因。CI 的 UMP 编码检查和服务探测不等于跨 DAW 传递实测。
+- 可用 CLI 注入完整 MIDI 字节，例如 `sonicanvas-cli request POST /api/midi/send --json '{"nodeId":"KEYBOARD_ID","bytes":[240,125,1,247]}'`。在 PowerShell 使用该示例；nodeId 应是当前活动图的键盘节点 ID。
+
+### 休眠、自动节点与设备控制
+
+- 开始录音后让电脑睡眠，再唤醒。应用重建当前音频图、重新枚举设备，将仍存在的活动录音机续写到带 `-resumed-` 的新文件。检查睡眠前文件可播放、新文件正常收音，以及原声接管重新建立。
+- 没有接线/固定的自动应用与设备节点随活动会话出现和回收；有线或固定节点保留。手动删除自动节点后至少 60 秒内不会自动补回。
+- 在设备列表调节系统音量、静音、默认输入/输出；检查 Windows 音量混合器和录音设备实际变化。Windows 端点 ID 按完整字符串保存，不能按数字转换。
+- 环境电平来自 Windows 被动峰值表，不额外打开麦克风；图内电平仍来自实际样本的 RMS。诊断的 `measurement: peak` 标明这一差异。
+
+### 完整命令行入口
+
+`sonicanvas-cli.exe` 通过当前用户目录的 `endpoint.json` 发现正在运行的桌面实例，同时校验实例标识，避免误连旧端口。
+
+```powershell
+.\sonicanvas-cli.exe status
+.\sonicanvas-cli.exe devices
+.\sonicanvas-cli.exe profiles
+.\sonicanvas-cli.exe diagnostics
+.\sonicanvas-cli.exe request POST /api/profiles --json '{"name":"CLI profile"}'
+.\sonicanvas-cli.exe activate PROFILE_ID
+.\sonicanvas-cli.exe record start RECORDER_ID
+.\sonicanvas-cli.exe record stop RECORDER_ID
+```
+
+`request GET|POST|PATCH|DELETE /api/...` 覆盖图编辑、配置/Block 交换、插件、MIDI、录音与动态声卡 API；较大 JSON 可使用 `--file` 或 `--stdin`。`--home` 选择隔离实例；`--port` 明确指定本地端口。输出为 JSON，失败返回非零退出码。

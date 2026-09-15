@@ -18,7 +18,7 @@ try:
  with tempfile.TemporaryDirectory() as folder:
   graph={'id':'faults','nodes':[
    {'id':'keys','kind':'midi','channels':0,'ref':{'virtual':True}},
-   {'id':'fx','kind':'plugin','channels':2,'inChannels':2,'ref':{'format':'clap','pluginId':'org.sonicanvas.test.clap','path':str(fixture)},'params':{}},
+   {'id':'fx','kind':'plugin','channels':2,'inChannels':2,'ref':{'format':'clap','notes':True,'pluginId':'org.sonicanvas.test.clap','path':str(fixture)},'params':{}},
    {'id':'tone','kind':'tone','channels':2,'params':{'on':True}},
    {'id':'rec','kind':'recorder','channels':2,'inChannels':2}],
    'edges':[{'midi':True,'from':{'node':'keys','ch':0},'to':{'node':'fx','ch':0}}]+[{'from':{'node':'tone','ch':c},'to':{'node':'rec','ch':c}} for c in range(2)]}
