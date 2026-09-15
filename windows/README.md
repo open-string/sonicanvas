@@ -4,19 +4,31 @@
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。Windows 使用 **Sonicanvas 自有虚拟声卡驱动**。完整路线、排期和验收标准见 [迁移方案](../docs/windows-migration-plan.zh.md)。
 
-## 本次已实现的起点
+## Windows Preview 2
 
-| 模块 | 已有代码 | 当前验证结果 |
+首个完整用户态测试包包括 `Sonicanvas.exe`（WinForms / WebView2）、`.NET 10` 控制服务、C++ 原生音频核心、现有 Web 画布、运行时、许可文件和 SHA-256 清单。测试入口见 [Windows 测试说明](WINDOWS-TEST-GUIDE.md)，完整未完成项见 [功能对齐记录](parity.md)。
+
+| 模块 | 已实现 | 当前证据 |
 |---|---|---|
-| WASAPI 用户态程序 | 设备枚举、进程树捕获、输入设备捕获、输出设备回环、指定端点测试音 | LLVM-MinGW 交叉编译得到 Windows x64 EXE；尚未在 Windows 执行 |
-| 录音 | 独立写盘线程、预分配队列、PCM WAV、周期性文件头更新、Ctrl+C 收尾 | WAV 库在 macOS 的 ASan/UBSan 测试通过；Windows 线程与录音路径待测 |
-| 自有驱动传输核心 | 带绝对帧号的环形缓冲、独立读者、空洞/过期补零、流重置 | macOS ASan/UBSan 测试通过，含随机参考模型比对 |
-| WDK 接入 | 非分页内存、自旋锁包装、x64 MSBuild 静态库工程 | 工程已建立；本机无 WDK，尚未编译 |
-| 持续集成 | Linux 可移植测试、Windows MSVC 构建及 CLI 测试、手动 WDK 作业 | 工作流已编写；本次未推送或执行远程 CI |
+| 原生音频图 | 输入/应用/系统声音、tone、mixer、gain/LP/HP、Block 展开、监听、录音、电平 | ASan/UBSan 信号测试通过；真实 HTTP → C++ DSP → WAV 测试通过 |
+| WASAPI | 48 kHz 浮点共享流、声道绑定、独立采集/播放线程、起始预缓冲、错误与队列统计 | Windows x64 交叉编译；硬件采集与监听待 Windows 真机 |
+| 应用识别 | 音频会话枚举、同路径父进程归组、路径/PID/创建时间绑定、退出与重新绑定 | Windows 代码编译；真实应用捕获范围待测 |
+| 文件/录音 | Media Foundation 文件解码与循环、异步多声道 PCM16 WAV、周期性文件头更新、排空/失败保留 | WAV/队列/录音自动化信号验证；Windows 解码专项测试已加入 CI |
+| 控制和生命周期 | 图更新保留健康采集流、配置事务、HTTP/SSE、核心监督与重启、关闭时保存录音 | 32 个行为断言、HTTP/SSE、崩溃恢复端到端测试通过 |
+| Web / 桌面壳 | 原画布、Windows 快捷键与权限分支、文件选择、菜单、诊断导出 | 浏览器实际点击音源/录音机、自动连线、开始/停止及文件列表验证；Windows 壳交叉编译 |
+| 自有驱动 | 带时间戳的转送核心、WDK 非分页内存和自旋锁静态库接入 | 可移植转送测试通过；尚无可安装驱动 |
 
-**目前没有可安装的 Sonicanvas Windows 驱动。** WDK 工程的目标产物是 `SonicanvasTransport.lib`。WaveRT miniport、设备拓扑、INF、`.sys`、签名和安装程序属于下一阶段。
+**目前仍没有可安装的 Sonicanvas Windows 驱动。** WaveRT miniport、设备拓扑、INF、`.sys`、签名和安装流程仍须完成。此用户态测试包没有 VB-CABLE 依赖，也不安装第三方音频线缆。MIDI、第三方插件、原声接管和多设备漂移校正继续列在迁移目标内。
 
-控制面已新增 .NET 10 实现，原 Web 画布可通过该服务编辑 Profile、节点、声道连线及 Block，支持撤销/重做、导入导出、SSE 同步与配置持久化。当前启动页如实显示音频核离线；下一步接入常驻原生音频图。该状态仍属于开发构建，完整功能清单见 [功能对齐记录](parity.md)。
+### 生成测试包
+
+先按下文编译 `sc-audio-win.exe`，再执行：
+
+```powershell
+python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe
+```
+
+输出 `build/windows-preview/sonicanvas-windows-preview.2-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 
@@ -26,12 +38,12 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 dotnet build windows/control
 dotnet run --project windows/control-tests
 python3 windows/tests/control_http.py --dotnet dotnet --control windows/control/bin/Debug/net10.0/sonicanvasd.dll --web web
-dotnet windows/control/bin/Debug/net10.0/sonicanvasd.dll --home build/windows-control-state --web web --port 18439
+dotnet windows/control/bin/Debug/net10.0/sonicanvasd.dll --home build/windows-control-state --web web --port 18439 --native build/windows-x64/Release/sc-audio-win.exe
 ```
 
 开发页面为 `http://127.0.0.1:18439`，仅监听回环地址。默认正式配置位置为 `%LOCALAPPDATA%/Sonicanvas`，开发时显式使用隔离目录。每次修改先保存完整草稿再提交内存状态；存储失败不消耗撤销记录。配置目录通过文件锁防止两个服务实例同时写入。
 
-本次在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 构建/运行结果仍需另行记录。
+模型对照在 macOS 上完成：430 个 Mac/Windows 模型请求对比、358 个端口数量对比、32 个路由/历史/Block/持久化断言，以及实际 HTTP/SSE 集成测试。通过浏览器验证了原画布创建配置、任务模板创建录音节点和撤销。Windows 构建/运行结果仍需另行记录。
 
 ## 源码布局
 
@@ -58,7 +70,7 @@ ctest --test-dir build/windows-x64 -C Release --output-on-failure
 python windows/tests/cli_smoke.py build/windows-x64/Release/sc-audio-win.exe
 ```
 
-每一步成功后再执行下一步。用户态程序不需要 WDK，也不会安装驱动。MSVC 生成的开发产物可能需要匹配的 Visual C++ 运行库；安装器尚未处理该依赖。
+每一步成功后再执行下一步。用户态程序不需要 WDK，也不会安装驱动。MSVC 原生目标使用静态 CRT；桌面预览包附带 .NET 运行时，WebView2 Evergreen Runtime 由系统提供。
 
 进程捕获依赖 [微软 Application Loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)，官方示例要求系统 build 20348 或更高。此处选择 Windows 11 作为验证基线，暂不承诺 Windows 10 常见桌面版本。
 
@@ -74,9 +86,9 @@ $audio = '.\build\windows-x64\Release\sc-audio-win.exe'
 & $audio capture-output --seconds 10 --out '.\system-test.wav'
 ```
 
-把 `1234` 换成正在播放音频的应用进程 ID。默认包括它的子进程；`--exclude-tree` 则捕获该进程树之外的输出。进程捕获不会自动静音应用原来的播放，也尚未做应用身份绑定、浏览器多进程归组或 PID 变化后的自动恢复。
+把 `1234` 换成正在播放音频的应用进程 ID。默认包括它的子进程；`--exclude-tree` 则捕获该进程树之外的输出。CLI 进程捕获不会自动静音应用原来的播放。常驻音频图已实现路径/创建时间绑定、同路径进程树归组和约 5 秒间隔的故障重试，仍需真机验证。
 
-`capture-input` / `capture-output` 可以传入 `--endpoint '完整 ID'`；省略时使用系统当前默认端点，仅在启动时解析。设备移除、权限拒绝、格式不支持会报告失败，尚未自动重连。
+`capture-input` / `capture-output` 可以传入 `--endpoint '完整 ID'`；省略时使用系统当前默认端点，仅在启动时解析。CLI 在设备移除、权限拒绝、格式不支持时报告失败；常驻图由控制服务重试失败流。
 
 向明确选中的播放设备发送低电平测试音：
 

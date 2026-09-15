@@ -7,21 +7,21 @@
 | 能力 | Mac 真源 | Windows 当前证据 | 尚需完成 |
 |---|---|---|---|
 | Profile / 节点 / 声道端口 | `Model.swift`、`Engine.swift` | C# 模型通过 430 个创建请求和 358 个端口数对照 | 持续增加完整交互契约用例 |
-| 连线、静音、防环、声道裁剪 | `Engine.swift` | 控制层行为测试通过 | 音频图实际信号验证 |
+| 连线、静音、防环、声道裁剪 | `Engine.swift` | 控制层及音频图实际信号测试通过 | Windows 声卡信号验证 |
 | 撤销/重做、配置保存 | `Engine.swift`、`Store.swift` | 内存事务、原子替换、错误回滚、文件锁测试 | Windows 文件锁及异常断电验证 |
-| Profile 交换、Block 库、实例/解散 | `Engine.swift`、`AudioCore.swift` | 自包含实例、端口派生、外部连线重接测试 | DSP 编译时展开、插件状态交换、更多异常导入用例 |
-| 原 Web 画布、主题、中英、快捷键 | `web/` | C# HTTP/SSE 承载现有页面；浏览器创建/撤销已验证 | Windows 快捷键文字、多选、原生文件选择、WebView2 壳 |
-| 输入/输出设备与单应用捕获 | `sc-audio.swift`、`Physical.swift` | WASAPI CLI x64 交叉编译 | 实时图接入、格式、多声道、应用身份、Windows 真机 |
-| 系统音频与原声接管 | `ApiServer.swift`、`AudioCore.swift` | 端点回环 CLI 代码 | 系统默认路由的设置/恢复、自有入口、反馈防护 |
-| tone / mixer / gain / LP / HP | `sc-audio.swift` | 控制参数已移植 | 原生 DSP、实时参数、监听与电平 |
-| WAV / 文件播放 / 分轨录音 | `sc-audio.swift` | 双声道 WAV 库测试、WASAPI CLI 写盘 | 图内录音、长录音、文件播放/循环、故障恢复 |
+| Profile 交换、Block 库、实例/解散 | `Engine.swift`、`AudioCore.swift` | 自包含实例、端口派生、外部连线重接、DSP 展开与实际信号测试 | 插件状态交换、更多异常导入用例 |
+| 原 Web 画布、主题、中英、快捷键 | `web/` | 原画布的创建、自动连线、播放、录音保存已验证；Windows 快捷键及 WebView2 壳代码 | Windows 原生窗口/菜单/文件选择真机验收 |
+| 输入/输出设备与单应用捕获 | `sc-audio.swift`、`Physical.swift` | WASAPI 常驻图、通道绑定、音频会话/进程身份、归组、重试；x64 交叉编译 | Windows 真实采集与格式兼容 |
+| 系统音频与原声接管 | `ApiServer.swift`、`AudioCore.swift` | 常驻系统捕获排除自身进程树；Windows 模板接入录音机 | 原声接管、系统默认路由设置/恢复、自有入口、真机反馈防护 |
+| tone / mixer / gain / LP / HP | `sc-audio.swift` | 原生 DSP、参数平滑、监听接口、电平；信号测试通过 | Windows 监听真机验收 |
+| WAV / 文件播放 / 分轨录音 | `sc-audio.swift` | 多声道 WAV、图内录音、保存/崩溃恢复测试；Media Foundation 播放/循环代码 | Windows 解码和播放、长录音分段、磁盘满实测 |
 | MIDI 输入/键盘/输出/音序器 | `sc-audio.swift` | 配置模型与 MIDI 连线规则 | Windows MIDI 后端、设备热插拔、步进/调度 |
 | CLAP / VST3 / LV2 | `plugin_host.swift` 等 | 引用和参数模型已保留 | Windows 插件加载、扫描隔离、编辑器、状态、延迟补偿 |
 | AU 导入 | `au_host.swift` | 导入保留节点并给出替换提示 | Windows 无法加载 macOS AU 二进制；需在产品中完成显式重绑定与等效插件工作流，不能静默丢弃或伪称执行 |
-| 自动生命周期、设备恢复、环境电平 | `AutoLife.swift`、`AudioCore.swift` | 尚未接入 | 进程重启/PID 复用、插拔、休眠、客户端事件 |
+| 自动生命周期、设备恢复、环境电平 | `AutoLife.swift`、`AudioCore.swift` | 核心崩溃自动重启已测；进程重启/PID 身份和设备重试代码 | 自动节点生命周期、休眠、环境电平、Windows 插拔/应用重启实测 |
 | 自有虚拟声卡 | `virtual-audio.c`、`Driver.swift` | 自有转送核心测试；WDK 静态库工程 | WaveRT、统一时钟、固定端点、动态实例、声道/名称修改、Driver Verifier |
-| 原生壳、菜单、CLI、诊断 | `sonicanvas-app.swift`、CLI、`Daemon.swift` | 控制服务器与底层音频 CLI | WebView2、托盘/菜单、文件对话框、生命周期、完整 CLI |
-| 打包/安装/升级/卸载/签名 | 构建脚本、驱动安装器 | CI 配置已加入 | Windows x64 包、真实安装与卸载、代码签名、驱动签名/HVCI |
+| 原生壳、菜单、CLI、诊断 | `sonicanvas-app.swift`、CLI、`Daemon.swift` | WebView2、菜单、文件对话框、退出收尾、诊断导出和底层音频 CLI | Windows 原生 UI 验收、托盘、完整 CLI |
+| 打包/安装/升级/卸载/签名 | 构建脚本、驱动安装器 | 自包含 Windows x64 ZIP、逐文件哈希、许可收集、CI 打包 | Windows 真机启动、安装与卸载、代码签名、驱动签名/HVCI |
 
 ## 首个交给用户测试的版本门槛
 
@@ -35,3 +35,11 @@
 ## 完整目标的额外门槛
 
 上述所有能力完成各自实际运行验证；包含自有驱动、多声卡、插件、MIDI、长录音、重连、安装更新卸载及系统兼容。测试通过的算法、交叉编译或静态配置不能替代 Windows 原生行为证据。
+
+## Preview 2 本地验证记录
+
+- 2026-09-15：C++ ASan/UBSan 4 组测试通过（传输、WAV、并发队列、DSP 图）。
+- HTTP → 常驻 C++ DSP → WAV 通过：双声道、增益自动化、无效编辑回滚、核心被杀后重启、删除录音节点时收尾。
+- 浏览器实际添加信号发生器与录音机、自动连接两声道、播放、录制、停止、最近录音列表通过；文件位于隔离测试目录。
+- Windows x64 原生音频程序与 WebView2 壳交叉编译成功，自包含 ZIP 内容逐一校验。
+- 这些证据不包含 WASAPI 真机音频、Windows 原生窗口或 WDK 验证。CI 中新增 Windows Media Foundation / 44.1 kHz 转换及完整包构建，以远程运行结果为准。

@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace Sonicanvas.Shell;
+internal static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        using var singleton=new Mutex(true,"Local\\Sonicanvas.WindowsPreview",out bool created);
+        if(!created) { MessageBox.Show("Sonicanvas Windows Preview 已在运行。","Sonicanvas");return; }
+        Application.Run(new StudioWindow());
+    }
+}
+internal sealed class StudioWindow : Form
+{
+    private readonly WebView2 browser=new() { Dock=DockStyle.Fill };
+    private readonly Label loading=new() { Dock=DockStyle.Fill,Text="正在启动 Sonicanvas…",TextAlign=ContentAlignment.MiddleCenter };
+    private readonly HttpClient http=new() { Timeout=TimeSpan.FromSeconds(5) };
+    private readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sonicanvas.WindowsPreview");
+    private readonly string token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private Process? daemon;
+    private Uri? origin;
+    private bool closing,finished;
+    private StreamWriter? log;
+    private readonly SemaphoreSlim logGate=new(1);
+    public StudioWindow()
+    {
+        Text="Sonicanvas · Windows Preview";ClientSize=new Size(1280,800);MinimumSize=new Size(860,560);StartPosition=FormStartPosition.CenterScreen;
+        Controls.Add(browser);Controls.Add(loading);
+        var menu=new MenuStrip();
+        var file=new ToolStripMenuItem("文件(&F)");
+        Add(file,"新建配置","new-profile",Keys.Control|Keys.N);Add(file,"导入配置","import-profile");Add(file,"导出配置","export-profile");
+        file.DropDownItems.Add(new ToolStripSeparator());file.DropDownItems.Add("退出",null,(_,_)=>Close());
+        var edit=new ToolStripMenuItem("编辑(&E)");Add(edit,"撤销","undo",Keys.Control|Keys.Z);Add(edit,"重做","redo",Keys.Control|Keys.Shift|Keys.Z);
+        var view=new ToolStripMenuItem("视图(&V)");Add(view,"适配窗口","zoom-fit",Keys.Control|Keys.D1);Add(view,"快捷键","shortcuts");Add(view,"设置","settings");
+        var help=new ToolStripMenuItem("帮助(&H)");help.DropDownItems.Add("保存诊断报告…",null,async(_,_)=>await SaveDiagnostics());
+        help.DropDownItems.Add("测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"WINDOWS-TEST-GUIDE.md")));
+        menu.Items.AddRange([file,edit,view,help]);MainMenuStrip=menu;Controls.Add(menu);
+        Shown+=async(_,_)=>await Start();
+        FormClosing+=async(_,e)=> { if(finished)return;e.Cancel=true;if(closing)return;closing=true;await Stop();finished=true;Close(); };
+    }
+    private void Add(ToolStripMenuItem parent,string label,string command,Keys shortcut=Keys.None)
+    {
+        var item=new ToolStripMenuItem(label) { ShortcutKeys=shortcut };
+        item.Click+=async(_,_)=> { if(browser.CoreWebView2 is not null)await browser.ExecuteScriptAsync($"window.__shellCommand?.({JsonSerializer.Serialize(command)})"); };parent.DropDownItems.Add(item);
+    }
+    private async Task Start()
+    {
+        try
+        {
+            Directory.CreateDirectory(home);Directory.CreateDirectory(Path.Combine(home,"logs"));
+            log=new StreamWriter(Path.Combine(home,"logs",$"shell-{DateTime.Now:yyyyMMdd-HHmmss}.log"),append:false,Encoding.UTF8) { AutoFlush=true };
+            var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();
+            origin=new Uri($"http://127.0.0.1:{port}");
+            var start=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"sonicanvasd.exe")) { UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=AppContext.BaseDirectory };
+            foreach(string value in new[] { "--home",home,"--web",Path.Combine(AppContext.BaseDirectory,"web"),"--native",Path.Combine(AppContext.BaseDirectory,"sc-audio-win.exe"),"--port",port.ToString() })start.ArgumentList.Add(value);
+            start.Environment["SONICANVAS_SHUTDOWN_TOKEN"]=token;
+            daemon=Process.Start(start) ?? throw new IOException("控制服务未能启动");
+            _=Pump(daemon.StandardOutput);_=Pump(daemon.StandardError);
+            bool ready=false;
+            for(int i=0;i<150 && !closing;++i)
+            {
+                if(daemon.HasExited)throw new IOException("控制服务退出，请查看本地 logs 目录");
+                try
+                {
+                    var health=JsonNode.Parse(await http.GetStringAsync(new Uri(origin,"/api/health")));
+                    if(health?["data"]?["instanceId"]?.GetValue<string>()!=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))))throw new InvalidOperationException("端口被其他服务占用");
+                    ready=true;break;
+                }
+                catch(HttpRequestException) { await Task.Delay(100); }
+            }
+            if(closing)return;
+            if(!ready)throw new IOException("等待控制服务超时");
+            var environment=await CoreWebView2Environment.CreateAsync(null,Path.Combine(home,"WebView2"));
+            await browser.EnsureCoreWebView2Async(environment);
+            browser.CoreWebView2.Settings.AreDefaultContextMenusEnabled=false;
+            browser.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled=false;
+            browser.CoreWebView2.NavigationStarting+=(_,e)=> { if(!Trusted(e.Uri))e.Cancel=true; };
+            browser.CoreWebView2.NewWindowRequested+=(_,e)=> { e.Handled=true; /* External content cannot access the local shell bridge. */ };
+            browser.CoreWebView2.WebMessageReceived+=(_,e)=>Receive(e);
+            browser.CoreWebView2.DownloadStarting+=(_,e)=>
+            {
+                // Blob profile exports use the native Save dialog supplied by WebView2.
+                if(!Trusted(browser.Source?.AbsoluteUri))e.Cancel=true;
+            };
+            browser.CoreWebView2.Navigate(origin.AbsoluteUri);loading.Visible=false;
+        }
+        catch(Exception e)
+        {
+            loading.Text=e is WebView2RuntimeNotFoundException ? "需要 Microsoft Edge WebView2 Runtime。请通过微软官方下载并安装后重启。\nhttps://developer.microsoft.com/microsoft-edge/webview2/" : "启动失败："+e.Message;
+            if(log is not null)await log.WriteLineAsync(e.ToString());
+        }
+    }
+    private bool Trusted(string? url)=>Uri.TryCreate(url,UriKind.Absolute,out var parsed) && origin is not null && parsed.Scheme==origin.Scheme && parsed.Authority==origin.Authority;
+    private void Receive(CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if(!Trusted(e.Source))return;
+        try
+        {
+            var request=JsonNode.Parse(e.WebMessageAsJson);string? id=request?["id"]?.GetValue<string>();
+            if(id is null || id.Length>100 || request?["command"]?.GetValue<string>()!="pick-audio")return;
+            using var dialog=new OpenFileDialog { Title="选择音频文件",Filter="音频文件|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.wma|所有文件|*.*",CheckFileExists=true,Multiselect=false };
+            JsonObject? result=null;
+            if(dialog.ShowDialog(this)==DialogResult.OK)result=new() { ["file"]=dialog.FileName,["name"]=Path.GetFileName(dialog.FileName) };
+            browser.CoreWebView2.PostWebMessageAsJson(new JsonObject { ["id"]=id,["result"]=result }.ToJsonString());
+        }
+        catch(JsonException) { }
+        catch(InvalidOperationException) { }
+    }
+    private async Task Pump(StreamReader reader)
+    {
+        try
+        {
+            while(await reader.ReadLineAsync() is {} line)
+            {
+                await logGate.WaitAsync();try { if(log is not null)await log.WriteLineAsync(line); }finally { logGate.Release(); }
+            }
+        }
+        catch(Exception e) when(e is IOException or ObjectDisposedException or InvalidOperationException) { }
+    }
+    private async Task SaveDiagnostics()
+    {
+        if(origin is null)return;
+        using var dialog=new SaveFileDialog { FileName=$"sonicanvas-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.json",Filter="JSON|*.json" };
+        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+        try { await File.WriteAllTextAsync(dialog.FileName,await http.GetStringAsync(new Uri(origin,"/api/diagnostics")),new UTF8Encoding(false)); }
+        catch(Exception e) when(e is IOException or HttpRequestException or TaskCanceledException) { MessageBox.Show(this,e.Message,"无法保存诊断报告"); }
+    }
+    private static void OpenLocal(string path) { if(File.Exists(path))Process.Start(new ProcessStartInfo(path) { UseShellExecute=true })?.Dispose(); }
+    private async Task Stop()
+    {
+        loading.Text="正在停止音频并保存录音…";loading.Visible=true;loading.BringToFront();
+        if(daemon is not null && !daemon.HasExited)
+        {
+            try
+            {
+                using var request=new HttpRequestMessage(HttpMethod.Post,new Uri(origin!,"/api/shell/shutdown"));request.Headers.Add("X-Sonicanvas-Shell",token);
+                using var response=await http.SendAsync(request);
+                await daemon.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            catch(Exception e) when(e is HttpRequestException or TaskCanceledException or TimeoutException or InvalidOperationException)
+            { try { if(!daemon.HasExited)daemon.Kill(entireProcessTree:true); }catch(InvalidOperationException) {} }
+        }
+        browser.Dispose();daemon?.Dispose();http.Dispose();
+        await logGate.WaitAsync();try { if(log is not null)await log.DisposeAsync();log=null; }finally { logGate.Release(); }
+    }
+}

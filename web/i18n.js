@@ -1211,10 +1211,17 @@ export function setLang(l) {
   lang = DICTS[l] ? l : 'zh';
 }
 export const getLang = () => lang;
+let platform = /Windows/.test(globalThis.navigator?.userAgent || '') ? 'windows' : 'macos';
+export function setPlatform(value) { if (value) platform = value; }
+const windowsText = {
+  zh: { 'windows.pluginsPending': '此 Windows 预览版暂未开放第三方插件；上方内置音源、处理器和 Block 可用。', 'windows.midiPending': 'MIDI 与音序器正在迁移，此预览版尚未开放。', 'tpl.sys.desc': '录制系统播放的声音，排除 Sonicanvas 自身的监听输出。', 'toast.sysReady': '系统声音已连接录音机，点击 REC 开始录制', 'windows.systemStep1': '自动连接系统声音与录音机', 'windows.systemStep2': '点击 REC 开始录制', 'windows.permissionHint': '应用声音使用 Windows 回环捕获。麦克风如无信号，请在隐私设置中允许桌面应用访问麦克风。', 'settings.permsHint': 'Windows 权限和设备错误会在开始采集后显示。', 'rec.reveal': '在文件资源管理器中显示', 'sc.driverMissing': '此预览版尚未包含可安装的 Sonicanvas 自有虚拟声卡驱动', 'player.pickTimeout': '文件选择已超时，请重新打开' },
+  en: { 'windows.pluginsPending': 'Third-party plugins are not available in this Windows preview. Built-in processors, sources and Blocks are available above.', 'windows.midiPending': 'MIDI and the sequencer are not available in this Windows preview yet.', 'tpl.sys.desc': 'Record system playback, excluding Sonicanvas monitoring output.', 'toast.sysReady': 'System playback is connected; click REC to record', 'windows.systemStep1': 'Connect system playback to a recorder', 'windows.systemStep2': 'Click REC to start recording', 'windows.permissionHint': 'App audio uses Windows loopback capture. For microphone access, allow desktop apps in Windows privacy settings.', 'settings.permsHint': 'Windows reports device and permission failures when capture starts.', 'rec.reveal': 'Show in File Explorer', 'sc.driverMissing': 'This preview does not yet include an installable Sonicanvas virtual audio driver', 'player.pickTimeout': 'File selection timed out; open it again' },
+};
 
 /** 取词：{xxx} 插值；缺失时回退 zh，再回退 key 本身（便于发现漏翻）。 */
 export function t(key, params) {
-  const s = DICTS[lang][key] ?? zh[key] ?? key;
+  let s = (platform === 'windows' ? windowsText[lang]?.[key] : undefined) ?? DICTS[lang][key] ?? zh[key] ?? key;
+  if (platform === 'windows') s = s.replaceAll('⇧⌘', 'Ctrl+Shift+').replaceAll('⌘', 'Ctrl+').replaceAll('⌥', 'Alt+');
   if (!params) return s;
   return s.replace(/\{(\w+)\}/g, (_, k) => (params[k] === undefined || params[k] === null ? '' : String(params[k])));
 }

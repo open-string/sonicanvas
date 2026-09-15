@@ -1,0 +1,120 @@
+"""Real HTTP -> native graph protocol -> DSP -> disk WAV acceptance test.
+
+The graph-lab binary runs production DSP and writer code. It cannot simulate a
+Windows device or app session; this test proves neither WASAPI nor a driver.
+"""
+import argparse
+import array
+import http.client
+import json
+import math
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+import wave
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--dotnet', required=True)
+p.add_argument('--control', required=True)
+p.add_argument('--native', required=True)
+p.add_argument('--web', required=True)
+a = p.parse_args()
+with socket.socket() as s:
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+
+
+def api(method, path, body=None, expect=200):
+    c = http.client.HTTPConnection('127.0.0.1', port, timeout=40)
+    try:
+        c.request(method, '/api/' + path, json.dumps(body) if body is not None else None,
+                  {'Content-Type': 'application/json'})
+        r = c.getresponse()
+        data = json.loads(r.read())
+        assert r.status in (expect, 201), (r.status, data)
+        return data.get('data', data)
+    finally:
+        c.close()
+
+
+def wait_for(predicate, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if result := predicate():
+                return result
+        except (ConnectionError, OSError):
+            pass
+        time.sleep(.05)
+    raise AssertionError('timed out')
+
+
+with tempfile.TemporaryDirectory(prefix='sonicanvas-audio-') as home:
+    with open(Path(home) / 'server.log', 'w+') as log:
+        proc = subprocess.Popen([a.dotnet, str(Path(a.control).resolve()), '--home', home,
+                                 '--web', str(Path(a.web).resolve()), '--native', str(Path(a.native).resolve()),
+                                 '--port', str(port)], stdout=log, stderr=log)
+        try:
+            wait_for(lambda: api('GET', 'hardware').get('ready'))
+            profile = api('POST', 'profiles', {'name': '真实 DSP 验收'})['id']
+            prefix = f'profiles/{profile}/'
+            tone = api('POST', prefix + 'nodes', {'kind': 'tone', 'on': True, 'amp': .2, 'freq': 440})['id']
+            filt = api('POST', prefix + 'nodes', {'kind': 'filter', 'filterType': 'gain', 'volume': .5})['id']
+            rec = api('POST', prefix + 'nodes', {'kind': 'recorder', 'inChannels': 2})['id']
+            for channel in range(2):
+                for source, target in [(tone, filt), (filt, rec)]:
+                    api('POST', prefix + 'edges', {'from': {'node': source, 'ch': channel}, 'to': {'node': target, 'ch': channel}})
+            api('POST', prefix + 'activate')
+            wait_for(lambda: api('GET', 'diagnostics')['native'].get('levels', {}).get(profile, {}).get('nodes', {}).get(filt, {}).get('out', 0) > .05)
+            started = api('POST', 'record/start', {'nodeId': rec})
+            time.sleep(.7)
+            api('PATCH', prefix + 'nodes/' + filt, {'volume': .25})
+            time.sleep(.5)
+            # An invalid graph edit must not interrupt recording or mutate state.
+            before = api('GET', 'profiles')
+            api('POST', prefix + 'edges', {'from': {'node': filt, 'ch': 0}, 'to': {'node': tone, 'ch': 0}}, expect=400)
+            assert api('GET', 'profiles') == before
+            stopped = api('POST', 'record/stop', {'nodeId': rec})['wav']
+            assert stopped['file'] == started['file'] and not stopped['error'], stopped
+            with wave.open(stopped['file'], 'rb') as wav:
+                assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (48000, 2, 2)
+                frames = wav.getnframes()
+                samples = array.array('h', wav.readframes(frames))
+            assert 48000 <= frames <= 100000, frames
+            left, right = samples[::2], samples[1::2]
+            assert left == right, 'channel routing is not identical'
+            rms = lambda segment: math.sqrt(sum((x/32768)**2 for x in segment) / len(segment))
+            assert abs(rms(left[4800:19200]) - .1 / math.sqrt(2)) < .002
+            assert abs(rms(left[-14400:]) - .05 / math.sqrt(2)) < .002
+            assert max(abs(x) for x in left) < 4000
+            assert api('GET', 'record/status') == []
+            assert any(f['file'] == stopped['file'] for f in api('GET', 'record/files'))
+            # Core failure is visible, then supervision restores the same graph.
+            old_pid = api('GET', 'hardware')['processId']
+            if __import__('os').name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(old_pid), '/F'], check=True, stdout=subprocess.DEVNULL)
+            else:
+                __import__('os').kill(old_pid, 9)
+            wait_for(lambda: api('GET', 'hardware').get('ready') and api('GET', 'hardware').get('processId') != old_pid)
+            wait_for(lambda: api('GET', 'diagnostics')['native'].get('levels', {}).get(profile, {}).get('nodes', {}).get(filt, {}).get('out', 0) > .02)
+            # Removing an active recorder finalizes the WAV on the control thread.
+            second = api('POST', 'record/start', {'nodeId': rec})
+            time.sleep(.15)
+            api('DELETE', prefix + 'nodes/' + rec)
+            wait_for(lambda: api('GET', 'record/status') == [])
+            with wave.open(second['file'], 'rb') as wav:
+                assert wav.getnframes() > 0
+            print(f'PASS HTTP/native DSP: {frames} stereo frames, gain automation, WAV integrity, invalid-edit rollback, crash restart, recorder-removal finalization')
+        except BaseException:
+            log.seek(0)
+            print(log.read()[-12000:])
+            raise
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()

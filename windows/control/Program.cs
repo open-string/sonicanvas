@@ -33,8 +33,8 @@ if(args.Length==1 && args[0]=="--contract")
 var options=new Dictionary<string,string>();
 for(int i=0;i<args.Length;i++)
 {
-    if(args[i]=="--help") { Console.WriteLine("sonicanvasd --home DIR --web DIR [--port 18439]\nWindows control plane; --contract reads model requests from stdin.");return; }
-    if(args[i] is not ("--home" or "--web" or "--port") || i+1>=args.Length || !options.TryAdd(args[i],args[++i]))throw new ArgumentException("unknown, duplicate or incomplete option");
+    if(args[i]=="--help") { Console.WriteLine("sonicanvasd --home DIR --web DIR [--port 18439] [--native EXE]\nWindows control plane; --contract reads model requests from stdin.");return; }
+    if(args[i] is not ("--home" or "--web" or "--port" or "--native") || i+1>=args.Length || !options.TryAdd(args[i],args[++i]))throw new ArgumentException("unknown, duplicate or incomplete option");
 }
 int port=options.TryGetValue("--port",out var portText) && int.TryParse(portText,out var parsed) ? parsed : 18439;
 if(port<1024 || port>65535)throw new ArgumentException("port must be 1024..65535");
@@ -43,7 +43,11 @@ string web=Path.GetFullPath(options.GetValueOrDefault("--web") ?? Path.Combine(A
 if(!File.Exists(Path.Combine(web,"index.html")))throw new ArgumentException("web directory must contain index.html");
 using var routing=new RoutingEngine(home);
 var events=new EventHub();routing.Changed+=snapshot=>events.Publish("profiles",snapshot);
+string native=options.GetValueOrDefault("--native") ?? Path.Combine(AppContext.BaseDirectory,"sc-audio-win.exe");
+await using var audio=new NativeAudio(routing,events,home,native);
+audio.Start();
 var builder=WebApplication.CreateBuilder();
+builder.Logging.AddFilter("Microsoft.AspNetCore",LogLevel.Warning);
 builder.WebHost.ConfigureKestrel(k=> { k.Listen(IPAddress.Loopback,port);k.Limits.MaxRequestBodySize=4*1024*1024; });
 var app=builder.Build();
 app.Use(async (context,next)=>
@@ -57,6 +61,7 @@ app.Use(async (context,next)=>
             (!Uri.TryCreate(origin.ToString(),UriKind.Absolute,out var uri) || uri.Scheme!="http" || uri.Authority!=host.Value))
         { context.Response.StatusCode=403;await context.Response.WriteAsJsonAsync(new { ok=false,error="invalid Origin" });return; }
         context.Response.Headers["X-Content-Type-Options"]="nosniff";
+        context.Response.Headers.CacheControl="no-store";
         context.Response.Headers["X-Frame-Options"]="DENY";
         await next(context);
     }
@@ -71,8 +76,15 @@ static IResult Ok(JsonNode? data,int status=200)=>Results.Json(new JsonObject { 
 static async Task<JsonObject> Body(HttpRequest request)=>request.ContentLength==0 ? new() : (await JsonNode.ParseAsync(request.Body,cancellationToken:request.HttpContext.RequestAborted)).Object();
 static IResult Unavailable(string capability)=>Results.Json(new { ok=false,error=$"Windows {capability} is not implemented in this build",code="CAPABILITY_UNAVAILABLE" },statusCode:501);
 
-app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["version"]=3,["appVersion"]="1.1.0-windows-dev",["platform"]="windows",["hardware"]=false,["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
-app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=false,["virtualDeviceCreate"]=false,["pluginFormats"]=new JsonArray() }));
+app.MapPost("/api/shell/shutdown",(HttpContext context)=>
+{
+    string? token=Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN");
+    if(string.IsNullOrEmpty(token) || context.Request.Headers["X-Sonicanvas-Shell"].ToString()!=token)return Results.StatusCode(403);
+    context.Response.OnCompleted(()=> { app.Lifetime.StopApplication();return Task.CompletedTask; });
+    return Ok(new JsonObject { ["stopping"]=true });
+});
+app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? ""))),["version"]=3,["appVersion"]="1.1.0-windows-preview.2",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
+app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=false,["pluginFormats"]=new JsonArray() }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
 app.MapPost("/api/profiles",async (HttpRequest r)=>Ok(routing.AddProfile(await Body(r)),201));
 app.MapGet("/api/profiles/{id}",(string id)=>Ok(routing.GetProfile(id)));
@@ -84,7 +96,7 @@ app.MapGet("/api/profiles/{id}/export",(string id)=>
     var p=routing.GetProfile(id);return Results.Json(new JsonObject { ["app"]="sonicanvas",["exportedAt"]=DateTimeOffset.UtcNow.ToString("O"),["profile"]=J.Obj(("name",p["name"]),("nodes",p["nodes"]),("edges",p["edges"])) });
 });
 app.MapPost("/api/profiles/import",async (HttpRequest r)=> { var b=await Body(r);return Ok(routing.ImportProfile((b["profile"] ?? b).Object()),201); });
-app.MapPost("/api/profiles/{id}/nodes",async (string id,HttpRequest r)=>Ok(routing.AddNode(id,await Body(r)),201));
+app.MapPost("/api/profiles/{id}/nodes",async (string id,HttpRequest r)=>Ok(routing.AddNode(id,audio.BindNode(await Body(r))),201));
 app.MapPatch("/api/profiles/{id}/nodes/{node}",async (string id,string node,HttpRequest r)=>Ok(routing.UpdateNode(id,node,await Body(r))));
 app.MapDelete("/api/profiles/{id}/nodes/{node}",(string id,string node)=>Ok(routing.RemoveNode(id,node)));
 app.MapPost("/api/profiles/{id}/nodes/{node}/dissolve",(string id,string node)=>Ok(routing.DissolveBlock(id,node)));
@@ -105,18 +117,49 @@ app.MapPost("/api/blocks/import",async (HttpRequest r)=> { var b=await Body(r);r
 app.MapDelete("/api/blocks/{id}",(string id)=>Ok(routing.RemoveBlock(id)));
 app.MapGet("/api/preferences",()=>Ok(routing.Preferences()));
 app.MapPut("/api/preferences",async (HttpRequest r)=> { var p=routing.UpdatePreferences(await Body(r));events.Publish("preferences",p);return Ok(p); });
-app.MapGet("/api/events",(HttpContext c)=>events.Connect(c,routing));
-app.MapGet("/api/events/log",()=>Ok(new JsonObject { ["events"]=new JsonArray() }));
+app.MapGet("/api/events",(HttpContext c)=>events.Connect(c,routing,app.Lifetime.ApplicationStopping));
+app.MapGet("/api/events/log",()=>Ok(new JsonObject { ["events"]=audio.Logs }));
 app.MapPost("/api/log",async (HttpRequest r)=> { var b=await Body(r);app.Logger.LogInformation("GUI: {Message}",b["message"].Text());return Ok(new JsonObject { ["logged"]=true }); });
-// Explicit discovery state while the native graph protocol is being integrated.
-app.MapGet("/api/physical",()=>Ok(new JsonObject { ["inputs"]=new JsonArray(),["outputs"]=new JsonArray(),["cards"]=new JsonArray() }));
-app.MapGet("/api/apps",()=>Ok(new JsonArray()));
-app.MapGet("/api/hardware",()=>Ok(new JsonObject { ["started"]=false,["ready"]=false,["error"]="Windows native graph integration pending" }));
-app.MapGet("/api/system-audio",()=>Ok(new JsonObject { ["active"]=false }));
-app.MapGet("/api/permissions",()=>Ok(new JsonObject { ["available"]=false,["platform"]="windows" }));
+app.MapGet("/api/physical",()=>Ok(audio.Physical));
+app.MapGet("/api/apps",()=>Ok(audio.Apps));
+app.MapGet("/api/hardware",()=>Ok(audio.Hardware));
+app.MapGet("/api/diagnostics",()=>Ok(audio.Diagnostics));
+app.MapGet("/api/system-audio",()=>Ok(new JsonObject { ["active"]=routing.ActiveProfile()?["nodes"].Array().Any(n=>n?["kind"].Text()=="system") ?? false }));
+app.MapPost("/api/system-audio",async (HttpRequest request)=>
+{
+    var body=await Body(request);string id=J.Required(body["profileId"] ?? routing.ActiveProfile()?["id"],"profileId is required");
+    if(body["action"].Text()=="off")return Ok(routing.UpdateProfile(id,new JsonObject { ["active"]=false }));
+    if(body["action"].Text()!="on")throw new ModelException("action must be on or off");
+    var profile=routing.GetProfile(id);
+    var source=profile["nodes"].Array().OfType<JsonObject>().FirstOrDefault(n=>n["kind"].Text()=="system");
+    if(source is null)
+    {
+        source=routing.AddNode(id,new JsonObject { ["kind"]="system",["name"]="系统声音",["pinned"]=true,["x"]=36,["y"]=36 }).Object();
+        var recorder=routing.AddNode(id,new JsonObject { ["kind"]="recorder",["name"]="系统录音",["inChannels"]=2,["pinned"]=true,["x"]=390,["y"]=36 }).Object();
+        for(int channel=0;channel<2;channel++)routing.AddEdge(id,new JsonObject { ["from"]=new JsonObject { ["node"]=source["id"].Copy(),["ch"]=channel },["to"]=new JsonObject { ["node"]=recorder["id"].Copy(),["ch"]=channel } });
+    }
+    routing.UpdateProfile(id,new JsonObject { ["active"]=true });return Ok(new JsonObject { ["active"]=true,["mode"]="process-loopback-exclude-self" });
+});
+app.MapPost("/api/permissions/open-settings",()=>
+{
+    if(!OperatingSystem.IsWindows())return Unavailable("Windows privacy settings");
+    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:privacy-microphone") { UseShellExecute=true })?.Dispose();
+    return Ok(new JsonObject { ["opened"]=true });
+});
+app.MapGet("/api/permissions",()=>Ok(new JsonObject { ["available"]=false,["platform"]="windows",["mic"]="unknown",["audioCapture"]="notRequired" }));
 app.MapGet("/api/vdevices",()=>Ok(new JsonObject { ["driver"]=false,["devices"]=new JsonArray() }));
-app.MapGet("/api/record/status",()=>Ok(new JsonArray()));
-app.MapGet("/api/record/files",()=>Ok(new JsonArray()));
+app.MapGet("/api/record/status",()=>Ok(audio.Recordings));
+app.MapPost("/api/record/start",async (HttpRequest r)=>Ok(await audio.StartRecording(J.Required((await Body(r))["nodeId"],"nodeId is required"))));
+app.MapPost("/api/record/stop",async (HttpRequest r)=>Ok(await audio.StopRecording(J.Required((await Body(r))["nodeId"],"nodeId is required"))));
+app.MapGet("/api/record/files",()=>Ok(audio.Files()));
+app.MapGet("/api/record/download",(string file)=>Results.File(audio.OwnRecording(file),"audio/wav",Path.GetFileName(file),enableRangeProcessing:true));
+app.MapPost("/api/record/reveal",async (HttpRequest r)=>
+{
+    string file=audio.OwnRecording(J.Required((await Body(r))["file"],"file is required"));
+    if(!OperatingSystem.IsWindows())return Unavailable("Explorer reveal");
+    var info=new System.Diagnostics.ProcessStartInfo("explorer.exe") { UseShellExecute=false };
+    info.ArgumentList.Add("/select,"+file);System.Diagnostics.Process.Start(info)?.Dispose();return Ok(new JsonObject { ["file"]=file });
+});
 app.MapGet("/api/plugins",()=>Ok(new JsonObject { ["plugins"]=new JsonArray(),["available"]=false }));
 app.MapGet("/api/midi",()=>Ok(new JsonObject { ["devices"]=new JsonArray(),["destinations"]=new JsonArray(),["available"]=false }));
 app.Map("/api/{**rest}",(HttpRequest r)=>Unavailable(r.Path));

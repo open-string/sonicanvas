@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Sonicanvas;
+
+// One supervisor serializes the native protocol, coalesces graph revisions,
+// publishes meters, and restarts a crashed core. Configuration remains durable
+// even when hardware is absent; desired and applied audio state are separate.
+public sealed class NativeAudio : IAsyncDisposable
+{
+    private readonly RoutingEngine routing;
+    private readonly EventHub events;
+    private readonly string? executable;
+    private readonly string recordingsDirectory;
+    private readonly SemaphoreSlim operations=new(1,1);
+    private readonly CancellationTokenSource stop=new();
+    private readonly object stateLock=new();
+    private Process? process;
+    private Task? worker,stderrReader;
+    private int requestId;
+    private string? appliedGraph;
+    private string? graphError;
+    private string stderr="";
+    private JsonObject hello=new(),physical=new() { ["inputs"]=new JsonArray(),["outputs"]=new JsonArray(),["cards"]=new JsonArray() },nativeState=new();
+    private JsonArray apps=new();
+    private JsonObject hardware=new() { ["started"]=false,["ready"]=false,["error"]="native audio executable is unavailable" };
+    private readonly Queue<JsonObject> log=new();
+    private string lastErrors="",lastRecordings="",lastPhysical="",lastApps="",lastHardware="";
+    public NativeAudio(RoutingEngine engine,EventHub hub,string home,string? native)
+    {
+        routing=engine;events=hub;recordingsDirectory=Path.Combine(home,"recordings");Directory.CreateDirectory(recordingsDirectory);
+        executable=native is not null && File.Exists(native) ? Path.GetFullPath(native) : null;
+    }
+    public void Start()=>worker=Task.Run(Run);
+    public JsonObject Hardware { get { lock(stateLock)return (JsonObject)hardware.DeepClone(); } }
+    public JsonObject Physical { get { lock(stateLock)return (JsonObject)physical.DeepClone(); } }
+    public JsonArray Apps { get { lock(stateLock)return (JsonArray)apps.DeepClone(); } }
+    public JsonArray Recordings { get { lock(stateLock)return nativeState["recordings"]?.DeepClone() as JsonArray ?? []; } }
+    public JsonObject Diagnostics { get { lock(stateLock)return new() { ["hardware"]=hardware.DeepClone(),["native"]=nativeState.DeepClone(),["hello"]=hello.DeepClone(),["stderr"]=stderr }; } }
+    public JsonArray Logs { get { lock(stateLock)return new JsonArray(log.Select(x=>x.DeepClone()).ToArray()); } }
+    private void Log(string message)
+    {
+        var item=new JsonObject { ["time"]=J.Now(),["level"]="info",["message"]=message };
+        lock(stateLock) { log.Enqueue(item);while(log.Count>80)log.Dequeue(); }
+        events.Publish("event-log",item);
+    }
+    private async Task<JsonNode> Call(string method,JsonObject? parameters=null)
+    {
+        var child=process;
+        if(child is null || child.HasExited)throw new IOException("Windows audio core is offline");
+        int id=++requestId;
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            string request=new JsonObject { ["id"]=id,["method"]=method,["params"]=parameters ?? new() }.ToJsonString();
+            await child.StandardInput.WriteLineAsync(request.AsMemory(),timeout.Token);await child.StandardInput.FlushAsync(timeout.Token);
+            string line=await child.StandardOutput.ReadLineAsync(timeout.Token) ?? throw new IOException("audio core closed its output");
+            if(line.Length>16*1024*1024)throw new IOException("audio core response is too large");
+            var reply=JsonNode.Parse(line).Object();
+            if(reply["id"].Rounded()!=id)throw new IOException("audio core response id mismatch");
+            if(reply["error"] is {} error)throw new ModelException(error["message"].Text() ?? "native audio command failed");
+            return reply["result"]?.DeepClone() ?? new JsonObject();
+        }
+        catch(OperationCanceledException) when(!stop.IsCancellationRequested)
+        { Kill();throw new IOException("audio core command timed out; core was restarted to avoid stale replies"); }
+    }
+    private void Kill()
+    {
+        var child=process;process=null;
+        if(child is null)return;
+        try { if(!child.HasExited)child.Kill(entireProcessTree:true); } catch(InvalidOperationException) { }
+        child.Dispose();appliedGraph=null;
+    }
+    private async Task Launch()
+    {
+        Kill();
+        var info=new ProcessStartInfo(executable!) { UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8 };
+        info.ArgumentList.Add("core");process=Process.Start(info) ?? throw new IOException("could not start Windows audio core");
+        var child=process;
+        stderrReader=Task.Run(async ()=>
+        {
+            try { while(await child.StandardError.ReadLineAsync(stop.Token) is {} line) { lock(stateLock)stderr=(stderr+line+"\n")[Math.Max(0,stderr.Length+line.Length+1-8192)..]; } }
+            catch(Exception e) when(e is OperationCanceledException or ObjectDisposedException or IOException or InvalidOperationException) { }
+        });
+        var greeting=(await Call("core.hello")).Object();
+        if(greeting["protocol"].Rounded()!=1)throw new IOException("unsupported native protocol version");
+        lock(stateLock)hello=greeting;
+        Log("Native audio core started: "+greeting["name"].Text());
+    }
+    private JsonObject? BoundGraph()
+    {
+        var profile=routing.ActiveProfile();if(profile is null)return null;
+        // The UI resolves its known endpoints to actual channel counts. Mirror
+        // that in the compiled graph instead of truncating a mono/multi-channel
+        // endpoint to the model's historical default of two channels.
+        var devices=Physical;
+        foreach(var n in profile["nodes"].Array().OfType<JsonObject>())
+        {
+            string? kind=n["kind"].Text();
+            if(kind is "input" or "device")
+            {
+                var match=devices[kind=="input" ? "inputs" : "outputs"].Array().OfType<JsonObject>().FirstOrDefault(d=>d["id"].Text()==n["ref"]?["id"].Text());
+                if(match is not null) { n["channels"]=match["channels"].Copy();if(kind=="device")n["inChannels"]=match["channels"].Copy(); }
+            }
+        }
+        return profile;
+    }
+    private async Task Synchronize(bool retry=false)
+    {
+        var desired=BoundGraph();string key=desired?.ToJsonString() ?? "null";
+        if(key==appliedGraph && !retry)return;
+        try { _=await Call("graph.set",new() { ["profile"]=desired });graphError=null; }
+        catch(ModelException e)
+        {
+            // An unsupported graph must never leave an older profile audible.
+            _=await Call("graph.set",new() { ["profile"]=null });graphError=e.Message;Log("Audio graph stopped: "+e.Message);
+        }
+        appliedGraph=key;
+    }
+    private async Task Discover()
+    {
+        var devices=(await Call("core.devices")).Object();var processes=(await Call("core.processes")).Array();
+        string deviceKey=devices.ToJsonString(),appKey=processes.ToJsonString();
+        lock(stateLock) { physical=devices;apps=processes; }
+        if(deviceKey!=lastPhysical) { lastPhysical=deviceKey;events.Publish("ambient",new JsonObject { ["kind"]="devices" }); }
+        if(appKey!=lastApps) { lastApps=appKey;events.Publish("apps",processes); }
+    }
+    private async Task Poll()
+    {
+        var status=(await Call("core.status")).Object();
+        var errors=status["sourceErrors"] as JsonObject ?? new();
+        if(status["streams"] is JsonObject streams && routing.ActiveProfile() is {} active)
+            foreach(var (id,stream) in streams)
+                if(stream?["capture"]?["finished"].Boolean()==true && active["nodes"].Array().OfType<JsonObject>().Any(n=>n["id"].Text()==id && n["kind"].Text()=="player" && n["params"]?["on"].Flag()==true))
+                    routing.UpdateNode(active["id"].Text()!,id,new JsonObject { ["on"]=false });
+        var hw=new JsonObject { ["started"]=true,["ready"]=true,["platform"]=hello["platform"].Copy(),["active"]=status["active"].Copy(),["error"]=graphError,["sourceErrors"]=errors.DeepClone(),["processId"]=process?.Id,["rate"]=48,["lateQuanta"]=status["lateQuanta"].Copy() };
+        lock(stateLock) { nativeState=status;hardware=hw; }
+        events.Publish("levels",status["levels"]);
+        string hwKey=hw.ToJsonString();if(hwKey!=lastHardware) { lastHardware=hwKey;events.Publish("hardware",hw); }
+        string encodedErrors=errors.ToJsonString();
+        if(encodedErrors!=lastErrors)
+        {
+            lastErrors=encodedErrors;
+            foreach(var (nodeId,error) in errors) { events.Publish("source-error",new JsonObject { ["nodeId"]=nodeId,["message"]=error.Copy() });Log($"{nodeId}: {error.Text()}"); }
+        }
+        // Publish recording membership/error changes only. The UI advances its
+        // own elapsed-time labels without rebuilding focused controls.
+        string recordsKey=string.Join('|',status["recordings"].Array().Select(r=>$"{r?["nodeId"].Text()}:{r?["file"].Text()}:{r?["error"].Text()}"));
+        if(recordsKey!=lastRecordings) { lastRecordings=recordsKey;events.Publish("recordings",status["recordings"]); }
+    }
+    private async Task Run()
+    {
+        if(executable is null)return;
+        var nextDiscovery=DateTimeOffset.MinValue;
+        while(!stop.IsCancellationRequested)
+        {
+            try
+            {
+                await operations.WaitAsync(stop.Token);
+                try
+                {
+                    if(process is null || process.HasExited) { await Launch();nextDiscovery=DateTimeOffset.MinValue; }
+                    bool discover=DateTimeOffset.UtcNow>=nextDiscovery;
+                    if(discover) { await Discover();nextDiscovery=DateTimeOffset.UtcNow.AddSeconds(5); }
+                    bool retry=discover && (graphError is null) && ((nativeState["sourceErrors"] as JsonObject)?.Count>0 || (nativeState["streams"] as JsonObject)?.Any(x=>x.Value?.AsObject().Any(y=>y.Value?["running"].Boolean()==false)==true)==true);
+                    await Synchronize(retry);await Poll();
+                }
+                catch { Kill();throw; }
+                finally { operations.Release(); }
+                await Task.Delay(50,stop.Token);
+            }
+            catch(OperationCanceledException) when(stop.IsCancellationRequested) { break; }
+            catch(Exception e) when(e is IOException or InvalidOperationException or JsonException or ModelException or System.ComponentModel.Win32Exception)
+            {
+                Log("Audio core unavailable: "+e.Message);
+                lock(stateLock) { hardware=new() { ["started"]=false,["ready"]=false,["error"]=e.Message };nativeState=new(); }
+                events.Publish("hardware",Hardware);events.Publish("recordings",new JsonArray());
+                try { await Task.Delay(2000,stop.Token); } catch(OperationCanceledException) { break; }
+            }
+        }
+    }
+    public JsonObject BindNode(JsonObject spec)
+    {
+        if((spec["kind"] ?? spec["type"]).Text()=="application" && spec["pid"] is null)
+        {
+            string? name=(spec["app"] ?? spec["name"] ?? spec["ref"]?["name"]).Text();
+            var matches=Apps.OfType<JsonObject>().Where(a=>a["name"].Text()==name).ToArray();
+            if(matches.Length>1)throw new ModelException("同名应用有多个进程，请先关闭多余实例后重新选择");
+            if(matches.Length==1)foreach(var key in new[] { "platform","pid","executablePath","processCreatedAt" })spec[key]=matches[0][key].Copy();
+        }
+        return spec;
+    }
+    public async Task<JsonNode> StartRecording(string nodeId)
+    {
+        await operations.WaitAsync();
+        try
+        {
+            await Synchronize();
+            if(graphError is not null)throw new ModelException(graphError);
+            string file=Path.Combine(recordingsDirectory,$"sonicanvas-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}-{Guid.NewGuid().ToString("N")[..8]}.wav");
+            var result=await Call("record.start",new() { ["nodeId"]=nodeId,["file"]=file });await Poll();return result;
+        }
+        finally { operations.Release(); }
+    }
+    public async Task<JsonNode> StopRecording(string nodeId)
+    {
+        await operations.WaitAsync();
+        try { var result=await Call("record.stop",new() { ["nodeId"]=nodeId });await Poll();return new JsonObject { ["wav"]=result }; }
+        finally { operations.Release(); }
+    }
+    public JsonArray Files()=>new(Directory.EnumerateFiles(recordingsDirectory,"*.wav").Select(p=>new FileInfo(p)).OrderByDescending(f=>f.LastWriteTimeUtc).Take(100).Select(f=>(JsonNode)new JsonObject { ["file"]=f.FullName,["name"]=f.Name,["size"]=f.Length,["mtime"]=new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds() }).ToArray());
+    public string OwnRecording(string file)
+    {
+        var full=Path.GetFullPath(file);
+        if(!string.Equals(Path.GetDirectoryName(full),recordingsDirectory,OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || Path.GetExtension(full)!=".wav" || !File.Exists(full))throw new ModelException("recording file not found");
+        if(new FileInfo(full).LinkTarget is not null)throw new ModelException("recording symlinks are not allowed");return full;
+    }
+    public async ValueTask DisposeAsync()
+    {
+        // Let the worker finish its current request before sending shutdown;
+        // stopping the token first would cancel the protocol's graceful flush.
+        if(executable is not null)
+        {
+            await operations.WaitAsync();
+            try { if(process is not null && !process.HasExited)await Call("core.shutdown"); }
+            catch(Exception e) when(e is IOException or OperationCanceledException or InvalidOperationException or ModelException) { }
+            finally { stop.Cancel();operations.Release(); }
+        }
+        else stop.Cancel();
+        if(worker is not null)await worker;
+        Kill();if(stderrReader is not null)await stderrReader;
+        operations.Dispose();stop.Dispose();
+    }
+}

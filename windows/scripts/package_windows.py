@@ -1,0 +1,87 @@
+"""Build a self-contained Windows x64 preview folder and auditable ZIP."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import zipfile
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--dotnet', default='dotnet')
+p.add_argument('--native', required=True)
+p.add_argument('--out', default='build/windows-preview')
+a = p.parse_args()
+root = Path(__file__).resolve().parents[2]
+base = (root / a.out).resolve()
+folder = base / 'sonicanvas-windows-x64'
+native = Path(a.native).resolve()
+assert native.is_file(), native
+# Refuse an arbitrary output-directory overwrite. Only our marked build folder
+# can be reconstructed. Logs/config/recordings never belong to this folder.
+marker = folder / '.sonicanvas-package'
+if folder.exists():
+    if not marker.is_file():
+        raise SystemExit(f'Refusing unmarked existing output: {folder}')
+    shutil.rmtree(folder)
+folder.mkdir(parents=True)
+marker.write_text('generated preview build\n')
+for project in ['control', 'shell']:
+    subprocess.run([a.dotnet, 'publish', str(root / 'windows' / project), '-c', 'Release', '-r', 'win-x64',
+                    '--self-contained', 'true', '-o', str(folder), '-p:DebugType=None', '-v:q'], check=True)
+shutil.copy2(native, folder / 'sc-audio-win.exe')
+shutil.copytree(root / 'web', folder / 'web')
+shutil.copy2(root / 'windows/WINDOWS-TEST-GUIDE.md', folder / 'WINDOWS-TEST-GUIDE.md')
+shutil.copy2(root / 'LICENSE', folder / 'LICENSE.txt')
+notices = folder / 'licenses'
+notices.mkdir()
+shutil.copy2(root / 'windows/vendor/nlohmann/LICENSE.MIT', notices / 'nlohmann-json-MIT.txt')
+nuget = subprocess.check_output([a.dotnet, 'nuget', 'locals', 'global-packages', '--list'], text=True).strip().split(': ', 1)[-1]
+packages = Path(nuget)
+for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.netcore.app.runtime.win-x64', '10.0.12'),
+                      ('microsoft.aspnetcore.app.runtime.win-x64', '10.0.12'), ('microsoft.windowsdesktop.app.runtime.win-x64', '10.0.12')]:
+    directory = packages / name / version
+    assert directory.is_dir(), directory
+    found = False
+    for file in directory.iterdir():
+        if file.is_file() and any(word in file.name.lower() for word in ['license', 'notice']):
+            shutil.copy2(file, notices / (name + '-' + file.name)); found = True
+    if not found:
+        raise SystemExit(f'Missing distribution license: {directory}')
+info = {
+    'version': '1.1.0-windows-preview.2', 'architecture': 'x64',
+    'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
+    'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
+    'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
+    'nativeBuild': 'Windows host build' if platform.system() == 'Windows' else 'LLVM-MinGW cross build',
+    'windowsHardwareValidated': False, 'installableVirtualDriverIncluded': False,
+    'externalCableDependency': False,
+    'validationNote': 'See CI logs and WINDOWS-TEST-GUIDE.md; compilation and offline tests do not verify WASAPI devices or the desktop UI.',
+}
+(folder / 'BUILD-INFO.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
+required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe',
+            'coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll', 'WebView2Loader.dll', 'web/index.html']
+for relative in required:
+    assert (folder / relative).is_file(), f'Missing package file: {relative}'
+for config in ['Sonicanvas.runtimeconfig.json', 'sonicanvasd.runtimeconfig.json']:
+    options = json.loads((folder / config).read_text())['runtimeOptions']
+    assert options.get('includedFrameworks') and 'frameworks' not in options, config
+manifest = {}
+for file in sorted(folder.rglob('*')):
+    if file.is_file():
+        manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
+(folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
+archive = base / 'sonicanvas-windows-preview.2-x64.zip'
+with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    for file in sorted(folder.rglob('*')):
+        if file.is_file():
+            z.write(file, folder.name + '/' + file.relative_to(folder).as_posix())
+with zipfile.ZipFile(archive) as z:
+    assert z.testzip() is None
+    for name, digest in manifest.items():
+        assert hashlib.sha256(z.read(folder.name + '/' + name)).hexdigest() == digest, name
+checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+(archive.with_suffix('.zip.sha256')).write_text(f'{checksum}  {archive.name}\n')
+print(json.dumps({'zip': str(archive), 'bytes': archive.stat().st_size, 'sha256': checksum,
+                  'filesVerified': len(manifest), 'build': info}, indent=2))

@@ -49,17 +49,20 @@ std::FILE* create_exclusive(const std::filesystem::path& path) {
 }
 } // namespace
 
-WaveWriter::WaveWriter(const std::filesystem::path& path) : file_(create_exclusive(path)) {
+WaveWriter::WaveWriter(const std::filesystem::path& path, uint16_t channels) {
+    if (channels < 1 || channels > 64) throw std::invalid_argument("WAV channels must be 1..64");
+    block_align_ = channels * 2;
+    file_.reset(create_exclusive(path));
     std::array<unsigned char, 44> header{};
     std::memcpy(header.data(), "RIFF", 4);
     put32(header.data() + 4, 36);
     std::memcpy(header.data() + 8, "WAVEfmt ", 8);
     put32(header.data() + 16, 16);
     put16(header.data() + 20, 1);
-    put16(header.data() + 22, 2);
+    put16(header.data() + 22, channels);
     put32(header.data() + 24, 48000);
-    put32(header.data() + 28, 192000);
-    put16(header.data() + 32, 4);
+    put32(header.data() + 28, 48000 * block_align_);
+    put16(header.data() + 32, block_align_);
     put16(header.data() + 34, 16);
     std::memcpy(header.data() + 36, "data", 4);
     if (std::fwrite(header.data(), 1, header.size(), file_.get()) != header.size()) io_error("write WAV header");
@@ -70,11 +73,11 @@ WaveWriter::~WaveWriter() { try { finish(); } catch (...) { /* explicit finish r
 
 void WaveWriter::write(const void* pcm, size_t frames) {
     if (!file_) throw std::runtime_error("WAV is closed");
-    constexpr uint64_t max_data = (std::numeric_limits<uint32_t>::max() - uint64_t{36}) & ~uint64_t{3};
-    if (frames > (max_data - bytes_) / 4) throw std::runtime_error("RIFF size limit: stop or segment the recording");
+    const uint64_t max_data = (std::numeric_limits<uint32_t>::max() - uint64_t{36}) / block_align_ * block_align_;
+    if (frames > (max_data - bytes_) / block_align_) throw std::runtime_error("RIFF size limit: stop or segment the recording");
     const auto* input = static_cast<const unsigned char*>(pcm);
     const std::array<unsigned char, 1920> zeros{};
-    size_t remaining = frames * 4;
+    size_t remaining = frames * block_align_;
     while (remaining != 0) {
         const size_t count = remaining < zeros.size() ? remaining : zeros.size();
         const size_t written = std::fwrite(input ? input : zeros.data(), 1, count, file_.get());
@@ -88,7 +91,7 @@ void WaveWriter::write(const void* pcm, size_t frames) {
 void WaveWriter::checkpoint() {
     if (!file_) return;
     unsigned char value[4];
-    const auto aligned_bytes = static_cast<uint32_t>(bytes_ & ~uint64_t{3});
+    const auto aligned_bytes = static_cast<uint32_t>(bytes_ / block_align_ * block_align_);
     put32(value, aligned_bytes + 36);
     if (std::fseek(file_.get(), 4, SEEK_SET) != 0 || std::fwrite(value, 1, 4, file_.get()) != 4) io_error("update RIFF size");
     put32(value, aligned_bytes);

@@ -28,3 +28,7 @@ windows/**/Release/
 windows/**/packages/
 windows/**/*.vcxproj.user
 windows/driver/.reference/
+
+# Python validation tools
+__pycache__/
+*.py[cod]

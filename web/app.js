@@ -10,14 +10,14 @@
  *     悬停浮层与右键菜单提供 静音/断开；红色只保留给录音与削波指示。
  *   混音器：唯一输出端口；每个输入端口一条音量；只有输出侧有能量条。
  *   电平条只出现在有数据来源的节点（麦克风等纯源不显示）。
- *   DSP 全部在 Swift 音频核内执行；JS 只负责图编辑与实时展示；
+ *   DSP 全部在平台原生音频核内执行；JS 只负责图编辑与实时展示；
  *   自动节点（活动应用/使用中设备）由服务端 AutoLife 增删，GUI 只渲染。
  *
  * i18n / 主题：文案与配色全部经 web/i18n.js 与 CSS data-theme token；
  * 用户偏好（语言 / 主题 / 动画等）存 localStorage，见 settings。
  */
 
-import { t, setLang } from './i18n.js';
+import { t, setLang, setPlatform } from './i18n.js';
 import { $, $$, esc } from './lib/dom.js';
 import { api } from './lib/net.js';
 import { ICON, kindIcon, tiny } from './lib/icons.js';
@@ -108,6 +108,8 @@ function applyTheme() {
 THEME_MEDIA.addEventListener?.('change', () => { if (settings.theme === 'auto') applyTheme(); });
 
 /* ---------------- 语言（zh / en）：静态骨架属性 + 文档标题 ---------------- */
+
+function keyLabel(text) { return state.platform === 'windows' ? text.replaceAll('⇧⌘', 'Ctrl+Shift+').replaceAll('⌘', 'Ctrl+').replaceAll('⌥', 'Alt+') : text; }
 
 function applyLang() {
   const de = document.documentElement;
@@ -362,6 +364,9 @@ async function loadAll() {
   startPermsWatch();
   state.vdevices = vdevices || { driver: false, devices: [] };
   state.appVersion = health?.appVersion || null;
+  state.platform = health?.platform;
+  setPlatform(state.platform);
+  applyLang();
   ensureSelection();
 }
 
@@ -678,7 +683,7 @@ async function deleteSelection() {
     for (const id of edgeIds) {
       try { await api('DELETE', `/api/profiles/${p.id}/edges/${id}`); ed++; } catch { /* 已随节点删除 */ }
     }
-    toast(t('toast.deletedUndoable', { n: nd, m: ed }) + ' <kbd>⌘Z</kbd>');
+    toast(t('toast.deletedUndoable', { n: nd, m: ed }) + ` <kbd>${keyLabel('⌘Z')}</kbd>`);
   });
   setSelection(null);
 }
@@ -757,6 +762,14 @@ async function handleShellCommand(cmd) {
     return;
   }
   switch (cmd) {
+    case 'undo': $('#undo-btn')?.click(); break;
+    case 'redo': $('#redo-btn')?.click(); break;
+    case 'import-profile': ACTIONS['prf-import'](); break;
+    case 'export-profile': {
+      const p = selectedProfile();
+      if (p) await ACTIONS['prf-export']({ dataset: { id: p.id } });
+      break;
+    }
     case 'settings': openSettings(); break;
     case 'perms': openPermsDialog(false); break;
     case 'new-profile':
@@ -1106,7 +1119,7 @@ async function autoArrange() {
     else { updateMinimap(); zoomToFit(); }
   };
   requestAnimationFrame(tick);
-  toast(t('toast.arranged') + ' <kbd>⌘Z</kbd>');
+  toast(t('toast.arranged') + ` <kbd>${keyLabel('⌘Z')}</kbd>`);
   await Promise.all(changed.map((m) =>
     api('PATCH', `/api/profiles/${p.id}/nodes/${m.id}`, { x: m.x, y: m.y }).catch(() => {})));
 }
@@ -1739,7 +1752,7 @@ function emptyStateHtml(opts = {}) {
   const tasks = `
     <div class="template-grid">
       ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
-      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', ['goal.obsCard.s1', 'goal.obsCard.s2'])}
+      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', state.platform === 'windows' ? ['windows.systemStep1', 'windows.systemStep2'] : ['goal.obsCard.s1', 'goal.obsCard.s2'])}
       ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
     </div>`;
   if (opts.canvas) {
@@ -1831,7 +1844,7 @@ async function applyTemplate(id) {
       state.selectedId = p.id;
       try {
         await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
-        setGoal(p.id, 'obs-card');
+        if (state.platform !== 'windows') setGoal(p.id, 'obs-card');
         toast(t('toast.sysReady'));
       } catch (err) {
         toast(t('toast.sysFail', { err: esc(err.message) }), { err: true });
@@ -2567,7 +2580,7 @@ document.addEventListener('pointerdown', (e) => {
     sx0: parseFloat(el.style.left) || 0, sy0: parseFloat(el.style.top) || 0,
     cx0: e.clientX, cy0: e.clientY,
     sl0: sc ? sc.scrollLeft : 0, st0: sc ? sc.scrollTop : 0,
-    moved: false, shift: e.shiftKey || e.metaKey, group,
+    moved: false, shift: e.shiftKey || e.metaKey || e.ctrlKey, group,
   };
   el.classList.add('dragging');
   if (group) group.forEach((g) => g.el.classList.add('dragging'));
@@ -2652,7 +2665,7 @@ document.addEventListener('pointerdown', (e) => {
   const field = $('#field');
   if (!field) return;
   const fr = field.getBoundingClientRect();
-  marquee = { field, x0: (e.clientX - fr.left) / canvasZoom, y0: (e.clientY - fr.top) / canvasZoom, x1: (e.clientX - fr.left) / canvasZoom, y1: (e.clientY - fr.top) / canvasZoom, moved: false, additive: e.shiftKey || e.metaKey };
+  marquee = { field, x0: (e.clientX - fr.left) / canvasZoom, y0: (e.clientY - fr.top) / canvasZoom, x1: (e.clientX - fr.left) / canvasZoom, y1: (e.clientY - fr.top) / canvasZoom, moved: false, additive: e.shiftKey || e.metaKey || e.ctrlKey };
   e.preventDefault();
 });
 
@@ -2850,7 +2863,7 @@ function openContextMenu(x, y, items, ariaLabel) {
   el.innerHTML = list.map((it, i) => it === 'sep'
     ? '<div class="cm-sep" role="separator"></div>'
     : `<button class="cm-item${it.danger ? ' danger' : ''}" role="menuitem" data-i="${i}" ${it.disabled ? 'disabled' : ''}>
-        <span class="cm-ico">${it.icon || ''}</span><span class="cm-label">${esc(it.label)}</span>${it.kbd ? `<kbd>${esc(it.kbd)}</kbd>` : ''}
+        <span class="cm-ico">${it.icon || ''}</span><span class="cm-label">${esc(it.label)}</span>${it.kbd ? `<kbd>${esc(keyLabel(it.kbd))}</kbd>` : ''}
       </button>`).join('');
   document.body.appendChild(el);
   const w = el.offsetWidth, h = el.offsetHeight;
@@ -2951,7 +2964,7 @@ function openNodeMenu(e, card) {
       action: async () => {
         await doAction(async () => {
           await api('POST', `/api/profiles/${p.id}/nodes/${node.id}/dissolve`, {});
-          toast(t('block.dissolved') + ' <kbd>⌘Z</kbd>');
+          toast(t('block.dissolved') + ` <kbd>${keyLabel('⌘Z')}</kbd>`);
         });
       },
     },
@@ -3151,7 +3164,7 @@ function openShortcutsDialog() {
   const layer = $('#modal-layer');
   if (!layer) return;
   const opener = document.activeElement;
-  const row = (label, keys) => `<div class="sk-row"><span>${label}</span><span class="sk-keys">${keys.map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`;
+  const row = (label, keys) => `<div class="sk-row"><span>${label}</span><span class="sk-keys">${keys.map((k) => `<kbd>${esc(keyLabel(k))}</kbd>`).join('')}</span></div>`;
   const group = (titleKey, rows) => `<div class="sk-group"><h4>${t(titleKey)}</h4>${rows.join('')}</div>`;
   layer.setAttribute('aria-hidden', 'false');
   layer.innerHTML = `
@@ -3878,7 +3891,7 @@ function addBodyHtml() {
         data: { 'data-action': 'add-3p', 'data-format': fmt, 'data-path': esc(x.path || ''), 'data-id': esc(x.id) },
       })).join('');
     };
-    const thirdHtml = groupDefs.map(groupHtml).join('');
+    const thirdHtml = state.platform === 'windows' && scanned?.available === false ? `<div class="pop-hint">${t('windows.pluginsPending')}</div>` : groupDefs.map(groupHtml).join('');
     // Block 库：多选存的子图（实例内嵌定义副本；行内可删/导出，底部导入入口）
     const blocks = (state.blocks || []).filter((b) => b.name.toLowerCase().includes(q));
     let blockHtml = '';
@@ -3907,6 +3920,7 @@ function addBodyHtml() {
       ${!meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
   }
   // MIDI tab：键盘虚拟设备（恒可用）+ CoreMIDI 硬件源。连到乐器插件（合成器）的 MIDI 端口。
+  if (state.addTab === 'midi' && state.platform === 'windows') return `<div class="pop-hint">${t('windows.midiPending')}</div>`;
   if (state.addTab === 'midi') {
     const devs = (state.midiDevices || []).filter((x) => (x.name || '').toLowerCase().includes(q));
     const nodeFor = (refId) => d.nodes.find((n) => n.kind === 'midi' && String(n.ref?.id) === String(refId));
@@ -4055,7 +4069,7 @@ function addBodyHtml() {
   };
   const items = [];
   // 「设为默认」hover 按钮：仅非默认设备显示（默认徽标已在 meta）
-  const setDefaultBtn = (dev, scope) => (dev.default ? '' : `
+  const setDefaultBtn = (dev, scope) => (dev.default || dev.canSetDefault === false ? '' : `
     <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${dev.hwId}" data-scope="${scope}" data-name="${esc(dev.name)}"
       title="${t('add.setDefault')}" aria-label="${t('add.setDefault')}">${tiny(ICON.star, 13)}</button>`);
   if (outs.length) items.push(`<div class="pop-group"><span>${t('add.outGroup')}</span></div>`);
@@ -4570,7 +4584,7 @@ const ACTIONS = {
   'player-file': async (el, p) => {
     const nodeId = el.dataset.node;
     await doAction(async () => {
-      const res = await api('POST', '/api/player/pick', {});
+      const res = window.chrome?.webview ? await pickWindowsAudio() : await api('POST', '/api/player/pick', {});
       if (!res || res.canceled || !res.path) return;
       await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path });
       toast(t('player.picked', { name: `<code>${esc(res.name)}</code>` }));
@@ -4696,7 +4710,8 @@ const ACTIONS = {
         const res = await api('POST', '/api/record/stop', { nodeId, file: `sonicanvas-${stamp}.wav` });
         state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
         if (res?.wav) {
-          const base = res.wav.file.split('/').pop();
+          if (res.wav.error) throw new Error(`${res.wav.error} (${res.wav.file})`);
+          const base = res.wav.file.split(/[\\/]/).pop();
           toast(t('rec.saved', { file: `<code title="${esc(res.wav.file)}">${esc(base)}</code>` }));
         }
         else toast(t('rec.stopped'));
@@ -4793,7 +4808,7 @@ document.addEventListener('click', async (e) => {
   if (hit) {
     const g = hit.closest('.flow-g');
     if (g?.dataset.flowType === 'user') {
-      if (e.shiftKey || e.metaKey) toggleSelection('edges', g.dataset.edgeId);
+      if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelection('edges', g.dataset.edgeId);
       else setSelection({ nodes: new Set(), edges: new Set([g.dataset.edgeId]) });
     }
     // 系统流（vsys/live）不可选删：悬停浮层与右键菜单提供 静音/恢复
@@ -4804,7 +4819,7 @@ document.addEventListener('click', async (e) => {
   // headClickConsumed：header 上的单击已在节点拖拽的 pointerup 里处理过选中
   const card = e.target.closest?.('.card, .pnode');
   if (card && !headClickConsumed && !e.target.closest('button, input, select, [data-action], .port')) {
-    if (e.shiftKey || e.metaKey) toggleSelection('nodes', card.dataset.node);
+    if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelection('nodes', card.dataset.node);
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
@@ -5383,6 +5398,7 @@ function connectSSE() {
     api('GET', '/api/system-audio').then((s2) => { state.sysAudio = s2; }).catch(() => {});
     markPopoverAdded();
   });
+  es.addEventListener('hardware', (ev) => { state.hardware = JSON.parse(ev.data); renderStatusBar(); });
   es.addEventListener('levels', (ev) => {
     state.levels = JSON.parse(ev.data);
     computeTargets();
@@ -5644,6 +5660,7 @@ function permBadgeHtml(s) {
 
 function permRowsHtml() {
   const pm = state.perms || {};
+  if (pm.platform === 'windows') return `<div class="perm-row"><div class="perm-info"><b>Windows</b><div class="perm-desc">${t('windows.permissionHint')}</div></div><button class="btn sm" data-action="ob-settings" data-kind="mic">${t('perm.openSettings')}</button></div>`;
   return PERMS.map((P) => {
     const s = pm[P.kind] || 'unknown';
     const busy = permRequesting === P.kind;
@@ -5866,6 +5883,27 @@ async function autoRequestPerms() {
   if (state.perms?.audioCapture === 'notDetermined') requestPermission('audioCapture');
 }
 
+// Only the Windows shell owns the native file picker. The page sends a
+// bounded request and receives a path after the user chooses a local file.
+function pickWindowsAudio() {
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const bridge = window.chrome.webview;
+    const receive = (event) => {
+      if (event.data?.id !== id) return;
+      bridge.removeEventListener('message', receive);
+      clearTimeout(timer);
+      resolve(event.data.result || { canceled: true });
+    };
+    const timer = setTimeout(() => {
+      bridge.removeEventListener('message', receive);
+      reject(new Error(t('player.pickTimeout')));
+    }, 300000);
+    bridge.addEventListener('message', receive);
+    bridge.postMessage({ id, command: 'pick-audio' });
+  });
+}
+
 /* ---------------- boot ---------------- */
 
 async function boot() {
@@ -5940,7 +5978,7 @@ function renderStatusBar() {
   const edgeN = p ? p.edges.length : 0;
   bar.innerHTML = [
     `<span class="sb-seg" title="${t('statusbar.connTitle')}"><span class="dot ${state.connected ? 'on' : 'err'}"></span>${state.connected ? t('statusbar.online') : t('statusbar.offline')}</span>`,
-    `<span class="sb-seg" title="${t('statusbar.coreTitle')}"><span class="dot ${hw.started ? 'on' : hw.available ? 'warn' : ''}"></span>${hw.started ? t('statusbar.coreRunning', { rate: hw.rate ?? '' }) : hw.available ? t('statusbar.coreIdle') : t('statusbar.coreOff')}</span>`,
+    `<span class="sb-seg" title="${esc(hw.error || t('statusbar.coreTitle'))}"><span class="dot ${hw.error ? 'err' : hw.started ? 'on' : hw.available ? 'warn' : ''}"></span>${hw.error ? esc(hw.error) : hw.started ? t('statusbar.coreRunning', { rate: hw.rate ?? '' }) : hw.available ? t('statusbar.coreIdle') : t('statusbar.coreOff')}</span>`,
     p
       ? `<span class="sb-seg sb-grow" title="${esc(p.name)}">${ICON.wave.replace('width="15"', 'width="11"').replace('height="15"', 'height="11"')} ${esc(p.name)} · ${isActive(p) ? t('statusbar.active') : t('statusbar.inactive')}</span>`
       : `<span class="sb-seg sb-grow">${t('statusbar.noProfile')}</span>`,

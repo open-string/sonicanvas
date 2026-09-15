@@ -716,3 +716,12 @@ Driver Verifier/内核调试放在专用测试环境执行。CI 分为三层：
 - [Driver signing requirements](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)、[Signing options](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)、[Attestation](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation)：证书、测试与签名流程。
 - [Low Latency Audio](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/low-latency-audio)：缓冲与低延迟接口。
 - [WebView2 Runtime 分发](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)：安装探测、在线与离线部署。
+
+
+## 2026-09-15 实现进度：用户态 Preview 2
+
+同仓库分支 `codex/windows-migration` 已形成自包含 Windows x64 预览包：WinForms/WebView2 壳 → .NET 控制服务 → C++ 常驻原生图。数据通路包括 WASAPI 输入/应用/系统捕获、内置 DSP、监听接口、异步多声道 WAV；文件播放走 Media Foundation。应用按可执行文件路径和创建时间绑定，故障流约每 5 秒重试。已有 Mac 模型对照、DSP 信号、HTTP/SSE、WAV、崩溃恢复和浏览器交互证据。
+
+自有虚拟声卡仍是正式产品的必要工作，**没有改回 VB-CABLE 路线**。当前包先供用户验证 Windows 用户态音频链；不能给 OBS 或会议软件提供尚不存在的自有虚拟麦克风。现有 WDK 静态传输库不等于可安装驱动。
+
+完整逐项状态与测试边界见 [功能对齐记录](../windows/parity.md)，试用步骤见 [Windows 测试说明](../windows/WINDOWS-TEST-GUIDE.md)。MIDI、插件、原声接管、动态虚拟声卡、设备时钟漂移与安装签名仍须完成；预览包交付不代表已达到 Mac 全功能对齐。

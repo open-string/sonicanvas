@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 
+namespace sonicanvas::win { int run_native_core(); }
+
 namespace {
 std::atomic_bool cancelled{false};
 BOOL WINAPI on_console(DWORD event) {
@@ -41,7 +43,8 @@ double number(const std::wstring& text, double minimum, double maximum, const ch
 }
 void help() {
     std::cout <<
-        "Sonicanvas Windows audio prototype (not the full core protocol yet)\n"
+        "Sonicanvas Windows audio core\n"
+        "  sc-audio-win core  (JSON-line graph protocol on stdin/stdout)\n"
         "  sc-audio-win list\n"
         "  sc-audio-win capture-process --pid PID --out FILE [--seconds 10] [--exclude-tree]\n"
         "  sc-audio-win capture-input --out FILE [--endpoint ID] [--seconds 10]\n"
@@ -59,6 +62,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 1 || (argc == 2 && std::wstring(argv[1]) == L"--help")) { help(); return 0; }
         const std::wstring command(argv[1]);
+        if (command == L"core") { if(argc!=2)throw std::runtime_error("core accepts no options");return run_native_core(); }
         if (command == L"list") {
             if (argc != 2) throw std::runtime_error("list accepts no options");
             const auto endpoints = list_endpoints();

@@ -3,6 +3,8 @@
 #include "wasapi.hpp"
 #include "win_support.hpp"
 #include "capture_sink.hpp"
+#include "audio_stream.hpp"
+#include <sonicanvas/pcm_ring.hpp>
 #include <audioclient.h>
 #include "process_loopback_compat.hpp"
 #include <mmdeviceapi.h>
@@ -15,6 +17,11 @@
 #include <cmath>
 #include <memory>
 #include <sstream>
+#include <future>
+#include <mutex>
+#include <thread>
+#include <ks.h>
+#include <ksmedia.h>
 
 namespace sonicanvas::win {
 namespace {
@@ -297,5 +304,91 @@ void tone(const std::wstring& id, uint32_t seconds, double frequency, double gai
         if (padding == 0) break;
         if (WaitForSingleObject(ready.get(), 50) == WAIT_FAILED) check_win(FALSE, "drain render wait");
     }
+}
+struct AudioStream::Impl {
+    explicit Impl(size_t count):channels(count),ring(count) {}
+    ~Impl() { stopping.store(true);if(worker.joinable())worker.join(); }
+    size_t channels;
+    PcmRing ring;
+    std::atomic_bool stopping{false},running{false};
+    std::atomic<uint64_t> frames{0},underruns{0},overflows{0},discontinuities{0};
+    mutable std::mutex error_lock;
+    std::string error;
+    std::thread worker;
+    bool capture_prefill=true; // Only the graph consumer touches this flag.
+
+    void start(CaptureOptions options,bool render) {
+        std::promise<void> started;auto ready=started.get_future();
+        worker=std::thread([this,options=std::move(options),render,started=std::move(started)]() mutable {
+            bool announced=false;
+            try {
+                Apartment apartment;
+                auto client=render ? endpoint_client(options.endpoint,eRender) : options.kind==CaptureKind::process ? process_client(options.pid,options.exclude_tree) : endpoint_client(options.endpoint,options.kind==CaptureKind::input ? eCapture : eRender);
+                WAVEFORMATEXTENSIBLE format{};
+                format.Format.wFormatTag=channels>2 ? WAVE_FORMAT_EXTENSIBLE : WAVE_FORMAT_IEEE_FLOAT;
+                format.Format.nChannels=static_cast<WORD>(channels);format.Format.nSamplesPerSec=48000;
+                format.Format.wBitsPerSample=32;format.Format.nBlockAlign=static_cast<WORD>(channels*4);format.Format.nAvgBytesPerSec=48000*format.Format.nBlockAlign;
+                format.Format.cbSize=channels>2 ? 22 : 0;format.Samples.wValidBitsPerSample=32;format.SubFormat=GUID{0x00000003,0x0000,0x0010,{0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71}};
+                const DWORD flags=AUDCLNT_STREAMFLAGS_EVENTCALLBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|
+                    ((!render && options.kind!=CaptureKind::input) ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0);
+                check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,0,0,&format.Format,nullptr),"initialize graph stream at 48 kHz float32");
+                Handle event(CreateEventW(nullptr,FALSE,FALSE,nullptr));check(client->SetEventHandle(event.get()),"set graph audio event");
+                ComPtr<IAudioCaptureClient> reader;ComPtr<IAudioRenderClient> writer;UINT32 capacity=0;
+                if(render) {
+                    check(client->GetService(__uuidof(IAudioRenderClient),reinterpret_cast<void**>(writer.put())),"get graph render service");
+                    check(client->GetBufferSize(&capacity),"get graph render capacity");
+                    BYTE* prime=nullptr;check(writer->GetBuffer(capacity,&prime),"prime graph output");check(writer->ReleaseBuffer(capacity,AUDCLNT_BUFFERFLAGS_SILENT),"prime graph output release");
+                } else check(client->GetService(__uuidof(IAudioCaptureClient),reinterpret_cast<void**>(reader.put())),"get graph capture service");
+                AudioPriority priority;RunningClient playback(client.get());running.store(true);announced=true;started.set_value();
+                bool render_prefill=true;
+                while(!stopping.load(std::memory_order_relaxed)) {
+                    const DWORD waited=WaitForSingleObject(event.get(),100);
+                    if(waited==WAIT_FAILED)check_win(FALSE,"graph stream wait");if(waited==WAIT_TIMEOUT)continue;
+                    if(render) {
+                        UINT32 padding=0;check(client->GetCurrentPadding(&padding),"graph render padding");
+                        if(padding>capacity)throw std::runtime_error("invalid graph render padding");
+                        const UINT32 count=capacity-padding;if(count==0)continue;
+                        BYTE* buffer=nullptr;check(writer->GetBuffer(count,&buffer),"graph render buffer");
+                        size_t delivered=0;
+                        if(render_prefill && ring.available()<960)std::fill_n(reinterpret_cast<float*>(buffer),count*channels,0.0f);
+                        else { render_prefill=false;delivered=ring.pop(reinterpret_cast<float*>(buffer),count);underruns.fetch_add(count-delivered,std::memory_order_relaxed);if(delivered<count)render_prefill=true; }
+                        check(writer->ReleaseBuffer(count,0),"graph render release");frames.fetch_add(count,std::memory_order_relaxed);
+                    } else {
+                        UINT32 next=0;check(reader->GetNextPacketSize(&next),"graph capture packet size");
+                        while(next!=0 && !stopping.load(std::memory_order_relaxed)) {
+                            BYTE* buffer=nullptr;UINT32 count=0;DWORD packet=0;
+                            check(reader->GetBuffer(&buffer,&count,&packet,nullptr,nullptr),"graph capture buffer");
+                            {
+                                CapturePacket release(reader.get(),count);
+                                if(!ring.push(packet&AUDCLNT_BUFFERFLAGS_SILENT ? nullptr : reinterpret_cast<float*>(buffer),count))overflows.fetch_add(count,std::memory_order_relaxed);
+                                if(packet&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)discontinuities.fetch_add(1,std::memory_order_relaxed);
+                                frames.fetch_add(count,std::memory_order_relaxed);
+                            }
+                            check(reader->GetNextPacketSize(&next),"graph next capture packet");
+                        }
+                    }
+                }
+            } catch(const std::exception& failure) {
+                { std::lock_guard lock(error_lock);error=failure.what(); }
+                if(!announced)started.set_exception(std::current_exception());
+            }
+            running.store(false);
+        });
+        if(ready.wait_for(std::chrono::seconds(12))!=std::future_status::ready)throw std::runtime_error("audio stream startup timed out");
+        ready.get();
+    }
+};
+AudioStream::AudioStream(const CaptureOptions& options,size_t channels):impl_(std::make_unique<Impl>(channels)) { impl_->start(options,false); }
+AudioStream::AudioStream(const std::wstring& id,size_t channels):impl_(std::make_unique<Impl>(channels)) { CaptureOptions options;options.endpoint=id;impl_->start(options,true); }
+AudioStream::~AudioStream()=default;
+void AudioStream::read(float* data,size_t count) noexcept {
+    if(impl_->capture_prefill && impl_->ring.available()<960) { std::fill_n(data,count*impl_->channels,0.0f);return; }
+    impl_->capture_prefill=false;const size_t got=impl_->ring.pop(data,count);impl_->underruns.fetch_add(count-got,std::memory_order_relaxed);
+    if(got<count)impl_->capture_prefill=true;
+}
+void AudioStream::write(const float* data,size_t count) noexcept { if(!impl_->ring.push(data,count))impl_->overflows.fetch_add(count,std::memory_order_relaxed); }
+StreamStats AudioStream::stats() const {
+    std::lock_guard lock(impl_->error_lock);
+    return {impl_->frames.load(),impl_->underruns.load(),impl_->overflows.load(),impl_->discontinuities.load(),impl_->running.load(),impl_->error};
 }
 } // namespace sonicanvas::win
