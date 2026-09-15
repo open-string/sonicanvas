@@ -44,7 +44,7 @@ class ProcessPlugin final : public GraphStream {
 public:
   explicit ProcessPlugin(const GraphNode &node) : node_(node) {
     {
-      std::lock_guard guard(faults_lock);
+      std::lock_guard fault_guard(faults_lock);
       if (auto found = faults.find(node.id); found != faults.end()) {
         error_ = found->second;
         return;
@@ -127,7 +127,7 @@ public:
       if (params.contains("parameters"))
         node_.parameters = params.at("parameters");
       {
-        std::lock_guard guard(faults_lock);
+        std::lock_guard fault_guard(faults_lock);
         faults.erase(node_.id);
       }
       try {
@@ -158,7 +158,7 @@ private:
   void fail(const std::string &reason) noexcept {
     try {
       error_ = reason;
-      std::lock_guard guard(faults_lock);
+      std::lock_guard fault_guard(faults_lock);
       faults[node_.id] = reason;
     } catch (...) {
     }
