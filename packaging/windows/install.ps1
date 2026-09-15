@@ -79,6 +79,9 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive,$stage)
     $source=Join-Path $stage 'sonicanvas-windows-x64'
     & (Join-Path $source 'installer\Install-Sonicanvas.ps1') -Source $source -Root $Root
+    # The versioned engine stays byte-for-byte intact. This root-level adapter
+    # supplies its required arguments for Windows PowerShell 5 and custom paths.
+    Copy-Item -LiteralPath (Join-Path $Prerequisites 'manage.ps1') -Destination (Join-Path $Root 'Install-Sonicanvas.ps1') -Force
     $result=@{installed=$true;root=$Root;webView2=(Has-WebView);visualCpp=(Has-VC $vcVersion);rebootRequired=$reboot;driverInstalled=$false;archiveSha256=$ExpectedHash} | ConvertTo-Json
     $result | Set-Content -LiteralPath (Join-Path $Prerequisites 'install-result.json')
     Write-Host $result

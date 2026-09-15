@@ -37,10 +37,10 @@ foreach($name in $urls.Keys) {
     if($name -eq 'vc_redist.x64.exe') {$metadata[$name].minimumDllVersion=('{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart)}
 }
 $metadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dependencies 'prerequisites.json') -Encoding UTF8
-foreach($name in @('setup.iss','install.ps1','ChineseSimplified.isl','Inno-Setup-LICENSE.txt')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $work -Force}
+foreach($name in @('setup.iss','install.ps1','manage.ps1','ChineseSimplified.isl','Inno-Setup-LICENSE.txt')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $work -Force}
 # PowerShell 5 and Inno Setup must both decode Chinese strings as UTF-8.
 $utf8=[Text.UTF8Encoding]::new($true)
-foreach($name in @('setup.iss','install.ps1','ChineseSimplified.isl')) {
+foreach($name in @('setup.iss','install.ps1','manage.ps1','ChineseSimplified.isl')) {
     $file=Join-Path $work $name;[IO.File]::WriteAllText($file,[IO.File]::ReadAllText($file),$utf8)
 }
 @"

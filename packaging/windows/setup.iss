@@ -45,6 +45,7 @@ chinesesimplified.Launch=启动 Sonicanvas
 [Files]
 Source: "{#PayloadPath}"; DestName: "payload.zip"; Flags: dontcopy nocompression
 Source: "install.ps1"; Flags: dontcopy
+Source: "manage.ps1"; Flags: dontcopy
 Source: "{#PrerequisitePath}\*"; Flags: dontcopy nocompression
 
 [Run]
@@ -82,6 +83,7 @@ begin
   if Installed then exit;
   WizardForm.PreparingLabel.Caption := CustomMessage('Working');
   ExtractTemporaryFile('install.ps1');
+  ExtractTemporaryFile('manage.ps1');
   ExtractTemporaryFile('payload.zip');
   ExtractTemporaryFile('webview-bootstrapper.exe');
   ExtractTemporaryFile('vc_redist.x64.exe');

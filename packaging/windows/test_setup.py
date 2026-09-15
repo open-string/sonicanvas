@@ -82,7 +82,7 @@ def installed():
     for name,digest in manifest.items():assert hashlib.sha256((directory/name).read_bytes()).hexdigest().lower()==digest.lower(),name
     assert json.loads((directory/'BUILD-INFO.json').read_text(encoding='utf-8-sig'))['sourceCommit']==source['appCommit']
     return directory,state,manifest
-result={'passed':False,'driverInstalled':False};wizard=None;core=None
+result={'passed':False,'driverInstalled':False};wizard=None;core=None;normal_pid=None
 try:
     # A visible Chinese welcome page, and actual cancellation before any install.
     wizard=subprocess.Popen([str(setup),'/SP-','/LANG=chinesesimplified','/NORESTART',f'/DIR={cancelled_target}'])
@@ -142,6 +142,18 @@ try:
         assert max(abs(x) for x in samples)>10000
     result['installedApplicationUiAndWav']=True
     print('PASS installed application UI and WAV',flush=True)
+    # Exercise the actual Start menu link and normal user session as well as
+    # the isolated UI smoke mode. Only this test's process tree is terminated.
+    os.startfile(str(shortcut))
+    normal=wait(lambda:user.FindWindowW(None,'Sonicanvas · Windows Preview'))
+    normal_pid=process_id(normal)
+    wait(lambda:(data/'endpoint.json').exists())
+    p=execute([str(directory/'sonicanvas-cli.exe'),'status'])
+    assert p.returncode==0,p.stdout
+    health=json.loads(p.stdout);assert health['ok'] and health['data']['appVersion']==source['version']
+    killed=execute(['taskkill','/PID',str(normal_pid),'/T','/F'])
+    assert killed.returncode==0,killed.stdout
+    normal_pid=None;result['startMenuLaunchAndCli']=True
     (target/'user-added.txt').write_text('preserve me')
     before=(target/'current.json').read_bytes()
     # Discover the registered custom directory without requiring /DIR again.
@@ -153,7 +165,7 @@ try:
     core=subprocess.Popen([str(directory/'sc-audio-win.exe'),'core'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     time.sleep(.5)
     p=execute(uninstall)
-    assert p.returncode!=0 and (target/'.sonicanvas-install').exists(),p.stdout
+    assert p.returncode!=0 and 'Quit Sonicanvas from its tray menu before uninstalling' in p.stdout and (target/'.sonicanvas-install').exists(),p.stdout
     core.kill();core.wait(timeout=15);core=None;result['activeApplicationUninstallRefused']=True
     p=execute(uninstall)
     assert p.returncode==0,p.stdout
@@ -169,6 +181,7 @@ try:
 except BaseException as e:
     result['error']=repr(e);raise
 finally:
+    if normal_pid:subprocess.run(['taskkill','/PID',str(normal_pid),'/T','/F'],capture_output=True)
     if core and core.poll() is None:core.kill();core.wait()
     if wizard and wizard.poll() is None:subprocess.run(['taskkill','/PID',str(wizard.pid),'/T','/F'],capture_output=True)
     # Preserve bootstrapper transcripts as well as Inno logs on failure.
