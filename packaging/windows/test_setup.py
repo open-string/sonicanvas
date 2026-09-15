@@ -21,6 +21,7 @@ source=json.loads((Path(__file__).parent/'source.json').read_text())
 user=ctypes.windll.user32
 user.FindWindowW.argtypes=[wintypes.LPCWSTR,wintypes.LPCWSTR];user.FindWindowW.restype=wintypes.HWND
 user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
+user.GetClassNameW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
 user.SendMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
 user.PostMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
 user.PostMessageW.restype=wintypes.BOOL
@@ -38,6 +39,8 @@ def wait(predicate,seconds=30):
     raise AssertionError('Native setup condition timed out')
 def label(hwnd):
     value=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,value,len(value));return value.value
+def window_class(hwnd):
+    value=ctypes.create_unicode_buffer(128);user.GetClassNameW(hwnd,value,len(value));return value.value
 def children(hwnd):
     result=[]
     @CALLBACK
@@ -64,12 +67,25 @@ try:
     wait(lambda:user.IsWindowVisible(hwnd))
     buttons=children(hwnd)
     assert any('下一步' in label(x) for x in buttons),[label(x) for x in buttons]
+    # Controls can exist before Windows has presented the first painted frame.
+    time.sleep(1)
     screenshot(hwnd,'setup-welcome-zh.png')
     # BM_CLICK may open a modal confirmation. Queue it so our thread can dismiss
     # that dialog instead of blocking inside SendMessage until it is dismissed.
     cancel=next(x for x in buttons if '取消' in label(x));assert user.PostMessageW(cancel,0xF5,0,0)
     confirm=wait(lambda:user.FindWindowW('#32770',None))
-    yes=user.GetDlgItem(confirm,6);assert yes;assert user.PostMessageW(yes,0xF5,0,0)
+    # Inno can use TaskDialog custom buttons rather than Win32 IDYES (6).
+    # Wait for its controls as the top-level HWND is created before its buttons.
+    def confirmation_button():
+        for child in children(confirm):
+            name=label(child).replace('&','').strip()
+            if 'button' in window_class(child).lower() and (name.startswith('是') or name.lower().startswith('yes')):
+                return child
+    try:yes=wait(confirmation_button)
+    except AssertionError:
+        screenshot(confirm,'cancel-confirmation-error.png')
+        raise AssertionError([(window_class(x),label(x)) for x in children(confirm)])
+    assert user.PostMessageW(yes,0xF5,0,0)
     wizard.wait(timeout=30);wizard=None
     assert not cancelled_target.exists();result['nativeChineseWizardAndCancel']=True
     print('PASS native Chinese wizard and cancellation',flush=True)
