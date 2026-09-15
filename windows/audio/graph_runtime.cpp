@@ -22,7 +22,7 @@ struct GraphRuntime::Io final : GraphIo {
     void read(const GraphNode& node,float* pcm,size_t count) noexcept override {
         const auto entry=plan.sources.find(node.id);
         if(entry!=plan.sources.end())entry->second.stream->read(pcm,count);
-        else std::fill(pcm,pcm+count*node.channels,0);
+        else std::fill(pcm,pcm+count*node.channels,0.0f);
     }
     void write(const GraphNode& node,const float* pcm,size_t count,size_t) noexcept override {
         if(node.kind==GraphNode::Kind::recorder) {
@@ -124,6 +124,7 @@ Json GraphRuntime::record_start(const std::string& id,const std::filesystem::pat
     }
     if(channels==0)throw std::runtime_error("recorder must belong to the active audio graph");
     Recording rec{std::make_shared<AsyncRecorder>(file,channels),file,channels};
+    recording_faults_.erase(id);
     { std::lock_guard guard(lock_);recordings_.emplace(id,rec); }
     return recording_json(id,rec,false);
 }
@@ -134,9 +135,17 @@ Json GraphRuntime::record_stop(const std::string& id) {
         if(found==recordings_.end())throw std::runtime_error("recorder is not running");
         rec=std::move(found->second);recordings_.erase(found);
     }
-    rec.writer->finish();auto result=recording_json(id,rec,true);completed_.push_back(result);return result;
+    rec.writer->finish();auto result=recording_json(id,rec,true);completed_.push_back(result);
+    if(rec.writer->failed())recording_faults_[id]=rec.writer->error()+"; valid file: "+result["file"].get<std::string>();
+    if(completed_.size()>100)completed_.erase(completed_.begin(),completed_.end()-100);
+    return result;
 }
 Json GraphRuntime::status() {
+    // Detach failed writers before publishing status, so the UI never presents
+    // a stopped/full-disk recording as still recording successfully.
+    std::vector<std::string> failed;
+    for(const auto& [id,rec]:recordings_)if(rec.writer->failed())failed.push_back(id);
+    for(const auto& id:failed)record_stop(id);
     std::shared_ptr<Plan> plan;
     { std::lock_guard guard(lock_);plan=plan_; }
     struct Meter { std::array<float,64> in{},out{}; };
@@ -169,6 +178,7 @@ Json GraphRuntime::status() {
             if(!state.value("error",std::string()).empty())result["sourceErrors"][id]=state["error"];
         }
     }
+    for(const auto& [id,error]:recording_faults_.items())result["sourceErrors"][id]=error;
     for(const auto& [id,rec]:records)result["recordings"].push_back(recording_json(id,rec,false));
     return result;
 }

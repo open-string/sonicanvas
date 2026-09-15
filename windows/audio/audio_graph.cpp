@@ -124,7 +124,8 @@ void AudioGraph::adopt_state(const AudioGraph& old) noexcept {
     if(profile_id_!=old.profile_id_)return;
     for(auto& n:nodes_) {
         const auto at=old.index_.find(n.id);if(at==old.index_.end())continue;const auto& was=old.nodes_[at->second];
-        if(n.kind!=was.kind)continue;n.previous_gain=was.previous_gain;n.phase=was.phase;
+        if(n.kind!=was.kind)continue;
+        n.previous_gain=was.previous_gain;n.phase=was.phase;
         if(n.previous_input_gains.size()==was.previous_input_gains.size())std::copy(was.previous_input_gains.begin(),was.previous_input_gains.end(),n.previous_input_gains.begin());
         if(n.channels==was.channels && n.filter_type==was.filter_type) { std::copy(was.z1.begin(),was.z1.end(),n.z1.begin());std::copy(was.z2.begin(),was.z2.end(),n.z2.begin()); }
     }
@@ -133,7 +134,7 @@ void AudioGraph::adopt_state(const AudioGraph& old) noexcept {
 bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
     if(frames==0 || frames>graph_quantum)return false;
     for(size_t at:order_) {
-        auto& n=nodes_[at];std::fill(n.input.begin(),n.input.end(),0);std::fill(n.output.begin(),n.output.end(),0);
+        auto& n=nodes_[at];std::fill(n.input.begin(),n.input.end(),0.0f);std::fill(n.output.begin(),n.output.end(),0.0f);
         const float end=n.muted ? 0 : n.gain,start=n.previous_gain<0 ? end : n.previous_gain;
         n.previous_gain=end;
         for(const auto& edge:n.edges) {

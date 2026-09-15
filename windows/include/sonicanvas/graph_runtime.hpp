@@ -41,6 +41,7 @@ private:
     std::shared_ptr<Plan> plan_;
     std::unordered_map<std::string,Recording> recordings_;
     Json completed_=Json::array();
+    Json recording_faults_=Json::object();
     std::mutex lock_;
     std::atomic_bool stopping_{false};
     std::atomic<uint64_t> quanta_{0},late_quanta_{0};

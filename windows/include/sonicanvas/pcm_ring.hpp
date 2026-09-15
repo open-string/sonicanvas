@@ -7,6 +7,11 @@
 #include <stdexcept>
 #include <vector>
 
+#ifdef _MSC_VER
+#pragma warning(push)
+// The queue deliberately puts producer/consumer indices on separate cache lines.
+#pragma warning(disable:4324)
+#endif
 namespace sonicanvas {
 // One producer / one consumer, interleaved float frames. Allocate before audio
 // starts. Overflow is explicit; an old unread frame is never overwritten.
@@ -23,7 +28,7 @@ public:
         const uint64_t tail=tail_.load(std::memory_order_relaxed);
         const auto count=std::min<uint64_t>(frames,head_.load(std::memory_order_acquire)-tail);
         for(size_t f=0;f<count;++f)for(size_t c=0;c<channels_;++c)output[f*channels_+c]=data_[((tail+f)%capacity_)*channels_+c];
-        if(pad)std::fill(output+count*channels_,output+frames*channels_,0);
+        if(pad)std::fill(output+count*channels_,output+frames*channels_,0.0f);
         tail_.store(tail+count,std::memory_order_release);return static_cast<size_t>(count);
     }
     size_t available() const noexcept { const auto tail=tail_.load(std::memory_order_acquire); return static_cast<size_t>(head_.load(std::memory_order_acquire)-tail); }
@@ -38,3 +43,7 @@ private:
     alignas(64) std::atomic<uint64_t> tail_{0};
 };
 } // namespace sonicanvas
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif

@@ -79,7 +79,7 @@ try
     File.Delete(Path.Combine(home,"config.json"));Directory.CreateDirectory(Path.Combine(home,"config.json"));
     using(var e=new RoutingEngine(home))
     {
-        var before=e.Snapshot();try { e.AddProfile(Obj("{\"name\":\"cannot-save\"}"));throw new Exception("write should fail"); }catch(IOException) { }
+        var before=e.Snapshot();try { e.AddProfile(Obj("{\"name\":\"cannot-save\"}"));throw new Exception("write should fail"); }catch(Exception failure) when(failure is IOException or UnauthorizedAccessException) { }
         Check(JsonNode.DeepEquals(before,e.Snapshot()),"disk failure does not commit memory state");
     }
 }

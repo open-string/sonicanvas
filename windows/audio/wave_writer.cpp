@@ -51,7 +51,7 @@ std::FILE* create_exclusive(const std::filesystem::path& path) {
 
 WaveWriter::WaveWriter(const std::filesystem::path& path, uint16_t channels) {
     if (channels < 1 || channels > 64) throw std::invalid_argument("WAV channels must be 1..64");
-    block_align_ = channels * 2;
+    block_align_ = static_cast<uint16_t>(channels * 2);
     file_.reset(create_exclusive(path));
     std::array<unsigned char, 44> header{};
     std::memcpy(header.data(), "RIFF", 4);
