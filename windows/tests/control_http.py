@@ -52,6 +52,10 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-http-') as folder:
                     time.sleep(.05)
             else:
                 raise AssertionError('server did not become ready')
+            health=ok('GET', '/api/health')
+            assert Path(health['dataDirectory']) == Path(folder)
+            assert Path(health['logDirectory']) == Path(folder)/'logs'
+            assert isinstance(ok('GET', '/api/hardware')['available'], bool)
             assert b'<html' in request('GET', '/')[1]
             for endpoint in ['physical', 'apps', 'hardware', 'permissions', 'plugins', 'vdevices', 'preferences', 'record/status']:
                 ok('GET', '/api/' + endpoint)

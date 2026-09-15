@@ -366,6 +366,8 @@ async function loadAll() {
   state.vdevices = vdevices || { driver: false, devices: [] };
   state.appVersion = health?.appVersion || null;
   state.platform = health?.platform;
+  state.dataDirectory = health?.dataDirectory;
+  state.logDirectory = health?.logDirectory;
   setPlatform(state.platform);
   applyLang();
   ensureSelection();
@@ -1289,7 +1291,15 @@ const noteName = (n) => `${NOTE_NAMES[n % 12]}${Math.floor(n / 12) - 1}`;
 /** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
  *  一种头一个故事：固定（图钉）= 常驻画布；× = 从画布移除 —— 设备/应用/处理节点全部一致。
  *  设备与应用画布唯一（固定与否决定是否随活动自动隐藏）；插件节点可多个同类，× 直接删除。 */
+function nodeAudioError(node) {
+  if (state.platform !== 'windows' || !node) return null;
+  const errors = state.hardware?.sourceErrors || {};
+  return errors[node.id] || Object.entries(errors).find(([id]) => id.startsWith(node.id + '/'))?.[1] || null;
+}
+
 function nodeHeadHtml(node, icon, title, badge = '') {
+  const audioError = nodeAudioError(node);
+  if (audioError) badge += `<span class="bypass-badge" role="status" title="${esc(String(audioError))}">${t('node.audioError')}</span>`;
   const pinnable = node.kind === 'input' || node.kind === 'application' || node.kind === 'device' || node.kind === 'soundcard';
   let action = '';
   if (pinnable) {
@@ -1921,7 +1931,7 @@ function computeLive(p, byId) {
     if (seen.has(n.id)) return false;
     seen.add(n.id);
     let v = false;
-    if (n) {
+    if (n && !nodeAudioError(n)) {
       if (n.kind === 'application') {
         const info = state.apps.find((a) => a.name === n.ref?.name);
         v = !!info?.playing;
@@ -4318,7 +4328,7 @@ const ACTIONS = {
     if (!popover) return;
     closePopover();
     toast(t('add.pickHint'));
-    const res = await doAction(() => IS_WINDOWS && window.chrome?.webview ? pickWindowsAudio('pick-application') : api('POST', '/api/apps/pick', {}));
+    const res = await doAction(() => state.platform === 'windows' && window.chrome?.webview ? pickWindowsAudio('pick-application') : api('POST', '/api/apps/pick', {}));
     if (!res || res.canceled || !res.name || !p) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
@@ -5434,7 +5444,9 @@ function connectSSE() {
     }
     render();
     api('GET', '/api/hardware').then((h) => {
+      const faultsChanged = JSON.stringify(state.hardware?.sourceErrors || {}) !== JSON.stringify(h?.sourceErrors || {});
       state.hardware = h;
+      if (faultsChanged) render();
       // 启动晚于插件失败：补齐降级直通徽标（SSE 只推变更，历史失败从 status 取）
       if (h?.pluginWarnings && Object.keys(h.pluginWarnings).length
         && !Object.keys(state.pluginErrors).length) {
@@ -5445,7 +5457,13 @@ function connectSSE() {
     api('GET', '/api/system-audio').then((s2) => { state.sysAudio = s2; }).catch(() => {});
     markPopoverAdded();
   });
-  es.addEventListener('hardware', (ev) => { state.hardware = JSON.parse(ev.data); renderStatusBar(); });
+  es.addEventListener('hardware', (ev) => {
+    const next = JSON.parse(ev.data);
+    const faultsChanged = JSON.stringify(state.hardware?.sourceErrors || {}) !== JSON.stringify(next?.sourceErrors || {});
+    state.hardware = next;
+    if (faultsChanged) render(); else renderStatusBar();
+    if ($('#settings-layer')?.getAttribute('aria-hidden') === 'false' && settingsTab === 'about') updateSettingsDom();
+  });
   es.addEventListener('levels', (ev) => {
     state.levels = JSON.parse(ev.data);
     computeTargets();
@@ -5810,8 +5828,8 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(state.appVersion || '—')}</code></div>
           <div class="st-kv"><span>${t('settings.core')}</span><code>${hw.available ? (hw.started ? t('settings.coreRunning', { rate: hw.rate ?? '' }) : t('settings.coreIdle')) : t('settings.coreUnavailable')}${hw.version != null ? ` · ${t('settings.coreProto')} v${esc(String(hw.version))}` : ''}</code></div>
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
-          <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/sonicanvas</code></div>
-          <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/sonicanvas/daemon.log</code></div>
+          <div class="st-kv"><span>${t('settings.dataDir')}</span><code>${esc(state.dataDirectory || '~/Library/Application Support/sonicanvas')}</code></div>
+          <div class="st-kv"><span>${t('settings.log')}</span><code>${esc(state.logDirectory || '~/Library/Application Support/sonicanvas/daemon.log')}</code></div>
           <div class="st-row plain">
             <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
             <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>

@@ -68,6 +68,7 @@ internal sealed partial class StudioWindow
     }
     private async Task SmokeNewCapabilities()
     {
+        await SmokeFileDialogs();
         await SmokeClick("[data-action='open-add']");
         await SmokeClick("[data-action='add-tab'][data-tab='midi']");
         await SmokeClick("[data-action='add-midi'][data-virtual='1']");

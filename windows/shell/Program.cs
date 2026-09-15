@@ -153,7 +153,7 @@ internal sealed partial class StudioWindow : Form
         smokeResult=new JsonObject {
             ["passed"]=true,["nativeWindowCreated"]=true,["canvasRendered"]=true,["nativeSettingsMenu"]=true,
             ["nativeNewProfileMenu"]=true,["canvasAddNodes"]=true,["canvasStereoAutoWire"]=true,
-            ["canvasPlayRecordStop"]=true,["canvasMidiKeyboard"]=true,["canvasKeyboardEvents"]=true,["canvasPluginReplacement"]=true,["canvasPluginRetry"]=true,["trayHideRestore"]=true,["canvasSequencerStartStop"]=true,["firstVirtualCardForm"]=true,["channelChoices"]=64,["recording"]=recording,
+            ["canvasPlayRecordStop"]=true,["nativeAudioFileDialog"]=smokeAudioFileAccepted,["nativeApplicationFileDialog"]=smokeApplicationFileAccepted,["canvasMidiKeyboard"]=true,["canvasKeyboardEvents"]=true,["canvasPluginReplacement"]=true,["canvasPluginRetry"]=true,["trayHideRestore"]=true,["canvasSequencerStartStop"]=true,["firstVirtualCardForm"]=true,["channelChoices"]=64,["recording"]=recording,
             ["webView2"]=browser.CoreWebView2.Environment.BrowserVersionString,["driverInstalledByTest"]=false,
             ["hardwareAudioValidated"]=false,["operatingSystem"]=Environment.OSVersion.VersionString
         };
@@ -167,16 +167,22 @@ internal sealed partial class StudioWindow : Form
             var request=JsonNode.Parse(e.WebMessageAsJson);string? id=request?["id"]?.GetValue<string>();
             string? command=request?["command"]?.GetValue<string>();
             if(id is null || id.Length>100 || command is not ("pick-audio" or "pick-application"))return;
-            bool application=command=="pick-application";
-            using var dialog=new OpenFileDialog { Title=application ? "选择应用程序" : "选择音频文件",Filter=application ? "Windows 应用程序|*.exe" : "音频文件|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.wma|所有文件|*.*",CheckFileExists=true,Multiselect=false };
-            JsonObject? result=null;
-            if(dialog.ShowDialog(this)==DialogResult.OK)
-                result=application ? new() { ["executablePath"]=dialog.FileName,["name"]=Path.GetFileNameWithoutExtension(dialog.FileName),["platform"]="windows" }
-                                   : new() { ["file"]=dialog.FileName,["name"]=Path.GetFileName(dialog.FileName) };
-            browser.CoreWebView2.PostWebMessageAsJson(new JsonObject { ["id"]=id,["result"]=result }.ToJsonString());
+            // Modal dialogs must run after WebView2's event callback returns.
+            BeginInvoke(()=>PickLocalFile(id,command=="pick-application"));
         }
         catch(JsonException) { }
         catch(InvalidOperationException) { }
+    }
+    private void PickLocalFile(string id,bool application)
+    {
+        if(closing)return;
+        using var dialog=new OpenFileDialog { Title=application ? "选择应用程序" : "选择音频文件",Filter=application ? "Windows 应用程序|*.exe" : "音频文件|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.wma|所有文件|*.*",CheckFileExists=true,Multiselect=false };
+        using var smokeDriver=DriveSmokeFileDialog(dialog,application);
+        JsonObject? result=null;
+        if(dialog.ShowDialog(this)==DialogResult.OK)
+            result=application ? new() { ["executablePath"]=dialog.FileName,["name"]=Path.GetFileNameWithoutExtension(dialog.FileName),["platform"]="windows" }
+                               : new() { ["path"]=dialog.FileName,["name"]=Path.GetFileName(dialog.FileName) };
+        if(!closing)browser.CoreWebView2.PostWebMessageAsJson(new JsonObject { ["id"]=id,["result"]=result }.ToJsonString());
     }
     private async Task Pump(StreamReader reader)
     {

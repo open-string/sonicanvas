@@ -48,12 +48,15 @@ public sealed class NativeAudio : IAsyncDisposable
     {
         if(OperatingSystem.IsWindows() && executable is not null)
         {
-            var info=new ProcessStartInfo(executable) {UseShellExecute=false,CreateNoWindow=true};info.ArgumentList.Add("route-guardian");info.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));info.ArgumentList.Add(takeover.JournalPath);
+            // Recovery can outlive this service. Give it private standard handles
+            // so it cannot hold the shell's log file or terminal pipes open.
+            var info=new ProcessStartInfo(executable) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};info.ArgumentList.Add("route-guardian");info.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));info.ArgumentList.Add(takeover.JournalPath);
             routeGuardian=Process.Start(info);
+            routeGuardian?.BeginOutputReadLine();routeGuardian?.BeginErrorReadLine();
         }
         worker=Task.Run(Run);
     }
-    public JsonObject Hardware { get { lock(stateLock)return (JsonObject)hardware.DeepClone(); } }
+    public JsonObject Hardware { get { lock(stateLock) {var result=(JsonObject)hardware.DeepClone();result["available"]=executable is not null;result["version"]=hello["protocol"].Copy();return result;} } }
     public JsonObject Physical { get { lock(stateLock)return (JsonObject)physical.DeepClone(); } }
     public JsonArray Apps { get { lock(stateLock)return (JsonArray)apps.DeepClone(); } }
     public JsonArray Recordings { get { lock(stateLock)return nativeState["recordings"]?.DeepClone() as JsonArray ?? []; } }
@@ -61,7 +64,8 @@ public sealed class NativeAudio : IAsyncDisposable
     public JsonArray Logs { get { lock(stateLock)return new JsonArray(log.Select(x=>x.DeepClone()).ToArray()); } }
     private void Log(string message)
     {
-        var item=new JsonObject { ["time"]=J.Now(),["level"]="info",["message"]=message };
+        long now=J.Now();
+        var item=new JsonObject { ["time"]=now,["at"]=now,["level"]="info",["message"]=message,["msg"]=message };
         lock(stateLock) { log.Enqueue(item);while(log.Count>80)log.Dequeue(); }
         events.Publish("event-log",item);
     }
@@ -114,7 +118,7 @@ public sealed class NativeAudio : IAsyncDisposable
     {
         var child=process;process=null;
         if(child is null)return;
-        try { if(!child.HasExited)child.Kill(entireProcessTree:true); } catch(InvalidOperationException) { }
+        try { if(!child.HasExited)child.Kill(entireProcessTree:true);child.WaitForExit(5000); } catch(InvalidOperationException) { }
         child.Dispose();appliedGraph=null;appliedProfile=null;
     }
     private async Task Launch()
@@ -224,7 +228,7 @@ public sealed class NativeAudio : IAsyncDisposable
             foreach(var (id,stream) in streams)
                 if(stream?["capture"]?["finished"].Boolean()==true && active["nodes"].Array().OfType<JsonObject>().Any(n=>n["id"].Text()==id && n["kind"].Text()=="player" && n["params"]?["on"].Flag()==true))
                     routing.UpdateNode(active["id"].Text()!,id,new JsonObject { ["on"]=false });
-        var hw=new JsonObject { ["started"]=true,["ready"]=true,["platform"]=hello["platform"].Copy(),["active"]=status["active"].Copy(),["error"]=graphError,["sourceErrors"]=errors.DeepClone(),["processId"]=process?.Id,["rate"]=48,["lateQuanta"]=status["lateQuanta"].Copy() };
+        var hw=new JsonObject { ["available"]=true,["version"]=hello["protocol"].Copy(),["started"]=true,["ready"]=true,["platform"]=hello["platform"].Copy(),["active"]=status["active"].Copy(),["error"]=graphError,["sourceErrors"]=errors.DeepClone(),["processId"]=process?.Id,["rate"]=48,["lateQuanta"]=status["lateQuanta"].Copy() };
         lock(stateLock) { nativeState=status;hardware=hw; }
         if(hello["platform"].Text()=="windows" && DateTimeOffset.UtcNow>=nextAmbient) {
             nextAmbient=DateTimeOffset.UtcNow.AddMilliseconds(250);
@@ -374,6 +378,10 @@ public sealed class NativeAudio : IAsyncDisposable
         else stop.Cancel();
         if(worker is not null)await worker;
         Kill();if(stderrReader is not null)await stderrReader;
+        // Nothing remains to recover after a clean restore. Join the guardian
+        // before releasing the journal lock; retain it when recovery is pending.
+        if(routeGuardian is not null && takeover.Status["leases"].Array().Count==0)
+            try {if(!routeGuardian.HasExited)routeGuardian.Kill();await routeGuardian.WaitForExitAsync();}catch(InvalidOperationException) {}
         operations.Dispose();stop.Dispose();takeover.Dispose();routeGuardian?.Dispose();
     }
 }
