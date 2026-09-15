@@ -2,6 +2,8 @@
 
 > 基于 v1.1.0 代码整理（2026-09；控制面已由 Node 全量重构为原生 Swift——文中 `model.js`/`engine.js` 等历史文件名已同步替换为 SonicanvasKit 对应模块）。快速上手见 [README](README.zh.md)，开发实录见 [docs/audio-dev.md](docs/audio-dev.md)。
 
+> Windows 平台的迁移评估、单应用捕获与虚拟声卡设计见 [Windows 迁移方案](docs/windows-migration-plan.zh.md)（规划文档，尚未实现）。
+
 ## 1. 总览
 
 ```
