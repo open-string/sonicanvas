@@ -145,7 +145,14 @@ try:
     # Exercise the actual Start menu link and normal user session as well as
     # the isolated UI smoke mode. Only this test's process tree is terminated.
     os.startfile(str(shortcut))
-    normal=wait(lambda:user.FindWindowW(None,'Sonicanvas · Windows Preview'))
+    try:normal=wait(lambda:user.FindWindowW(None,'Sonicanvas · Windows Preview'))
+    except AssertionError:
+        direct=execute(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',str(target/'Start-Sonicanvas.ps1')],30)
+        (evidence/'start-menu-error.txt').write_text(direct.stdout,encoding='utf-8')
+        debug_env=os.environ.copy();debug_env['SONICANVAS_TEST_LINK']=str(shortcut)
+        debug=execute(['powershell.exe','-NoProfile','-Command',"$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:SONICANVAS_TEST_LINK);$s|Select-Object TargetPath,Arguments,WorkingDirectory|ConvertTo-Json"],env=debug_env)
+        print(debug.stdout,flush=True)
+        raise AssertionError(f'Start menu did not open a window; direct launcher exit {direct.returncode}: {direct.stdout}')
     normal_pid=process_id(normal)
     wait(lambda:(data/'endpoint.json').exists())
     p=execute([str(directory/'sonicanvas-cli.exe'),'status'])
@@ -187,5 +194,7 @@ finally:
     # Preserve bootstrapper transcripts as well as Inno logs on failure.
     logdir=Path(os.environ['LOCALAPPDATA'])/'Sonicanvas.WindowsPreview/logs'
     for log in logdir.glob('install-*.log'):
+        shutil.copy2(log,evidence/log.name)
+    for log in logdir.glob('shell-*.log'):
         shutil.copy2(log,evidence/log.name)
     (evidence/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
