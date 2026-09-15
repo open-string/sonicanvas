@@ -6,7 +6,7 @@ AppId=SonicanvasWindowsPreviewBootstrap
 AppName=Sonicanvas Windows Preview
 AppVersion={#AppVersion}
 AppPublisher=Sonicanvas
-DefaultDirName={localappdata}\Programs\SonicanvasPreview
+DefaultDirName={code:GetInstallRoot}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -53,6 +53,18 @@ var
   Installed: Boolean;
   RebootNeeded: Boolean;
 
+function GetInstallRoot(Param: String): String;
+var
+  Candidate: String;
+  Marker: AnsiString;
+begin
+  Result := ExpandConstant('{localappdata}\Programs\SonicanvasPreview');
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicanvasWindowsPreview', 'InstallLocation', Candidate) then
+    if LoadStringFromFile(AddBackslash(Candidate) + '.sonicanvas-install', Marker) then
+      if Marker = 'org.sonicanvas.windows-preview.install.v1' then
+        Result := Candidate;
+end;
+
 procedure InitializeWizard;
 begin
   WizardForm.WelcomeLabel2.Caption := CustomMessage('Details');
@@ -79,7 +91,7 @@ begin
     Result := SysErrorMessage(Code)
   else if (Code <> 0) and (Code <> 3010) then begin
     if LoadStringFromFile(ExpandConstant('{tmp}\install-error.txt'), Detail) then
-      Result := CustomMessage('Failed') + #13#10 + String(Detail)
+      Result := CustomMessage('Failed') + #13#10 + Utf8Decode(Detail)
     else Result := CustomMessage('Failed') + ' ' + IntToStr(Code);
   end else begin
     Installed := True;

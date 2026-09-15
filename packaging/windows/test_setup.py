@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +22,8 @@ user=ctypes.windll.user32
 user.FindWindowW.argtypes=[wintypes.LPCWSTR,wintypes.LPCWSTR];user.FindWindowW.restype=wintypes.HWND
 user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
 user.SendMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
+user.PostMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
+user.PostMessageW.restype=wintypes.BOOL
 user.GetDlgItem.argtypes=[wintypes.HWND,ctypes.c_int];user.GetDlgItem.restype=wintypes.HWND
 user.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
 user.IsWindowVisible.argtypes=[wintypes.HWND]
@@ -44,6 +47,7 @@ def screenshot(hwnd,file):
     rect=wintypes.RECT();assert user.GetWindowRect(hwnd,ctypes.byref(rect))
     ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(evidence/file)
 def execute(args,timeout=420):
+    print('RUN',args,flush=True)
     return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout)
 def installed():
     state=json.loads((target/'current.json').read_text(encoding='utf-8-sig'))
@@ -61,11 +65,14 @@ try:
     buttons=children(hwnd)
     assert any('下一步' in label(x) for x in buttons),[label(x) for x in buttons]
     screenshot(hwnd,'setup-welcome-zh.png')
-    cancel=next(x for x in buttons if '取消' in label(x));user.SendMessageW(cancel,0xF5,0,0)
+    # BM_CLICK may open a modal confirmation. Queue it so our thread can dismiss
+    # that dialog instead of blocking inside SendMessage until it is dismissed.
+    cancel=next(x for x in buttons if '取消' in label(x));assert user.PostMessageW(cancel,0xF5,0,0)
     confirm=wait(lambda:user.FindWindowW('#32770',None))
-    yes=user.GetDlgItem(confirm,6);assert yes;user.SendMessageW(yes,0xF5,0,0)
+    yes=user.GetDlgItem(confirm,6);assert yes;assert user.PostMessageW(yes,0xF5,0,0)
     wizard.wait(timeout=30);wizard=None
     assert not cancelled_target.exists();result['nativeChineseWizardAndCancel']=True
+    print('PASS native Chinese wizard and cancellation',flush=True)
     data=Path(os.environ['LOCALAPPDATA'])/'Sonicanvas.WindowsPreview'
     data.mkdir(parents=True,exist_ok=True);sentinel=data/'installer-acceptance-preserve.txt'
     assert not sentinel.exists();sentinel.write_text('preserve existing user data')
@@ -90,12 +97,15 @@ try:
         samples=array.array('h',wav.readframes(wav.getnframes()));assert samples[::2]==samples[1::2]
         assert max(abs(x) for x in samples)>10000
     result['installedApplicationUiAndWav']=True
+    print('PASS installed application UI and WAV',flush=True)
     (target/'user-added.txt').write_text('preserve me')
     before=(target/'current.json').read_bytes()
-    p=execute(args+[f'/LOG={evidence / "reinstall.log"}'])
+    # Discover the registered custom directory without requiring /DIR again.
+    p=execute([a for a in args if not a.startswith('/DIR=')]+[f'/LOG={evidence / "reinstall.log"}'])
     assert p.returncode in (0,3010),p.stdout
     installed();assert (target/'current.json').read_bytes()==before
     assert sentinel.read_text()=='preserve existing user data';result['reinstallPreservesState']=True
+    result['reinstallDiscoversCustomDirectory']=True
     core=subprocess.Popen([str(directory/'sc-audio-win.exe'),'core'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     time.sleep(.5)
     p=execute(uninstall)
@@ -117,4 +127,8 @@ except BaseException as e:
 finally:
     if core and core.poll() is None:core.kill();core.wait()
     if wizard and wizard.poll() is None:subprocess.run(['taskkill','/PID',str(wizard.pid),'/T','/F'],capture_output=True)
+    # Preserve bootstrapper transcripts as well as Inno logs on failure.
+    logdir=Path(os.environ['LOCALAPPDATA'])/'Sonicanvas.WindowsPreview/logs'
+    for log in logdir.glob('install-*.log'):
+        shutil.copy2(log,evidence/log.name)
     (evidence/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
