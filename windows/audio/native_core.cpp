@@ -2,8 +2,12 @@
 #include "core_protocol.hpp"
 #include "audio_stream.hpp"
 #include "discovery.hpp"
+#include "plugin_host.hpp"
 #include <windows.h>
 namespace sonicanvas::win {
+Json midi_devices();
+Json app_route(const std::string&,const Json&);
+std::shared_ptr<GraphStream> make_midi(const GraphNode&,bool);
 std::shared_ptr<GraphStream> make_media_player(const GraphNode& node);
 namespace {
 class Stream final : public GraphStream {
@@ -17,7 +21,7 @@ public:
         } else {
             CaptureOptions options;
             if(node.kind==GraphNode::Kind::application) {
-                if(ref.value("muteOriginal",false))throw std::runtime_error("muteOriginal is unavailable in Windows loopback capture; disable it to capture without changing app playback");
+                if(ref.value("muteOriginal",false) && !ref.value("takeoverReady",false))throw std::runtime_error(ref.value("takeoverError",std::string("original sound takeover is not ready")));
                 options.kind=CaptureKind::process;options.pid=resolve_process(ref);identity_=process_identity(options.pid);
             } else if(node.kind==GraphNode::Kind::system) {
                 // Excluding our process tree also excludes our render clients,
@@ -38,7 +42,7 @@ public:
             const auto current=process_identity(identity_["pid"].get<uint32_t>());
             if(current["processCreatedAt"]!=identity_["processCreatedAt"]) { s.running=false;s.error="application process was replaced; waiting to rebind"; }
         } catch(...) { s.running=false;s.error="application exited; waiting for its audio session to return"; }
-        return {{"running",s.running},{"frames",s.frames},{"underruns",s.underruns},{"overflows",s.overflows},{"discontinuities",s.discontinuities},{"error",s.error}};
+        return {{"running",s.running},{"frames",s.frames},{"underruns",s.underruns},{"overflows",s.overflows},{"discontinuities",s.discontinuities},{"error",s.error},{"clockCorrectionPpm",s.clock_ppm},{"bufferedFrames",s.buffered_frames},{"clockRecoveries",s.clock_recoveries}};
     }
 private:
     std::unique_ptr<AudioStream> audio_;
@@ -46,9 +50,11 @@ private:
 };
 }
 int run_native_core() {
-    GraphRuntime runtime([](const GraphNode& node,bool render)->std::shared_ptr<GraphStream>{if(node.kind==GraphNode::Kind::player)return make_media_player(node);return std::make_shared<Stream>(node,render);});
-    return core_protocol(runtime,[](const std::string& method,const Json&)->Json {
+    GraphRuntime runtime([](const GraphNode& node,bool render)->std::shared_ptr<GraphStream>{if(node.kind==GraphNode::Kind::plugin)return make_plugin(node);if(node.kind==GraphNode::Kind::midi || node.kind==GraphNode::Kind::midiout)return make_midi(node,render);if(node.kind==GraphNode::Kind::player)return make_media_player(node);return std::make_shared<Stream>(node,render);});
+    return core_protocol(runtime,[](const std::string& method,const Json& params)->Json {
         if(method=="core.hello")return {{"name","sc-audio-win"},{"protocol",1},{"platform","windows"},{"audioGraph",true},{"processLoopback",true},{"ownedCableSupport",true},{"rate",48000},{"quantum",480}};
+        if(method.starts_with("app.route."))return app_route(method,params);
+        if(method=="midi.list")return midi_devices();
         if(method=="core.devices")return physical_devices();
         if(method=="core.processes")return audio_processes();
         throw std::runtime_error("unknown native method: "+method);

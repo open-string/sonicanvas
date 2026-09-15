@@ -4,7 +4,7 @@
 #include <memory>
 
 namespace sonicanvas::win {
-struct StreamStats { uint64_t frames, underruns, overflows, discontinuities; bool running; std::string error; };
+struct StreamStats { uint64_t frames, underruns, overflows, discontinuities; bool running; std::string error; double clock_ppm; size_t buffered_frames; uint64_t clock_recoveries; };
 class AudioStream final {
 public:
     AudioStream(const CaptureOptions& capture,size_t channels);

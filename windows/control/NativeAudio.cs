@@ -13,12 +13,15 @@ public sealed class NativeAudio : IAsyncDisposable
 {
     private readonly RoutingEngine routing;
     private readonly EventHub events;
+    private readonly AppTakeover takeover;
+    public string? TakeoverCardUid=>takeover.CardUid;
+    public void SetTakeoverCard(string? uid)=>takeover.SetCard(uid);
     private readonly string? executable;
     private readonly string recordingsDirectory;
     private readonly SemaphoreSlim operations=new(1,1);
     private readonly CancellationTokenSource stop=new();
     private readonly object stateLock=new();
-    private Process? process;
+    private Process? process,routeGuardian;
     private Task? worker,stderrReader;
     private int requestId;
     private string? appliedGraph;
@@ -28,18 +31,28 @@ public sealed class NativeAudio : IAsyncDisposable
     private JsonArray apps=new();
     private JsonObject hardware=new() { ["started"]=false,["ready"]=false,["error"]="native audio executable is unavailable" };
     private readonly Queue<JsonObject> log=new();
+    private readonly Dictionary<string,string> pluginEdits=new(),pluginWindows=new();
+    private DateTimeOffset nextPluginSave=DateTimeOffset.MinValue;
     private string lastErrors="",lastRecordings="",lastPhysical="",lastApps="",lastHardware="";
     public NativeAudio(RoutingEngine engine,EventHub hub,string home,string? native)
     {
-        routing=engine;events=hub;recordingsDirectory=Path.Combine(home,"recordings");Directory.CreateDirectory(recordingsDirectory);
+        routing=engine;events=hub;takeover=new AppTakeover(home,Call);recordingsDirectory=Path.Combine(home,"recordings");Directory.CreateDirectory(recordingsDirectory);
         executable=native is not null && File.Exists(native) ? Path.GetFullPath(native) : null;
     }
-    public void Start()=>worker=Task.Run(Run);
+    public void Start()
+    {
+        if(OperatingSystem.IsWindows() && executable is not null)
+        {
+            var info=new ProcessStartInfo(executable) {UseShellExecute=false,CreateNoWindow=true};info.ArgumentList.Add("route-guardian");info.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));info.ArgumentList.Add(takeover.JournalPath);
+            routeGuardian=Process.Start(info);
+        }
+        worker=Task.Run(Run);
+    }
     public JsonObject Hardware { get { lock(stateLock)return (JsonObject)hardware.DeepClone(); } }
     public JsonObject Physical { get { lock(stateLock)return (JsonObject)physical.DeepClone(); } }
     public JsonArray Apps { get { lock(stateLock)return (JsonArray)apps.DeepClone(); } }
     public JsonArray Recordings { get { lock(stateLock)return nativeState["recordings"]?.DeepClone() as JsonArray ?? []; } }
-    public JsonObject Diagnostics { get { lock(stateLock)return new() { ["hardware"]=hardware.DeepClone(),["native"]=nativeState.DeepClone(),["hello"]=hello.DeepClone(),["stderr"]=stderr }; } }
+    public JsonObject Diagnostics { get { lock(stateLock)return new() { ["hardware"]=hardware.DeepClone(),["native"]=nativeState.DeepClone(),["hello"]=hello.DeepClone(),["stderr"]=stderr,["appTakeover"]=takeover.Status }; } }
     public JsonArray Logs { get { lock(stateLock)return new JsonArray(log.Select(x=>x.DeepClone()).ToArray()); } }
     private void Log(string message)
     {
@@ -67,6 +80,23 @@ public sealed class NativeAudio : IAsyncDisposable
         catch(OperationCanceledException) when(!stop.IsCancellationRequested)
         { Kill();throw new IOException("audio core command timed out; core was restarted to avoid stale replies"); }
     }
+    public async Task WithGraphSuspended(Func<Task> action)
+    {
+        await operations.WaitAsync(stop.Token);
+        try
+        {
+            _=await Call("graph.set",new() { ["profile"]=null });await takeover.RestoreAll();appliedGraph=null;
+            try {await action();}
+            finally {for(int i=0;i<5;i++) {await Task.Delay(300,stop.Token);await Discover();}await Synchronize();}
+        }
+        finally {operations.Release();}
+    }
+    public async Task<JsonNode> Command(string method,JsonObject? parameters=null)
+    {
+        await operations.WaitAsync(stop.Token);
+        try { await Synchronize();return await Call(method,parameters); }
+        finally { operations.Release(); }
+    }
     private void Kill()
     {
         var child=process;process=null;
@@ -88,6 +118,7 @@ public sealed class NativeAudio : IAsyncDisposable
         var greeting=(await Call("core.hello")).Object();
         if(greeting["protocol"].Rounded()!=1)throw new IOException("unsupported native protocol version");
         lock(stateLock)hello=greeting;
+        await takeover.RestoreAll();
         Log("Native audio core started: "+greeting["name"].Text());
     }
     private JsonObject? BoundGraph()
@@ -120,11 +151,12 @@ public sealed class NativeAudio : IAsyncDisposable
     }
     private async Task Synchronize(bool retry=false)
     {
-        var desired=BoundGraph();string key=desired?.ToJsonString() ?? "null";
+        var desired=BoundGraph();await takeover.Prepare(desired,Physical);string key=desired?.ToJsonString() ?? "null";
         if(key==appliedGraph && !retry)return;
         try { _=await Call("graph.set",new() { ["profile"]=desired });graphError=null; }
         catch(ModelException e)
         {
+            await takeover.RestoreAll();
             // An unsupported graph must never leave an older profile audible.
             _=await Call("graph.set",new() { ["profile"]=null });graphError=e.Message;Log("Audio graph stopped: "+e.Message);
         }
@@ -137,6 +169,27 @@ public sealed class NativeAudio : IAsyncDisposable
         lock(stateLock) { physical=devices;apps=processes; }
         if(deviceKey!=lastPhysical) { lastPhysical=deviceKey;events.Publish("ambient",new JsonObject { ["kind"]="devices" }); }
         if(appKey!=lastApps) { lastApps=appKey;events.Publish("apps",processes); }
+    }
+    private async Task SavePluginChanges(JsonObject status)
+    {
+        var profile=routing.ActiveProfile();if(profile is null)return;
+        bool saveState=DateTimeOffset.UtcNow>=nextPluginSave;
+        if(saveState)nextPluginSave=DateTimeOffset.UtcNow.AddSeconds(2);
+        foreach(var (node,binding) in status["streams"] as JsonObject ?? new())
+        {
+            if(binding?["capture"] is not JsonObject plugin || plugin["parameterRevision"] is null)continue;
+            string key=profile["id"].Text()+":"+node;
+            string revision=plugin["parameterRevision"]!.ToJsonString();bool edited=pluginEdits.GetValueOrDefault(key)!=revision && revision!="0";
+            string opened=plugin["guiOpen"]!.ToJsonString();if(pluginWindows.GetValueOrDefault(key)!=opened) {pluginWindows[key]=opened;events.Publish("ambient",new JsonObject { ["kind"]="plugin-gui",["nodeId"]=node,["open"]=plugin["guiOpen"].Copy() });}
+            string? state=null;
+            try
+            {
+                if(saveState && plugin["stateDirty"].Flag())state=(await Call("plugin.state",new() { ["nodeId"]=node }))["state"].Text();
+                if(edited || state is not null)routing.StorePluginSnapshot(profile["id"].Text()!,node,edited ? plugin["pluginParams"] as JsonObject : null,state);
+                pluginEdits[key]=revision;
+            }
+            catch(ModelException e) {Log("Plugin state: "+e.Message);}
+        }
     }
     private async Task Poll()
     {
@@ -156,6 +209,7 @@ public sealed class NativeAudio : IAsyncDisposable
             lastErrors=encodedErrors;
             foreach(var (nodeId,error) in errors) { events.Publish("source-error",new JsonObject { ["nodeId"]=nodeId,["message"]=error.Copy() });Log($"{nodeId}: {error.Text()}"); }
         }
+        await SavePluginChanges(status);
         // Publish recording membership/error changes only. The UI advances its
         // own elapsed-time labels without rebuilding focused controls.
         string recordsKey=string.Join('|',status["recordings"].Array().Select(r=>$"{r?["nodeId"].Text()}:{r?["file"].Text()}:{r?["error"].Text()}"));
@@ -234,6 +288,7 @@ public sealed class NativeAudio : IAsyncDisposable
         if(!string.Equals(Path.GetDirectoryName(full),recordingsDirectory,OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || Path.GetExtension(full)!=".wav" || !File.Exists(full))throw new ModelException("recording file not found");
         if(new FileInfo(full).LinkTarget is not null)throw new ModelException("recording symlinks are not allowed");return full;
     }
+    private async Task<JsonNode> ShutdownCore() {await takeover.RestoreAll();return await Call("core.shutdown");}
     public async ValueTask DisposeAsync()
     {
         // Let the worker finish its current request before sending shutdown;
@@ -241,13 +296,13 @@ public sealed class NativeAudio : IAsyncDisposable
         if(executable is not null)
         {
             await operations.WaitAsync();
-            try { if(process is not null && !process.HasExited)await Call("core.shutdown"); }
+            try { if(process is not null && !process.HasExited)await ShutdownCore(); }
             catch(Exception e) when(e is IOException or OperationCanceledException or InvalidOperationException or ModelException) { }
             finally { stop.Cancel();operations.Release(); }
         }
         else stop.Cancel();
         if(worker is not null)await worker;
         Kill();if(stderrReader is not null)await stderrReader;
-        operations.Dispose();stop.Dispose();
+        operations.Dispose();stop.Dispose();takeover.Dispose();routeGuardian?.Dispose();
     }
 }

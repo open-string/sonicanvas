@@ -5,6 +5,7 @@
 #include "capture_sink.hpp"
 #include "audio_stream.hpp"
 #include <sonicanvas/pcm_ring.hpp>
+#include <sonicanvas/clock_bridge.hpp>
 #include <audioclient.h>
 #include "process_loopback_compat.hpp"
 #include <mmdeviceapi.h>
@@ -306,16 +307,25 @@ void tone(const std::wstring& id, uint32_t seconds, double frequency, double gai
     }
 }
 struct AudioStream::Impl {
-    explicit Impl(size_t count):channels(count),ring(count) {}
+    explicit Impl(size_t count):channels(count),ring(count),bridge(count) {}
     ~Impl() { stopping.store(true);if(worker.joinable())worker.join(); }
     size_t channels;
     PcmRing ring;
+    ClockBridge bridge;
+    std::atomic<double> clock_ppm{0};
+    std::atomic<uint64_t> clock_recoveries{0};
     std::atomic_bool stopping{false},running{false};
     std::atomic<uint64_t> frames{0},underruns{0},overflows{0},discontinuities{0};
     mutable std::mutex error_lock;
     std::string error;
     std::thread worker;
-    bool capture_prefill=true; // Only the graph consumer touches this flag.
+    size_t consume(float* data,size_t count) noexcept {
+        const auto delivered=bridge.read(ring,data,count);
+        clock_ppm.store(bridge.ppm(),std::memory_order_relaxed);
+        clock_recoveries.store(bridge.recoveries(),std::memory_order_relaxed);
+        if(bridge.recoveries()!=0 && delivered<count)underruns.fetch_add(count-delivered,std::memory_order_relaxed);
+        return delivered;
+    }
 
     void start(CaptureOptions options,bool render) {
         std::promise<void> started;auto ready=started.get_future();
@@ -340,7 +350,6 @@ struct AudioStream::Impl {
                     BYTE* prime=nullptr;check(writer->GetBuffer(capacity,&prime),"prime graph output");check(writer->ReleaseBuffer(capacity,AUDCLNT_BUFFERFLAGS_SILENT),"prime graph output release");
                 } else check(client->GetService(__uuidof(IAudioCaptureClient),reinterpret_cast<void**>(reader.put())),"get graph capture service");
                 AudioPriority priority;RunningClient playback(client.get());running.store(true);announced=true;started.set_value();
-                bool render_prefill=true;
                 while(!stopping.load(std::memory_order_relaxed)) {
                     const DWORD waited=WaitForSingleObject(event.get(),100);
                     if(waited==WAIT_FAILED)check_win(FALSE,"graph stream wait");if(waited==WAIT_TIMEOUT)continue;
@@ -349,9 +358,7 @@ struct AudioStream::Impl {
                         if(padding>capacity)throw std::runtime_error("invalid graph render padding");
                         const UINT32 count=capacity-padding;if(count==0)continue;
                         BYTE* buffer=nullptr;check(writer->GetBuffer(count,&buffer),"graph render buffer");
-                        size_t delivered=0;
-                        if(render_prefill && ring.available()<960)std::fill_n(reinterpret_cast<float*>(buffer),count*channels,0.0f);
-                        else { render_prefill=false;delivered=ring.pop(reinterpret_cast<float*>(buffer),count);underruns.fetch_add(count-delivered,std::memory_order_relaxed);if(delivered<count)render_prefill=true; }
+                        consume(reinterpret_cast<float*>(buffer),count);
                         check(writer->ReleaseBuffer(count,0),"graph render release");frames.fetch_add(count,std::memory_order_relaxed);
                     } else {
                         UINT32 next=0;check(reader->GetNextPacketSize(&next),"graph capture packet size");
@@ -382,13 +389,11 @@ AudioStream::AudioStream(const CaptureOptions& options,size_t channels):impl_(st
 AudioStream::AudioStream(const std::wstring& id,size_t channels):impl_(std::make_unique<Impl>(channels)) { CaptureOptions options;options.endpoint=id;impl_->start(options,true); }
 AudioStream::~AudioStream()=default;
 void AudioStream::read(float* data,size_t count) noexcept {
-    if(impl_->capture_prefill && impl_->ring.available()<960) { std::fill_n(data,count*impl_->channels,0.0f);return; }
-    impl_->capture_prefill=false;const size_t got=impl_->ring.pop(data,count);impl_->underruns.fetch_add(count-got,std::memory_order_relaxed);
-    if(got<count)impl_->capture_prefill=true;
+    impl_->consume(data,count);
 }
 void AudioStream::write(const float* data,size_t count) noexcept { if(!impl_->ring.push(data,count))impl_->overflows.fetch_add(count,std::memory_order_relaxed); }
 StreamStats AudioStream::stats() const {
     std::lock_guard lock(impl_->error_lock);
-    return {impl_->frames.load(),impl_->underruns.load(),impl_->overflows.load(),impl_->discontinuities.load(),impl_->running.load(),impl_->error};
+    return {impl_->frames.load(),impl_->underruns.load(),impl_->overflows.load(),impl_->discontinuities.load(),impl_->running.load(),impl_->error,impl_->clock_ppm.load(),impl_->ring.available(),impl_->clock_recoveries.load()};
 }
 } // namespace sonicanvas::win

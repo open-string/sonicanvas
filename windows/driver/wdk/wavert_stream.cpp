@@ -2,7 +2,8 @@
 #include "wavert.hpp"
 
 namespace sonicanvas {
-CableAdapter::CableAdapter() : cable(slots, cable_capacity_frames) {
+CableAdapter::CableAdapter(ULONG count) : channels(count),frame_bytes(count*2),cable(count) {
+    ConfigureDescriptions(*this);
     KeInitializeSpinLock(&lock);
     LARGE_INTEGER freq;
     epoch = static_cast<uint64_t>(KeQueryPerformanceCounter(&freq).QuadPart);
@@ -85,16 +86,16 @@ void WaveStream::UpdateLocked() {
             // Both streams use the SAME adapter clock, irrespective of which
             // started first. A fixed lag permits the producer's DPC to finish.
             if (processed_ >= cable_capture_delay_frames) {
-                adapter_->cable.read(processed_ - cable_capture_delay_frames, buffer_ + offset, count);
+                adapter_->cable.read(processed_ - cable_capture_delay_frames, buffer_ + offset*adapter_->channels, count);
             } else {
-                RtlZeroMemory(buffer_ + offset, count * sizeof(StereoFrame));
+                RtlZeroMemory(buffer_ + offset*adapter_->channels, count * adapter_->frame_bytes);
             }
         } else {
-            adapter_->cable.write(processed_, buffer_ + offset, count);
+            adapter_->cable.write(processed_, buffer_ + offset*adapter_->channels, count);
             // Retired render frames are no longer owned by the producer.
             // Clear them before notifying the client so an underrun is silent
             // instead of replaying the last DMA ring indefinitely.
-            RtlZeroMemory(buffer_ + offset, count * sizeof(StereoFrame));
+            RtlZeroMemory(buffer_ + offset*adapter_->channels, count * adapter_->frame_bytes);
         }
         KeReleaseSpinLock(&adapter_->lock, irql);
         processed_ += count;
@@ -131,7 +132,7 @@ void WaveStream::StopTimer() {
 #pragma code_seg()
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveStream::SetFormat(PKSDATAFORMAT format) {
-    return ValidFormat(format) ? STATUS_SUCCESS : STATUS_NO_MATCH;
+    return ValidFormat(format,adapter_->channels) ? STATUS_SUCCESS : STATUS_NO_MATCH;
 }
 #pragma code_seg()
 // Passive entry, but nonpaged code: this routine raises IRQL while locked.
@@ -157,7 +158,7 @@ STDMETHODIMP_(NTSTATUS) WaveStream::SetState(KSSTATE state) {
     }
     if (state == KSSTATE_STOP) {
         origin_ = processed_ = linear_ = notification_ = 0;
-        if (buffer_) RtlZeroMemory(buffer_, buffer_frames_ * sizeof(StereoFrame));
+        if (buffer_) RtlZeroMemory(buffer_, buffer_frames_ * adapter_->frame_bytes);
         if (!capture_) adapter_->Reset();
     }
     KeReleaseSpinLock(&lock_, irql);
@@ -175,7 +176,7 @@ STDMETHODIMP_(NTSTATUS) WaveStream::GetPosition(PKSAUDIO_POSITION position) {
     KIRQL irql;
     KeAcquireSpinLock(&lock_, &irql);
     UpdateLocked();
-    const auto offset = buffer_frames_ ? (linear_ % buffer_frames_) * sizeof(StereoFrame) : 0;
+    const auto offset = buffer_frames_ ? (linear_ % buffer_frames_) * adapter_->frame_bytes : 0;
     position->PlayOffset = offset;
     position->WriteOffset = offset;
     KeReleaseSpinLock(&lock_, irql);
@@ -189,13 +190,13 @@ STDMETHODIMP_(NTSTATUS) WaveStream::AllocateAudioBuffer(ULONG requested, PMDL* m
     if (!mdl || !actual || !offset || !cache) return STATUS_INVALID_PARAMETER;
     *mdl = nullptr; *actual = 0; *offset = 0; *cache = MmCached;
     if (mdl_ || state_ == KSSTATE_RUN) return STATUS_INVALID_DEVICE_STATE;
-    if (requested < 192 || requested > 19200) return STATUS_INVALID_PARAMETER;
-    requested -= requested % sizeof(StereoFrame);
+    if (requested < 48*adapter_->frame_bytes || requested > 4800*adapter_->frame_bytes) return STATUS_INVALID_PARAMETER;
+    requested -= requested % adapter_->frame_bytes;
     PHYSICAL_ADDRESS high;
     high.QuadPart = MAXLONGLONG;
     auto allocation = port_->AllocatePagesForMdl(high, requested);
     if (!allocation) return STATUS_INSUFFICIENT_RESOURCES;
-    auto mapped = static_cast<StereoFrame*>(port_->MapAllocatedPages(allocation, MmCached));
+    auto mapped = static_cast<SHORT*>(port_->MapAllocatedPages(allocation, MmCached));
     if (!mapped) {
         port_->FreePagesFromMdl(allocation);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -203,7 +204,7 @@ STDMETHODIMP_(NTSTATUS) WaveStream::AllocateAudioBuffer(ULONG requested, PMDL* m
     RtlZeroMemory(mapped, requested);
     KIRQL irql;
     KeAcquireSpinLock(&lock_, &irql);
-    mdl_ = allocation; buffer_ = mapped; buffer_frames_ = requested / sizeof(StereoFrame);
+    mdl_ = allocation; buffer_ = mapped; buffer_frames_ = requested / adapter_->frame_bytes;
     KeReleaseSpinLock(&lock_, irql);
     *mdl = allocation; *actual = requested;
     return STATUS_SUCCESS;
@@ -229,9 +230,9 @@ STDMETHODIMP_(NTSTATUS) WaveStream::AllocateBufferWithNotification(ULONG count, 
     PMDL* mdl, PULONG actual, PULONG offset, MEMORY_CACHING_TYPE* cache) {
     NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     if (count != 1 && count != 2) return STATUS_INVALID_PARAMETER;
-    if (requested % (count * sizeof(StereoFrame))) return STATUS_INVALID_PARAMETER;
+    if (requested % (count * adapter_->frame_bytes)) return STATUS_INVALID_PARAMETER;
     const auto status = AllocateAudioBuffer(requested, mdl, actual, offset, cache);
-    if (NT_SUCCESS(status)) notification_frames_ = *actual / (count * sizeof(StereoFrame));
+    if (NT_SUCCESS(status)) notification_frames_ = *actual / (count * adapter_->frame_bytes);
     return status;
 }
 _Use_decl_annotations_

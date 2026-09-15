@@ -30,13 +30,13 @@ _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::Init(PUNKNOWN, PRESOURCELIST, PPORTWAVERT) { return STATUS_SUCCESS; }
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDescription(PPCFILTER_DESCRIPTOR* description) {
-    *description = WaveDescription(capture_); return STATUS_SUCCESS;
+    *description = &adapter_->descriptions[capture_ ? 1 : 0]; return STATUS_SUCCESS;
 }
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::DataRangeIntersection(ULONG pin, PKSDATARANGE range,
     PKSDATARANGE, ULONG size, PVOID output, PULONG required) {
     if (pin != (capture_ ? 1u : 0u)) return STATUS_NO_MATCH;
-    return FormatIntersection(pin, range, size, output, required);
+    return FormatIntersection(pin, range, size, output, required,adapter_->channels);
 }
 _Use_decl_annotations_
 STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDeviceDescription(PDEVICE_DESCRIPTION description) {
@@ -47,7 +47,7 @@ STDMETHODIMP_(NTSTATUS) WaveMiniport::GetDeviceDescription(PDEVICE_DESCRIPTION d
     description->Dma32BitAddresses = TRUE;
     description->Dma64BitAddresses = TRUE;
     description->InterfaceType = PCIBus;
-    description->MaximumLength = 19200;
+    description->MaximumLength = 4800*adapter_->frame_bytes;
     return STATUS_SUCCESS;
 }
 #pragma code_seg("PAGE")
@@ -57,7 +57,7 @@ STDMETHODIMP_(NTSTATUS) WaveMiniport::NewStream(PMINIPORTWAVERTSTREAM* stream,
     PAGED_CODE();
     if (!stream || !port) return STATUS_INVALID_PARAMETER;
     *stream = nullptr;
-    if (!!capture != capture_ || pin != (capture_ ? 1u : 0u) || !ValidFormat(format)) return STATUS_NO_MATCH;
+    if (!!capture != capture_ || pin != (capture_ ? 1u : 0u) || !ValidFormat(format,adapter_->channels)) return STATUS_NO_MATCH;
     auto count = capture_ ? &adapter_->capture_open : &adapter_->render_open;
     const auto opened = InterlockedIncrement(count);
     if (opened > (capture_ ? 8 : 1)) {
@@ -110,7 +110,20 @@ NTSTATUS install(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources,
 #pragma code_seg("PAGE")
 NTSTATUS StartDevice(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
     PAGED_CODE();
-    auto adapter = allocate_object<CableAdapter>();
+    ULONG channels=2;
+    auto physical=IoGetDeviceAttachmentBaseRef(device);HANDLE key=nullptr;
+    if(physical && NT_SUCCESS(IoOpenDeviceRegistryKey(physical,PLUGPLAY_REGKEY_DEVICE,KEY_READ,&key))) {
+        UNICODE_STRING name;RtlInitUnicodeString(&name,L"SonicanvasChannels");
+        UCHAR storage[sizeof(KEY_VALUE_PARTIAL_INFORMATION)+sizeof(ULONG)]={};ULONG required=0;
+        if(NT_SUCCESS(ZwQueryValueKey(key,&name,KeyValuePartialInformation,storage,sizeof(storage),&required))) {
+            auto value=reinterpret_cast<PKEY_VALUE_PARTIAL_INFORMATION>(storage);
+            if(value->Type==REG_DWORD && value->DataLength==sizeof(ULONG))RtlCopyMemory(&channels,value->Data,sizeof(channels));
+        }
+        ZwClose(key);
+    }
+    if(physical)ObDereferenceObject(physical);
+    if(!valid_cable_channels(channels))return STATUS_INVALID_PARAMETER;
+    auto adapter = allocate_object<CableAdapter>(channels);
     if (!adapter) return STATUS_INSUFFICIENT_RESOURCES;
     NTSTATUS status = STATUS_SUCCESS;
     PPORT ports[4] = {};

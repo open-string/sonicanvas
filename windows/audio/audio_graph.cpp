@@ -20,7 +20,7 @@ double number(const Json& j,const char* key,double fallback,double lo,double hi)
 Json expand(const Json& profile) {
     Json result=profile;result["nodes"]=Json::array();result["edges"]=Json::array();
     std::unordered_set<std::string> blocks;
-    std::unordered_map<std::string,Json> inputs,outputs;
+    std::unordered_map<std::string,Json> inputs,outputs,midi_inputs;
     for(const auto& n:profile.at("nodes")) {
         if(n.at("kind")!="block") { result["nodes"].push_back(n);continue; }
         const auto id=n.at("id").get<std::string>();blocks.insert(id);
@@ -35,6 +35,9 @@ Json expand(const Json& profile) {
             for(const char* side:{"from","to"})e[side]["node"]=id+"/"+e.at(side).at("node").get<std::string>();
             result["edges"].push_back(std::move(e));
         }
+        size_t mi=0;for(auto port:def.value("midiIns",Json::array())) {
+            port["node"]=id+"/"+port.at("node").get<std::string>();midi_inputs[id+":"+std::to_string(mi++)]=std::move(port);
+        }
         for(const char* field:{"inputs","outputs"}) {
             size_t i=0;for(auto port:def.at(field)) {
                 port["node"]=id+"/"+port.at("node").get<std::string>();
@@ -48,7 +51,7 @@ Json expand(const Json& profile) {
             const auto id=e.at(side).at("node").get<std::string>();
             if(!blocks.contains(id))continue;
             const auto key=id+":"+std::to_string(e.at(side).value("ch",0));
-            const auto& table=std::string(side)=="from" ? outputs : inputs;
+            const auto& table=std::string(side)=="from" ? outputs : e.value("midi",false) ? midi_inputs : inputs;
             const auto p=table.find(key);if(p==table.end()) { keep=false;break; }
             e[side]=p->second;
         }
@@ -80,20 +83,30 @@ AudioGraph AudioGraph::compile(const Json& profile) {
     AudioGraph graph;graph.profile_id_=profile.value("id","");
     const std::unordered_map<std::string,GraphNode::Kind> kinds={{"input",GraphNode::Kind::input},{"application",GraphNode::Kind::application},{"system",GraphNode::Kind::system},
         {"tone",GraphNode::Kind::tone},{"mixer",GraphNode::Kind::mixer},{"filter",GraphNode::Kind::filter},{"device",GraphNode::Kind::device},{"recorder",GraphNode::Kind::recorder},
-        {"soundcard",GraphNode::Kind::soundcard},{"player",GraphNode::Kind::player}};
+        {"soundcard",GraphNode::Kind::soundcard},{"player",GraphNode::Kind::player},{"midi",GraphNode::Kind::midi},{"midiout",GraphNode::Kind::midiout},{"seq",GraphNode::Kind::seq},{"plugin",GraphNode::Kind::plugin}};
+    Json signature=Json::array();signature.push_back(graph.profile_id_);
     for(const auto& spec:flat.at("nodes")) {
         GraphNode n;n.id=spec.at("id").get<std::string>();n.product_kind=spec.at("kind").get<std::string>();
         if(n.id.empty() || graph.index_.contains(n.id))throw std::runtime_error("empty or duplicate node id");
         const auto kind=kinds.find(n.product_kind);if(kind==kinds.end())throw std::runtime_error("Windows DSP not implemented for node kind: "+n.product_kind);
         n.kind=kind->second;n.block_id=spec.value("blockId","");
-        n.channels=count(spec,"channels",2);n.inputs=count(spec,"inChannels",0,0);
+        n.channels=count(spec,"channels",2,(n.kind==GraphNode::Kind::midi || n.kind==GraphNode::Kind::midiout || n.kind==GraphNode::Kind::seq) ? 0 : 1);n.inputs=count(spec,"inChannels",0,0);
         if(n.kind==GraphNode::Kind::device || n.kind==GraphNode::Kind::soundcard)n.inputs=n.channels;
         if(n.kind==GraphNode::Kind::mixer && n.channels!=1)throw std::runtime_error("mixer must have one output channel");
         const auto p=spec.value("params",Json::object());n.reference=spec.value("ref",Json::object());
+        if(n.kind==GraphNode::Kind::plugin && (n.reference.value("path",std::string()).empty() || n.reference.value("pluginId",std::string()).empty()))throw std::runtime_error("plugin requires path and pluginId");
+        n.parameters=p;
         n.muted=p.value("muted",false);n.mono=p.value("mono",false);n.on=p.value("on",false);n.loop=p.value("loop",false);
         n.gain=static_cast<float>(number(p,"volume",1,0,1));n.amplitude=static_cast<float>(number(p,"amp",.85,0,1));
         n.frequency=number(p,"freq",n.kind==GraphNode::Kind::tone ? 440 : 1000,20,20000);n.file=p.contains("file") && !p["file"].is_null() ? p["file"].get<std::string>() : "";
         n.filter_type=p.value("filterType","gain");if(n.kind==GraphNode::Kind::filter)n.biquad=coefficients(n.filter_type,n.frequency);
+        n.playing=p.value("playing",false);n.bpm=number(p,"bpm",120,30,300);n.division=number(p,"division",4,1,4);n.gate=number(p,"gate",.6,.05,1);
+        n.steps.fill(-1);if(n.kind==GraphNode::Kind::seq && p.contains("steps")) {
+            const auto& steps=p.at("steps");if(!steps.is_array() || steps.size()!=16)throw std::runtime_error("sequencer requires 16 steps");
+            for(size_t i=0;i<16;++i)if(steps[i].value("on",false))n.steps[i]=static_cast<int>(number(steps[i],"note",60,0,127));
+        }
+        if(n.kind==GraphNode::Kind::midi || n.kind==GraphNode::Kind::seq || n.kind==GraphNode::Kind::midiout || n.kind==GraphNode::Kind::plugin)
+            signature.push_back({n.id,n.product_kind,n.reference,n.muted,n.playing});
         n.input_gains.assign(n.inputs,1);if(n.kind==GraphNode::Kind::mixer && p.contains("inputGains")) {
             const auto& gains=p.at("inputGains");if(!gains.is_array())throw std::runtime_error("inputGains must be an array");
             for(size_t i=0;i<std::min(n.inputs,gains.size());++i) { const float v=gains[i].get<float>();if(!std::isfinite(v))throw std::runtime_error("invalid input gain");n.input_gains[i]=std::clamp(v,0.0f,1.0f); }
@@ -105,19 +118,23 @@ AudioGraph AudioGraph::compile(const Json& profile) {
     std::vector<size_t> degree(graph.nodes_.size(),0);std::vector<std::vector<size_t>> next(graph.nodes_.size());
     for(const auto& edge:flat.at("edges")) {
         if(edge.value("muted",false))continue;
-        if(edge.value("midi",false))throw std::runtime_error("Windows MIDI graph integration pending");
         const auto fi=graph.index_.find(edge.at("from").at("node").get<std::string>()),ti=graph.index_.find(edge.at("to").at("node").get<std::string>());
         if(fi==graph.index_.end() || ti==graph.index_.end())throw std::runtime_error("edge references unknown node");
         const int fc=edge.at("from").at("ch").get<int>(),tc=edge.at("to").at("ch").get<int>();
         const auto& f=graph.nodes_[fi->second];auto& t=graph.nodes_[ti->second];
+        if(edge.value("midi",false)) {
+            if(fi==ti || fc!=0 || tc!=0 || (f.kind!=GraphNode::Kind::midi && f.kind!=GraphNode::Kind::seq) ||
+                (t.kind!=GraphNode::Kind::midiout && !(t.kind==GraphNode::Kind::plugin && t.reference.value("notes",false))))throw std::runtime_error("invalid MIDI edge");
+            t.midi_sources.push_back(fi->second);++degree[ti->second];next[fi->second].push_back(ti->second);signature.push_back(edge);continue;
+        }
         if(fi==ti || fc<0 || tc<0 || static_cast<size_t>(fc)>=f.channels || static_cast<size_t>(tc)>=t.inputs || f.kind==GraphNode::Kind::recorder || f.kind==GraphNode::Kind::device || t.kind==GraphNode::Kind::application)
             throw std::runtime_error("invalid audio edge ports or direction");
-        t.edges.push_back({fi->second,static_cast<size_t>(fc),static_cast<size_t>(tc)});++degree[ti->second];next[fi->second].push_back(ti->second);
+        t.edges.push_back({fi->second,static_cast<size_t>(fc),static_cast<size_t>(tc),{},0});++degree[ti->second];next[fi->second].push_back(ti->second);
     }
     std::vector<size_t> ready;for(size_t i=0;i<degree.size();++i)if(degree[i]==0)ready.push_back(i);
     for(size_t i=0;i<ready.size();++i) { const auto n=ready[i];graph.order_.push_back(n);for(auto d:next[n])if(--degree[d]==0)ready.push_back(d); }
     if(graph.order_.size()!=graph.nodes_.size())throw std::runtime_error("audio graph contains a feedback loop");
-    return graph;
+    graph.midi_signature_=signature.dump();return graph;
 }
 
 void AudioGraph::adopt_state(const AudioGraph& old) noexcept {
@@ -126,8 +143,23 @@ void AudioGraph::adopt_state(const AudioGraph& old) noexcept {
         const auto at=old.index_.find(n.id);if(at==old.index_.end())continue;const auto& was=old.nodes_[at->second];
         if(n.kind!=was.kind)continue;
         n.previous_gain=was.previous_gain;n.phase=was.phase;
+        if(midi_signature_==old.midi_signature_) {
+            n.pending=was.pending;n.until_step=was.until_step;n.until_off=was.until_off;n.step=was.step;n.active_note=was.active_note;
+        }
         if(n.previous_input_gains.size()==was.previous_input_gains.size())std::copy(was.previous_input_gains.begin(),was.previous_input_gains.end(),n.previous_input_gains.begin());
         if(n.channels==was.channels && n.filter_type==was.filter_type) { std::copy(was.z1.begin(),was.z1.end(),n.z1.begin());std::copy(was.z2.begin(),was.z2.end(),n.z2.begin()); }
+        for(auto& edge:n.edges)for(const auto& before:was.edges)if(nodes_[edge.source].id==old.nodes_[before.source].id && edge.from_channel==before.from_channel && edge.to_channel==before.to_channel && edge.delay.size()==before.delay.size()) { std::copy(before.delay.begin(),before.delay.end(),edge.delay.begin());edge.position=before.position;break; }
+    }
+}
+void AudioGraph::compensate(const std::unordered_map<std::string,size_t>& latencies) {
+    std::vector<size_t> cumulative(nodes_.size(),0);size_t allocated=0;
+    for(const size_t at:order_) {
+        auto& n=nodes_[at];size_t arrival=0;
+        for(const auto& edge:n.edges)arrival=std::max(arrival,cumulative[edge.source]);
+        const auto latency=latencies.find(n.id);const size_t own=latency==latencies.end() ? 0 : latency->second;
+        if(own>480000 || arrival>480000-own)throw std::runtime_error("plugin path latency exceeds ten seconds");
+        cumulative[at]=arrival+own;
+        for(auto& edge:n.edges) { const size_t delay=arrival-cumulative[edge.source];allocated+=delay;if(allocated>32*1024*1024)throw std::runtime_error("plugin latency compensation exceeds 128 MiB");edge.delay.assign(delay,0);edge.position=0; }
     }
 }
 
@@ -135,11 +167,33 @@ bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
     if(frames==0 || frames>graph_quantum)return false;
     for(size_t at:order_) {
         auto& n=nodes_[at];std::fill(n.input.begin(),n.input.end(),0.0f);std::fill(n.output.begin(),n.output.end(),0.0f);
+        n.notes.clear();
+        if(n.kind==GraphNode::Kind::midi) { n.notes.append(n.pending);n.pending.clear();io.midi_read(n,n.notes);if(n.muted)n.notes.clear(); }
+        if(n.kind==GraphNode::Kind::seq && n.playing && !n.muted) {
+            const double duration=graph_rate*60/n.bpm/n.division;
+            for(size_t f=0;f<frames;++f) {
+                if(n.active_note>=0 && n.until_off<=0) { n.notes.push({static_cast<uint32_t>(f),0x80,static_cast<uint8_t>(n.active_note),0});n.active_note=-1; }
+                if(n.until_step<=0) {
+                    if(n.active_note>=0)n.notes.push({static_cast<uint32_t>(f),0x80,static_cast<uint8_t>(n.active_note),0});
+                    n.step=(n.step+1)%16;n.active_note=n.steps[static_cast<size_t>(n.step)];n.until_step+=duration;n.until_off=duration*n.gate;
+                    if(n.active_note>=0)n.notes.push({static_cast<uint32_t>(f),0x90,static_cast<uint8_t>(n.active_note),100});
+                }
+                n.until_step-=1;n.until_off-=1;
+            }
+        }
+        for(const auto source:n.midi_sources)n.notes.append(nodes_[source].notes);
+        if(n.notes.dropped+n.pending.dropped!=n.panic_drops) { n.notes.panic();n.panic_drops=n.notes.dropped+n.pending.dropped; }
+        n.notes.sort();
+        if(n.kind==GraphNode::Kind::midiout)io.midi_write(n,n.notes);
         const float end=n.muted ? 0 : n.gain,start=n.previous_gain<0 ? end : n.previous_gain;
         n.previous_gain=end;
-        for(const auto& edge:n.edges) {
+        for(auto& edge:n.edges) {
             const auto& from=nodes_[edge.source];const float g0=n.previous_input_gains[edge.to_channel],g1=n.input_gains[edge.to_channel];
-            for(size_t f=0;f<frames;++f)n.input[f*n.inputs+edge.to_channel]+=from.output[f*from.channels+edge.from_channel]*(g0+(g1-g0)*float(f+1)/float(frames));
+            for(size_t f=0;f<frames;++f) {
+                float sample=from.output[f*from.channels+edge.from_channel];
+                if(!edge.delay.empty()) { std::swap(sample,edge.delay[edge.position]);edge.position=(edge.position+1)%edge.delay.size(); }
+                n.input[f*n.inputs+edge.to_channel]+=sample*(g0+(g1-g0)*float(f+1)/float(frames));
+            }
         }
         std::copy(n.input_gains.begin(),n.input_gains.end(),n.previous_input_gains.begin());
         meter(n.input.data(),frames,n.inputs,n.input_rms);
@@ -153,6 +207,11 @@ bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
                 const float gain=start+(end-start)*float(f+1)/float(frames);
                 if(n.mono) { float sum=0;for(size_t c=0;c<n.channels;++c)sum+=n.output[f*n.channels+c];sum/=float(n.channels);for(size_t c=0;c<n.channels;++c)n.output[f*n.channels+c]=sum*gain; }
                 else for(size_t c=0;c<n.channels;++c)n.output[f*n.channels+c]*=gain;
+            }
+        } else if(n.kind==GraphNode::Kind::plugin) {
+            io.plugin(n,n.input.data(),n.output.data(),frames,n.notes);
+            for(size_t f=0;f<frames;++f)for(size_t c=0;c<n.channels;++c) {
+                float& x=n.output[f*n.channels+c];x=std::isfinite(x) ? x*(start+(end-start)*float(f+1)/float(frames)) : 0;
             }
         } else if(n.kind!=GraphNode::Kind::recorder) {
             for(size_t f=0;f<frames;++f) {
@@ -173,6 +232,18 @@ bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
         else if(n.kind==GraphNode::Kind::device)io.write(n,n.output.data(),frames,n.channels);
     }
     return true;
+}
+bool AudioGraph::note(const std::string& id,MidiEvent event) noexcept {
+    const auto found=index_.find(id);if(found==index_.end())return false;
+    auto& node=nodes_[found->second];return node.kind==GraphNode::Kind::midi && node.reference.value("virtual",false) && node.pending.push(event);
+}
+void AudioGraph::panic(GraphIo& io) noexcept {
+    MidiBatch all;all.panic();
+    for(auto& n:nodes_) {
+        if(n.kind==GraphNode::Kind::midiout)io.midi_write(n,all);
+        if(n.kind==GraphNode::Kind::plugin) { std::fill(n.input.begin(),n.input.end(),0);io.plugin(n,n.input.data(),n.output.data(),graph_quantum,all); }
+        n.pending.clear();n.active_note=-1;n.step=-1;n.until_step=0;n.until_off=-1;
+    }
 }
 Json AudioGraph::levels() const {
     Json result=Json::object();for(const auto& n:nodes_) {

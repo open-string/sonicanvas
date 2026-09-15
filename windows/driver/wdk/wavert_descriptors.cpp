@@ -3,9 +3,8 @@
 
 namespace sonicanvas {
 namespace {
-// Only PCM16 stereo / 48 kHz is implemented by the transport. Shared-mode
-// Windows audio converts application formats; the driver never advertises a
-// format that its DMA loop cannot actually transfer.
+// PCM16 / 48 kHz. Each PnP adapter owns its channel-specific descriptor;
+// reconfiguring one card cannot change another live card's format.
 KSDATARANGE_AUDIO pcm_range = {
     {sizeof(KSDATARANGE_AUDIO), 0, 4, 0, STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO),
      STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM), STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)},
@@ -58,23 +57,23 @@ void initialize() {
     describe(render_topology_description, render_topology);
     describe(capture_topology_description, capture_topology);
 }
-KSDATAFORMAT_WAVEFORMATEXTENSIBLE format() {
+KSDATAFORMAT_WAVEFORMATEXTENSIBLE format(ULONG channels) {
     KSDATAFORMAT_WAVEFORMATEXTENSIBLE f = {};
     f.DataFormat.FormatSize = sizeof(f);
-    f.DataFormat.SampleSize = sizeof(StereoFrame);
+    f.DataFormat.SampleSize = channels*2;
     f.DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
     f.DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
     f.DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
     auto& w = f.WaveFormatExt;
     w.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    w.Format.nChannels = 2;
+    w.Format.nChannels = static_cast<WORD>(channels);
     w.Format.nSamplesPerSec = 48000;
-    w.Format.nAvgBytesPerSec = 192000;
-    w.Format.nBlockAlign = 4;
+    w.Format.nAvgBytesPerSec = 48000*channels*2;
+    w.Format.nBlockAlign = static_cast<WORD>(channels*2);
     w.Format.wBitsPerSample = 16;
     w.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     w.Samples.wValidBitsPerSample = 16;
-    w.dwChannelMask = KSAUDIO_SPEAKER_STEREO;
+    w.dwChannelMask = channels==2 ? KSAUDIO_SPEAKER_STEREO : 0;
     w.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
     return f;
 }
@@ -87,23 +86,32 @@ PCFILTER_DESCRIPTOR* TopologyDescription(bool capture) {
     initialize();
     return capture ? &capture_topology_description : &render_topology_description;
 }
-bool ValidFormat(PKSDATAFORMAT f) {
+void ConfigureDescriptions(CableAdapter& adapter) {
+    initialize();adapter.range=pcm_range;adapter.range.MaximumChannels=adapter.channels;adapter.range.DataRange.SampleSize=adapter.frame_bytes;
+    adapter.ranges[0]=reinterpret_cast<PKSDATARANGE>(&adapter.range);
+    for(ULONG i=0;i<2;++i) {
+        const auto* original=WaveDescription(i!=0);adapter.descriptions[i]=*original;
+        RtlCopyMemory(adapter.pins[i],original->Pins,2*sizeof(PCPIN_DESCRIPTOR));
+        adapter.pins[i][i ? 1 : 0].KsPinDescriptor.DataRanges=adapter.ranges;adapter.descriptions[i].Pins=adapter.pins[i];
+    }
+}
+bool ValidFormat(PKSDATAFORMAT f,ULONG channels) {
     if (!f || f->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
         !IsEqualGUIDAligned(f->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
         !IsEqualGUIDAligned(f->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
         !IsEqualGUIDAligned(f->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) return false;
     const auto& w = reinterpret_cast<KSDATAFORMAT_WAVEFORMATEX*>(f)->WaveFormatEx;
-    if (w.nChannels != 2 || w.nSamplesPerSec != 48000 || w.wBitsPerSample != 16 ||
-        w.nBlockAlign != 4 || w.nAvgBytesPerSec != 192000) return false;
+    if (w.nChannels != channels || w.nSamplesPerSec != 48000 || w.wBitsPerSample != 16 ||
+        w.nBlockAlign != channels*2 || w.nAvgBytesPerSec != 48000*channels*2) return false;
     if (w.wFormatTag == WAVE_FORMAT_PCM) return w.cbSize == 0;
     if (w.wFormatTag != WAVE_FORMAT_EXTENSIBLE || w.cbSize < 22 ||
         f->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE)) return false;
     const auto& ext = reinterpret_cast<KSDATAFORMAT_WAVEFORMATEXTENSIBLE*>(f)->WaveFormatExt;
     return ext.Samples.wValidBitsPerSample == 16 &&
-        (ext.dwChannelMask == 0 || ext.dwChannelMask == KSAUDIO_SPEAKER_STEREO) &&
+        (ext.dwChannelMask == 0 || (channels==2 && ext.dwChannelMask == KSAUDIO_SPEAKER_STEREO)) &&
         IsEqualGUIDAligned(ext.SubFormat, KSDATAFORMAT_SUBTYPE_PCM);
 }
-NTSTATUS FormatIntersection(ULONG pin_id, PKSDATARANGE range, ULONG size, PVOID output, PULONG required) {
+NTSTATUS FormatIntersection(ULONG pin_id, PKSDATARANGE range, ULONG size, PVOID output, PULONG required,ULONG channels) {
     if (!range || !required || pin_id > 1) return STATUS_INVALID_PARAMETER;
     *required = 0;
     if (range->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
@@ -112,14 +120,14 @@ NTSTATUS FormatIntersection(ULONG pin_id, PKSDATARANGE range, ULONG size, PVOID 
          !IsEqualGUIDAligned(range->SubFormat, KSDATAFORMAT_SUBTYPE_WILDCARD)) ||
         !IsEqualGUIDAligned(range->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) return STATUS_NO_MATCH;
     const auto audio = reinterpret_cast<KSDATARANGE_AUDIO*>(range);
-    if (audio->MaximumChannels < 2 || audio->MinimumBitsPerSample > 16 ||
+    if (audio->MaximumChannels < channels || audio->MinimumBitsPerSample > 16 ||
         audio->MaximumBitsPerSample < 16 || audio->MinimumSampleFrequency > 48000 ||
         audio->MaximumSampleFrequency < 48000) return STATUS_NO_MATCH;
     *required = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
     if (!size) return STATUS_BUFFER_OVERFLOW;
     if (size < *required) return STATUS_BUFFER_TOO_SMALL;
     if (!output) return STATUS_INVALID_PARAMETER;
-    const auto value = format();
+    const auto value = format(channels);
     RtlCopyMemory(output, &value, sizeof(value));
     return STATUS_SUCCESS;
 }

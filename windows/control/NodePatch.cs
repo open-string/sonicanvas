@@ -55,6 +55,7 @@ public static class NodePatch
             }
             if (patch["loop"].Boolean() is { } loop) p["loop"]=loop;
         }
+        if(k=="plugin" && patch["pluginState"].Text() is {} state) {if(state.Length>2*1024*1024)throw new ModelException("plugin state exceeds 2 MiB");p["pluginState"]=state;}
         if (k=="plugin" && patch.ContainsKey("pluginParams"))
         {
             if (patch["pluginParams"] is not JsonObject entries) throw new ModelException("pluginParams must be an object of {paramId: number}");

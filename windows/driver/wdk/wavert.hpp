@@ -7,6 +7,7 @@
 #include <ksdebug.h>
 #include "kernel_placement.hpp"
 #include <sonicanvas/cable_clock.hpp>
+#include <sonicanvas/multichannel_cable.hpp>
 
 namespace sonicanvas {
 constexpr ULONG driver_pool_tag = 'aCnS';
@@ -27,11 +28,16 @@ struct CableAdapter final {
     volatile LONG render_open = 0;
     volatile LONG capture_open = 0;
     KSPIN_LOCK lock;
-    CableSlot slots[cable_capacity_frames];
-    CableTransport cable;
+    ULONG channels;
+    ULONG frame_bytes;
+    MultichannelCable cable;
+    KSDATARANGE_AUDIO range{};
+    PKSDATARANGE ranges[1]{};
+    PCPIN_DESCRIPTOR pins[2][2]{};
+    PCFILTER_DESCRIPTOR descriptions[2]{};
     uint64_t epoch = 0;
     uint64_t frequency = 0;
-    CableAdapter();
+    explicit CableAdapter(ULONG count);
     void AddRef() { InterlockedIncrement(&references); }
     void Release() { if (InterlockedDecrement(&references) == 0) destroy_object(this); }
     uint64_t Now() const;
@@ -46,7 +52,7 @@ class WaveStream final : public IMiniportWaveRTStreamNotification {
     KSPIN_LOCK lock_;
     PEX_TIMER timer_ = nullptr;
     PMDL mdl_ = nullptr;
-    StereoFrame* buffer_ = nullptr;
+    SHORT* buffer_ = nullptr;
     ULONG buffer_frames_ = 0;
     ULONG notification_frames_ = 0;
     PKEVENT events_[8] = {};
@@ -95,8 +101,9 @@ public:
     IMP_IMiniportTopology;
 };
 
-bool ValidFormat(PKSDATAFORMAT);
+bool ValidFormat(PKSDATAFORMAT,ULONG channels);
+void ConfigureDescriptions(CableAdapter&);
 PCFILTER_DESCRIPTOR* WaveDescription(bool capture);
 PCFILTER_DESCRIPTOR* TopologyDescription(bool capture);
-NTSTATUS FormatIntersection(ULONG, PKSDATARANGE, ULONG, PVOID, PULONG);
+NTSTATUS FormatIntersection(ULONG, PKSDATARANGE, ULONG, PVOID, PULONG,ULONG channels);
 } // namespace sonicanvas

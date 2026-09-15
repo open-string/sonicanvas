@@ -32,6 +32,12 @@ public:
         tail_.store(tail+count,std::memory_order_release);return static_cast<size_t>(count);
     }
     size_t available() const noexcept { const auto tail=tail_.load(std::memory_order_acquire); return static_cast<size_t>(head_.load(std::memory_order_acquire)-tail); }
+    // Consumer only: call available() first and stay inside that snapshot. The
+    // producer cannot overwrite these samples until discard() publishes tail.
+    float sample(size_t frame,size_t channel) const noexcept {
+        return data_[((tail_.load(std::memory_order_relaxed)+frame)%capacity_)*channels_+channel];
+    }
+    void discard(size_t frames) noexcept { tail_.fetch_add(frames,std::memory_order_release); }
 private:
     static size_t checked(size_t channels,size_t capacity) {
         if(channels<1 || channels>64 || capacity<1 || capacity>48000*4)throw std::invalid_argument("invalid PCM ring dimensions");

@@ -33,6 +33,15 @@ struct GraphRuntime::Io final : GraphIo {
             if(entry!=plan.outputs.end())entry->second.stream->write(pcm,count);
         }
     }
+    void midi_read(const GraphNode& node,MidiBatch& notes) noexcept override {
+        const auto entry=plan.sources.find(node.id);if(entry!=plan.sources.end())entry->second.stream->midi_read(notes);
+    }
+    void midi_write(const GraphNode& node,const MidiBatch& notes) noexcept override {
+        const auto entry=plan.outputs.find(node.id);if(entry!=plan.outputs.end())entry->second.stream->midi_write(notes);
+    }
+    void plugin(const GraphNode& node,const float* in,float* out,size_t frames,const MidiBatch& notes) noexcept override {
+        const auto entry=plan.sources.find(node.id);if(entry!=plan.sources.end())entry->second.stream->process(node,in,out,frames,notes);
+    }
 };
 GraphRuntime::GraphRuntime(StreamFactory factory):factory_(std::move(factory)),worker_([this]{run();}) {}
 GraphRuntime::~GraphRuntime() { shutdown(); }
@@ -48,6 +57,7 @@ void GraphRuntime::run() {
     while(!stopping_.load()) {
         {
             std::lock_guard guard(lock_);
+            if(audio_action_) { (*audio_action_)();audio_action_=nullptr;audio_done_.notify_one(); }
             if(plan_) { Io io(*plan_,recordings_);plan_->graph.process(io);quanta_.fetch_add(1); }
         }
         next+=std::chrono::milliseconds(10);
@@ -68,6 +78,11 @@ void GraphRuntime::run() {
     if(timer)CloseHandle(timer);
 #endif
 }
+void GraphRuntime::on_audio(std::function<void()> action) {
+    std::unique_lock guard(lock_);
+    if(stopping_.load()) { action();return; }
+    audio_action_=&action;audio_done_.wait(guard,[this]{return audio_action_==nullptr;});
+}
 Json GraphRuntime::set(const Json& profile) {
     // Invalid graphs fail before disturbing the running graph.
     const bool active=profile.is_object() && !profile.value("id",std::string()).empty();
@@ -77,8 +92,8 @@ Json GraphRuntime::set(const Json& profile) {
     if(next) {
         for(const auto& node:next->graph.nodes()) {
             for(bool render:{false,true}) {
-                const bool needed=render ? node.kind==GraphNode::Kind::device || node.kind==GraphNode::Kind::soundcard :
-                    node.kind==GraphNode::Kind::input || node.kind==GraphNode::Kind::application || node.kind==GraphNode::Kind::system || node.kind==GraphNode::Kind::soundcard || (node.kind==GraphNode::Kind::player && node.on && !node.file.empty());
+                const bool needed=render ? node.kind==GraphNode::Kind::device || node.kind==GraphNode::Kind::soundcard || node.kind==GraphNode::Kind::midiout :
+                    node.kind==GraphNode::Kind::input || node.kind==GraphNode::Kind::application || node.kind==GraphNode::Kind::system || node.kind==GraphNode::Kind::soundcard || node.kind==GraphNode::Kind::plugin || (node.kind==GraphNode::Kind::midi && !node.reference.value("virtual",false)) || (node.kind==GraphNode::Kind::player && node.on && !node.file.empty());
                 if(!needed)continue;
                 auto& bindings=render ? next->outputs : next->sources;
                 const std::string key=node.product_kind+":"+node.reference.dump()+":"+std::to_string(node.channels)+":"+(render ? "render" : "capture")+":"+node.file+":"+(node.loop ? "loop" : "once");
@@ -95,9 +110,18 @@ Json GraphRuntime::set(const Json& profile) {
             }
         }
     }
+    if(next) {
+        std::unordered_map<std::string,size_t> latencies;
+        for(const auto& [id,binding]:next->sources)latencies[id]=binding.stream->status().value("latencyFrames",size_t{0});
+        next->graph.compensate(latencies);
+    }
     std::vector<std::pair<std::string,Recording>> ended;
-    {
-        std::lock_guard guard(lock_);
+    on_audio([&] {
+        if(old && (!next || next->graph.midi_signature()!=old->graph.midi_signature())) { Io io(*old,recordings_);old->graph.panic(io); }
+        if(old)for(const auto& [id,binding]:old->sources) {
+            const auto match=next ? next->sources.find(id) : old->sources.end();
+            if(!next || match==next->sources.end() || match->second.stream!=binding.stream)binding.stream->audio_stop();
+        }
         if(next && old)next->graph.adopt_state(old->graph);
         for(auto it=recordings_.begin();it!=recordings_.end();) {
             const bool keep=next && old && old->graph.profile_id()==next->graph.profile_id() && std::any_of(next->graph.nodes().begin(),next->graph.nodes().end(),[&](const GraphNode& n){return n.id==it->first && n.kind==GraphNode::Kind::recorder && n.inputs==it->second.channels;});
@@ -105,7 +129,7 @@ Json GraphRuntime::set(const Json& profile) {
             else { ended.emplace_back(it->first,std::move(it->second));it=recordings_.erase(it); }
         }
         plan_=next;
-    }
+    });
     // Device teardown and WAV finalization occur on the command thread.
     for(auto& [id,rec]:ended) { rec.writer->finish();completed_.push_back(recording_json(id,rec,true)); }
     if(completed_.size()>100)completed_.erase(completed_.begin(),completed_.end()-100);
@@ -114,6 +138,19 @@ Json GraphRuntime::set(const Json& profile) {
 Json GraphRuntime::recording_json(const std::string& id,const Recording& rec,bool complete) const {
     auto file=rec.file.u8string();
     return {{"nodeId",id},{"file",std::string(file.begin(),file.end())},{"frames",rec.writer->frames()},{"ms",rec.writer->frames()/48},{"channels",rec.channels},{"rate",48000},{"complete",complete},{"error",rec.writer->error()}};
+}
+Json GraphRuntime::midi_note(const Json& params) {
+    const int note=params.value("note",60),velocity=params.value("velocity",100);
+    if(note<0 || note>127 || velocity<0 || velocity>127)throw std::runtime_error("MIDI note and velocity must be 0..127");
+    const auto id=params.at("nodeId").get<std::string>();
+    std::lock_guard guard(lock_);
+    if(!plan_ || !plan_->graph.note(id,{0,static_cast<uint8_t>(params.value("on",true) ? 0x90 : 0x80),static_cast<uint8_t>(note),static_cast<uint8_t>(velocity)}))throw std::runtime_error("MIDI keyboard is not active or its queue is full");
+    return {{"accepted",true}};
+}
+Json GraphRuntime::plugin_command(const std::string& id,const std::string& method,const Json& params) {
+    std::lock_guard guard(lock_);
+    if(plan_) { const auto entry=plan_->sources.find(id);if(entry!=plan_->sources.end())return entry->second.stream->command(method,params); }
+    throw std::runtime_error("plugin must belong to the active graph");
 }
 Json GraphRuntime::record_start(const std::string& id,const std::filesystem::path& file) {
     size_t channels=0;
@@ -148,14 +185,14 @@ Json GraphRuntime::status() {
     for(const auto& id:failed)record_stop(id);
     std::shared_ptr<Plan> plan;
     { std::lock_guard guard(lock_);plan=plan_; }
-    struct Meter { std::array<float,64> in{},out{}; };
+    struct Meter { std::array<float,64> in{},out{};int step=-1;bool playing=false;uint64_t midi_dropped=0; };
     std::vector<Meter> meters(plan ? plan->graph.nodes().size() : 0);
     std::unordered_map<std::string,Recording> records;
     {
         std::lock_guard guard(lock_);
         // The command thread serializes set/status; graph processing can proceed
         // while the copied fixed-size meters are encoded below.
-        if(plan)for(size_t i=0;i<meters.size();++i) { meters[i].in=plan->graph.nodes()[i].input_rms;meters[i].out=plan->graph.nodes()[i].output_rms; }
+        if(plan)for(size_t i=0;i<meters.size();++i) { const auto& n=plan->graph.nodes()[i];meters[i].in=n.input_rms;meters[i].out=n.output_rms;meters[i].step=n.step;meters[i].playing=n.playing && !n.muted;meters[i].midi_dropped=n.notes.dropped+n.pending.dropped; }
         records=recordings_;
     }
     Json result={{"active",bool(plan)},{"quanta",quanta_.load()},{"lateQuanta",late_quanta_.load()},{"levels",Json::object()},{"sourceErrors",plan ? plan->errors : Json::object()},{"streams",Json::object()},{"recordings",Json::array()},{"completed",completed_}};
@@ -170,6 +207,8 @@ Json GraphRuntime::status() {
             for(size_t c=0;c<(node.source() ? node.channels : node.inputs);++c){in.push_back(meter.in[c]);max_in=std::max(max_in,meter.in[c]);}
             for(size_t c=0;c<node.channels;++c){out.push_back(meter.out[c]);max_out=std::max(max_out,meter.out[c]);}
             nodes[node.id]={{"in",max_in},{"out",max_out},{"inCh",in},{"outCh",out}};
+            if(node.kind==GraphNode::Kind::seq)result["levels"]["__seq"][node.id]={{"step",meter.step},{"playing",meter.playing}};
+            if(meter.midi_dropped)result["sourceErrors"][node.id]="MIDI queue overflow: "+std::to_string(meter.midi_dropped);
             if(!node.block_id.empty()) {
                 auto& block=nodes[node.block_id];if(block.is_null())block=Json::object();
                 block["in"]=std::max(block.value("in",0.0f),max_in);block["out"]=std::max(block.value("out",0.0f),max_out);
@@ -186,7 +225,7 @@ Json GraphRuntime::status() {
     return result;
 }
 void GraphRuntime::shutdown() {
+    if(!stopping_.load())set(Json());
     stopping_.store(true);if(worker_.joinable())worker_.join();
-    set(Json());
 }
 } // namespace sonicanvas

@@ -125,6 +125,18 @@ public sealed partial class RoutingEngine : IDisposable
         if(patch.ContainsKey("channels") || patch.ContainsKey("inChannels"))Model.Prune(p);
         p["updatedAt"]=J.Now();return n;
     },profile);
+    public void StorePluginSnapshot(string profile,string node,JsonObject? parameters,string? pluginState)
+    {
+        Mutate(s=>
+        {
+            var p=ProfileIn(s,profile);var parts=node.Split('/',2);var n=NodeIn(p,parts[0]);
+            if(parts.Length==2)n=n["block"]?["nodes"].Array().OfType<JsonObject>().FirstOrDefault(x=>x["id"].Text()==parts[1]) ?? throw new ModelException("inner plugin not found");
+            if(n["kind"].Text()!="plugin")throw new ModelException("plugin not found");
+            if(parameters is not null)n["params"]!["pluginParams"]=parameters.Copy();
+            if(pluginState is not null)n["params"]!["pluginState"]=pluginState;
+            return n;
+        });
+    }
     public JsonNode RemoveNode(string profile,string node)=>Mutate(s=>
     {
         var p=ProfileIn(s,profile);var n=NodeIn(p,node);string id=n["id"].Text()!;

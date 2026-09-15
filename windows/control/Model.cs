@@ -141,6 +141,7 @@ public static class Model
             JsonObject pp = new();
             if (s["pluginParams"] is JsonObject entries) foreach (var (key, value) in entries) if (value.Number() is { } d) pp[key]=d;
             p["pluginParams"]=pp;
+            if(s["pluginState"].Text() is {} pluginState) { if(pluginState.Length>2*1024*1024)throw new ModelException("plugin state exceeds 2 MiB");p["pluginState"]=pluginState; }
         }
         if (k == "mixer")
         {

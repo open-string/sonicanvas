@@ -55,6 +55,12 @@ std::string cable_instance(IPropertyStore* props) {
     }
     return {};
 }
+std::string card_name(const std::string& id) {
+    auto text=wide(id);DEVINST node=0;wchar_t name[256]{};ULONG bytes=sizeof(name),type=0;
+    if(CM_Locate_DevNodeW(&node,text.data(),CM_LOCATE_DEVNODE_NORMAL)==CR_SUCCESS && CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_FRIENDLYNAME,&type,name,&bytes,0)==CR_SUCCESS && type==REG_SZ)return utf8(name);
+    return "Sonicanvas Virtual Audio";
+}
+
 }
 Json physical_devices() {
     Apartment apartment;auto enumerator=win::enumerator();
@@ -82,8 +88,8 @@ Json physical_devices() {
     for(const auto& output:result["outputs"])if(!output["cardUid"].get<std::string>().empty()) {
         for(const auto& input:result["inputs"])if(input["cardUid"]==output["cardUid"]) {
             result["cards"].push_back({{"id",output["cardUid"]},{"uid",output["cardUid"]},{"instanceId",output["cardUid"]},
-                {"name","Sonicanvas Virtual Audio"},{"platform","windows"},{"virtual",true},{"owned",true},{"managed",false},
-                {"channels",2},{"rate",48000},{"renderEndpointId",output["id"]},{"captureEndpointId",input["id"]},
+                {"name",card_name(output["cardUid"])},{"platform","windows"},{"virtual",true},{"owned",true},{"managed",true},
+                {"channels",output["channels"]},{"rate",48000},{"renderEndpointId",output["id"]},{"captureEndpointId",input["id"]},
                 {"hwId",output["id"]},{"default",output["default"]},{"defaultInput",input["default"]},{"canSetDefault",false}});
         }
     }

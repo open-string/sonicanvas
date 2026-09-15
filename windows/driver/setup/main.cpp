@@ -10,6 +10,9 @@
 #include <filesystem>
 #include <iostream>
 #include <vector>
+#include <fstream>
+#include <map>
+#include <sonicanvas/multichannel_cable.hpp>
 #include <stdexcept>
 
 namespace {
@@ -45,6 +48,28 @@ bool owned(HDEVINFO set,SP_DEVINFO_DATA& device) {
     for(const wchar_t* id=ids.data();*id;id+=wcslen(id)+1)if(_wcsicmp(id,hardware_id)==0)return true;
     return false;
 }
+struct Key {
+    HKEY value=reinterpret_cast<HKEY>(INVALID_HANDLE_VALUE);
+    Key(HDEVINFO set,SP_DEVINFO_DATA& device,REGSAM access) {value=SetupDiOpenDevRegKey(set,&device,DICS_FLAG_GLOBAL,0,DIREG_DEV,access);checked(value!=INVALID_HANDLE_VALUE,"open device configuration");}
+    ~Key(){RegCloseKey(value);}
+};
+std::pair<std::wstring,DWORD> configuration(HDEVINFO set,SP_DEVINFO_DATA& device) {
+    std::wstring name=L"Sonicanvas Virtual Audio";DWORD channels=2;
+    try {Key key(set,device,KEY_READ);DWORD bytes=sizeof(channels);RegGetValueW(key.value,nullptr,L"SonicanvasChannels",RRF_RT_REG_DWORD,nullptr,&channels,&bytes);wchar_t text[129]{};bytes=sizeof(text);if(RegGetValueW(key.value,nullptr,L"SonicanvasName",RRF_RT_REG_SZ,nullptr,text,&bytes)==ERROR_SUCCESS)name=text;}catch(...){}
+    return {name,channels};
+}
+void configure(HDEVINFO set,SP_DEVINFO_DATA& device,const std::wstring& name,DWORD channels) {
+    if(name.empty() || name.size()>96 || name.find_first_of(L"\r\n")!=std::wstring::npos || !sonicanvas::valid_cable_channels(channels))throw std::runtime_error("name must be 1..96 characters; channels must be 1..64");
+    Key key(set,device,KEY_SET_VALUE);
+    auto write=[&](LPCWSTR field,DWORD type,const BYTE* data,DWORD bytes){const auto result=RegSetValueExW(key.value,field,0,type,data,bytes);if(result!=ERROR_SUCCESS) {SetLastError(static_cast<DWORD>(result));checked(FALSE,"write device configuration");}};
+    write(L"SonicanvasChannels",REG_DWORD,reinterpret_cast<const BYTE*>(&channels),sizeof(channels));
+    write(L"SonicanvasName",REG_SZ,reinterpret_cast<const BYTE*>(name.c_str()),static_cast<DWORD>((name.size()+1)*sizeof(wchar_t)));
+    checked(SetupDiSetDeviceRegistryPropertyW(set,&device,SPDRP_FRIENDLYNAME,reinterpret_cast<const BYTE*>(name.c_str()),static_cast<DWORD>((name.size()+1)*sizeof(wchar_t))),"set device name");
+}
+void restart_device(HDEVINFO set,SP_DEVINFO_DATA& device) {
+    SP_PROPCHANGE_PARAMS parameters{};parameters.ClassInstallHeader.cbSize=sizeof(SP_CLASSINSTALL_HEADER);parameters.ClassInstallHeader.InstallFunction=DIF_PROPERTYCHANGE;parameters.StateChange=DICS_PROPCHANGE;parameters.Scope=DICS_FLAG_GLOBAL;
+    checked(SetupDiSetClassInstallParamsW(set,&device,&parameters.ClassInstallHeader,sizeof(parameters)),"prepare device restart");checked(SetupDiCallClassInstaller(DIF_PROPERTYCHANGE,set,&device),"restart device");
+}
 Json list() {
     Devices devices(SetupDiGetClassDevsW(&GUID_DEVCLASS_MEDIA,nullptr,nullptr,0));
     Json result=Json::array();
@@ -53,7 +78,8 @@ Json list() {
         if(!SetupDiEnumDeviceInfo(devices.handle,i,&d)) { if(GetLastError()==ERROR_NO_MORE_ITEMS)break;checked(FALSE,"enumerate devices"); }
         if(!owned(devices.handle,d))continue;
         ULONG status=0,problem=0;const auto code=CM_Get_DevNode_Status(&status,&problem,d.DevInst,0);
-        result.push_back({{"instanceId",utf8(instance(devices.handle,d))},{"hardwareId","Root\\SonicanvasAudio"},
+        const auto config=configuration(devices.handle,d);
+        result.push_back({{"name",utf8(config.first)},{"channels",config.second},{"instanceId",utf8(instance(devices.handle,d))},{"hardwareId","Root\\SonicanvasAudio"},
                           {"present",code==CR_SUCCESS},{"started",code==CR_SUCCESS && (status & DN_STARTED)!=0},{"problemCode",problem}});
     }
     return result;
@@ -72,15 +98,17 @@ void remove_device(HDEVINFO set,SP_DEVINFO_DATA& device) {
     checked(SetupDiSetClassInstallParamsW(set,&device,&parameters.ClassInstallHeader,sizeof(parameters)),"prepare device removal");
     checked(SetupDiCallClassInstaller(DIF_REMOVE,set,&device),"remove device");
 }
-Json install(const std::filesystem::path& path) {
+Json install(const std::filesystem::path& path,bool additional=false,const std::wstring& name=L"Sonicanvas Virtual Audio",DWORD channels=2) {
     if(!path.is_absolute() || !std::filesystem::is_regular_file(path) || _wcsicmp(path.filename().c_str(),L"SonicanvasAudio.inf")!=0)
         throw std::runtime_error("--inf must be an absolute path to SonicanvasAudio.inf");
+    if(!sonicanvas::valid_cable_channels(channels) || name.empty() || name.size()>96)throw std::runtime_error("invalid card name or channel count");
+    if(additional && list().size()>=16)throw std::runtime_error("at most 16 Sonicanvas cards are supported");
     require_admin();
     // Stage first: Windows validates the package/signature before creating a
     // device. No boot policy or certificate store is changed by this helper.
     wchar_t published[MAX_PATH]{};
     checked(SetupCopyOEMInfW(path.c_str(),nullptr,SPOST_PATH,0,published,MAX_PATH,nullptr,nullptr),"stage signed driver package");
-    const bool create=list().empty();
+    const bool create=additional || list().empty();
     Devices devices(SetupDiCreateDeviceInfoList(&GUID_DEVCLASS_MEDIA,nullptr));
     SP_DEVINFO_DATA device{};device.cbSize=sizeof(device);
     bool registered=false;
@@ -91,6 +119,7 @@ Json install(const std::filesystem::path& path) {
             constexpr wchar_t ids[]=L"Root\\SonicanvasAudio\0";
             checked(SetupDiSetDeviceRegistryPropertyW(devices.handle,&device,SPDRP_HARDWAREID,reinterpret_cast<const BYTE*>(ids),sizeof(ids)),"set hardware identity");
             checked(SetupDiCallClassInstaller(DIF_REGISTERDEVICE,devices.handle,&device),"register root device");registered=true;
+            configure(devices.handle,device,name,channels);
         }
         BOOL reboot=FALSE;
         checked(UpdateDriverForPlugAndPlayDevicesW(nullptr,hardware_id,path.c_str(),0,&reboot),"bind driver");
@@ -114,17 +143,37 @@ Json remove(const std::wstring& id) {
     }
     throw std::runtime_error("No Sonicanvas device matches this exact instance id");
 }
+Json update(const std::wstring& id,const std::wstring& name,DWORD channels) {
+    require_admin();Devices devices(SetupDiGetClassDevsW(&GUID_DEVCLASS_MEDIA,nullptr,nullptr,0));
+    for(DWORD i=0;;++i) {
+        SP_DEVINFO_DATA d{};d.cbSize=sizeof(d);if(!SetupDiEnumDeviceInfo(devices.handle,i,&d)){if(GetLastError()==ERROR_NO_MORE_ITEMS)break;checked(FALSE,"enumerate devices");}
+        if(!owned(devices.handle,d) || _wcsicmp(instance(devices.handle,d).c_str(),id.c_str())!=0)continue;
+        const auto previous=configuration(devices.handle,d);
+        try {configure(devices.handle,d,name,channels);restart_device(devices.handle,d);}
+        catch(...) {try {configure(devices.handle,d,previous.first,previous.second);restart_device(devices.handle,d);}catch(...){}throw;}
+        return {{"updated",utf8(id)},{"devices",list()}};
+    }
+    throw std::runtime_error("No Sonicanvas device matches this exact instance id");
+}
+
 }
 int wmain(int argc,wchar_t** argv) {
+    std::wstring result_token;int code=0;Json result;
     try {
-        if(argc==2 && std::wstring(argv[1])==L"--help") {
-            std::cout<<"sc-driver-setup list\nsc-driver-setup install --inf <absolute SonicanvasAudio.inf>\nsc-driver-setup remove --instance <exact instance id>\n";return 0;
-        }
-        Json result;
-        if(argc==2 && std::wstring(argv[1])==L"list")result=list();
-        else if(argc==4 && std::wstring(argv[1])==L"install" && std::wstring(argv[2])==L"--inf")result=install(argv[3]);
-        else if(argc==4 && std::wstring(argv[1])==L"remove" && std::wstring(argv[2])==L"--instance")result=remove(argv[3]);
+        if(argc==2 && std::wstring(argv[1])==L"--help") {std::cout<<"sc-driver-setup list\nsc-driver-setup install --inf <absolute SonicanvasAudio.inf>\nsc-driver-setup create --inf <INF> --name <name> --channels <2|4|8|16|32|64>\nsc-driver-setup configure --instance <exact id> --name <name> --channels <count>\nsc-driver-setup remove --instance <exact instance id>\n";return 0;}
+        if(argc<2)throw std::runtime_error("command required");const std::wstring command=argv[1];std::map<std::wstring,std::wstring> options;
+        for(int i=2;i<argc;i+=2){if(i+1>=argc || !options.emplace(argv[i],argv[i+1]).second)throw std::runtime_error("invalid or duplicate option");}
+        if(options.contains(L"--result-token")){result_token=options.at(L"--result-token");options.erase(L"--result-token");if(result_token.size()!=32 || result_token.find_first_not_of(L"0123456789abcdef")!=std::wstring::npos)throw std::runtime_error("invalid result token");}
+        auto channels=[&]{const auto& text=options.at(L"--channels");if(text.empty() || text.find_first_not_of(L"0123456789")!=std::wstring::npos)throw std::runtime_error("invalid channel count");return static_cast<DWORD>(std::stoul(text));};
+        if(command==L"list" && options.empty())result=list();
+        else if(command==L"install" && options.size()==1 && options.contains(L"--inf"))result=install(options.at(L"--inf"));
+        else if(command==L"create" && options.size()==3 && options.contains(L"--inf") && options.contains(L"--name") && options.contains(L"--channels"))result=install(options.at(L"--inf"),true,options.at(L"--name"),channels());
+        else if(command==L"configure" && options.size()==3 && options.contains(L"--instance") && options.contains(L"--name") && options.contains(L"--channels"))result=update(options.at(L"--instance"),options.at(L"--name"),channels());
+        else if(command==L"remove" && options.size()==1 && options.contains(L"--instance"))result=remove(options.at(L"--instance"));
         else throw std::runtime_error("Invalid command; use --help. No system changes were made.");
-        std::cout<<result.dump()<<'\n';return 0;
-    } catch(const std::exception& e) {std::cerr<<Json({{"error",e.what()}}).dump()<<'\n';return 1;}
+    }catch(const std::exception& e){result={{"error",e.what()}};code=1;}
+    if(!result_token.empty() && result_token.size()==32 && result_token.find_first_not_of(L"0123456789abcdef")==std::wstring::npos) {
+        wchar_t temp[MAX_PATH]{};if(GetTempPathW(MAX_PATH,temp)){const auto path=std::filesystem::path(temp)/(L"sonicanvas-driver-"+result_token+L".json");HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY,nullptr);if(file!=INVALID_HANDLE_VALUE){const auto data=result.dump();DWORD written=0;WriteFile(file,data.data(),static_cast<DWORD>(data.size()),&written,nullptr);CloseHandle(file);}}
+    }
+    (code ? std::cerr : std::cout)<<result.dump()<<'\n';return code;
 }

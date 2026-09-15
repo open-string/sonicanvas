@@ -46,6 +46,8 @@ var events=new EventHub();routing.Changed+=snapshot=>events.Publish("profiles",s
 string native=options.GetValueOrDefault("--native") ?? Path.Combine(AppContext.BaseDirectory,"sc-audio-win.exe");
 await using var audio=new NativeAudio(routing,events,home,native);
 audio.Start();
+var pluginCatalog=new PluginCatalog(native);
+var virtualCards=new VirtualCards(audio,routing,native);
 var builder=WebApplication.CreateBuilder();
 builder.Logging.AddFilter("Microsoft.AspNetCore",LogLevel.Warning);
 builder.WebHost.ConfigureKestrel(k=> { k.Listen(IPAddress.Loopback,port);k.Limits.MaxRequestBodySize=4*1024*1024; });
@@ -84,7 +86,7 @@ app.MapPost("/api/shell/shutdown",(HttpContext context)=>
     return Ok(new JsonObject { ["stopping"]=true });
 });
 app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? ""))),["version"]=3,["appVersion"]="1.1.0-windows-preview.3",["platform"]="windows",["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
-app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=false,["pluginFormats"]=new JsonArray() }));
+app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=virtualCards.CanManage,["pluginFormats"]=new JsonArray("clap","vst3") }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
 app.MapPost("/api/profiles",async (HttpRequest r)=>Ok(routing.AddProfile(await Body(r)),201));
 app.MapGet("/api/profiles/{id}",(string id)=>Ok(routing.GetProfile(id)));
@@ -97,7 +99,7 @@ app.MapGet("/api/profiles/{id}/export",(string id)=>
 });
 app.MapPost("/api/profiles/import",async (HttpRequest r)=> { var b=await Body(r);return Ok(routing.ImportProfile((b["profile"] ?? b).Object()),201); });
 app.MapPost("/api/profiles/{id}/nodes",async (string id,HttpRequest r)=>Ok(routing.AddNode(id,audio.BindNode(await Body(r))),201));
-app.MapPatch("/api/profiles/{id}/nodes/{node}",async (string id,string node,HttpRequest r)=>Ok(routing.UpdateNode(id,node,await Body(r))));
+app.MapPatch("/api/profiles/{id}/nodes/{node}",async (string id,string node,HttpRequest r)=> {var body=await Body(r);if(body["muteOriginal"].Flag())await virtualCards.EnsureIngress();return Ok(routing.UpdateNode(id,node,body));});
 app.MapDelete("/api/profiles/{id}/nodes/{node}",(string id,string node)=>Ok(routing.RemoveNode(id,node)));
 app.MapPost("/api/profiles/{id}/nodes/{node}/dissolve",(string id,string node)=>Ok(routing.DissolveBlock(id,node)));
 app.MapPost("/api/profiles/{id}/edges",async (string id,HttpRequest r)=>Ok(routing.AddEdge(id,await Body(r)),201));
@@ -147,7 +149,10 @@ app.MapPost("/api/permissions/open-settings",()=>
     return Ok(new JsonObject { ["opened"]=true });
 });
 app.MapGet("/api/permissions",()=>Ok(new JsonObject { ["available"]=false,["platform"]="windows",["mic"]="unknown",["audioCapture"]="notRequired" }));
-app.MapGet("/api/vdevices",()=>Ok(new JsonObject { ["driver"]=audio.Physical["cards"].Array().Count>0,["canCreate"]=false,["fixedChannels"]=2,["devices"]=audio.Physical["cards"].Copy() }));
+app.MapGet("/api/vdevices",()=>Ok(virtualCards.List()));
+app.MapPost("/api/vdevices",async (HttpRequest r)=>Ok(await virtualCards.Change("create",null,await Body(r)),201));
+app.MapPatch("/api/vdevices/{uid}",async (string uid,HttpRequest r)=>Ok(await virtualCards.Change("configure",uid,await Body(r))));
+app.MapDelete("/api/vdevices/{uid}",async (string uid)=>Ok(await virtualCards.Change("remove",uid,new())));
 app.MapGet("/api/record/status",()=>Ok(audio.Recordings));
 app.MapPost("/api/record/start",async (HttpRequest r)=>Ok(await audio.StartRecording(J.Required((await Body(r))["nodeId"],"nodeId is required"))));
 app.MapPost("/api/record/stop",async (HttpRequest r)=>Ok(await audio.StopRecording(J.Required((await Body(r))["nodeId"],"nodeId is required"))));
@@ -160,8 +165,19 @@ app.MapPost("/api/record/reveal",async (HttpRequest r)=>
     var info=new System.Diagnostics.ProcessStartInfo("explorer.exe") { UseShellExecute=false };
     info.ArgumentList.Add("/select,"+file);System.Diagnostics.Process.Start(info)?.Dispose();return Ok(new JsonObject { ["file"]=file });
 });
-app.MapGet("/api/plugins",()=>Ok(new JsonObject { ["plugins"]=new JsonArray(),["available"]=false }));
-app.MapGet("/api/midi",()=>Ok(new JsonObject { ["devices"]=new JsonArray(),["destinations"]=new JsonArray(),["available"]=false }));
+app.MapGet("/api/plugins",async (HttpRequest r)=>Ok(await pluginCatalog.Scan(r.Query["refresh"]=="1")));
+app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-gui",async (string id,string node,HttpRequest r)=>
+{
+    if(routing.ActiveProfile()?["id"].Text()!=id)throw new ModelException("plugin editor requires the active profile");
+    var body=await Body(r);body["nodeId"]=node;var result=await audio.Command("plugin.gui",body);events.Publish("ambient",new JsonObject { ["kind"]="plugin-gui",["nodeId"]=node,["open"]=result["open"].Copy() });return Ok(result);
+});
+app.MapPost("/api/profiles/{id}/nodes/{node}/plugin-state",async (string id,string node)=>
+{
+    if(routing.ActiveProfile()?["id"].Text()!=id)throw new ModelException("plugin state requires the active profile");
+    return Ok(await audio.Command("plugin.state",new JsonObject { ["nodeId"]=node }));
+});
+app.MapGet("/api/midi",async ()=>Ok(await audio.Command("midi.list")));
+app.MapPost("/api/midi/keys",async (HttpRequest r)=>Ok(await audio.Command("midi.note",await Body(r))));
 app.Map("/api/{**rest}",(HttpRequest r)=>Unavailable(r.Path));
 app.MapGet("/{**path}",(string? path)=>
 {

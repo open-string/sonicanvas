@@ -1589,7 +1589,7 @@ function soundcardCardHtml(n) {
   const pos = nodePos(p, n);
   const entry = (state.physical.cards || []).find((x) => (n.ref?.uid && x.uid === n.ref.uid) || x.id === n.ref?.id);
   const ctl = devCtlHtml(entry?.hwId, 'output', entry);
-  const managed = typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('SonicanvasVA_');
+  const managed = entry?.managed === true || (typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('SonicanvasVA_'));
   const ch = inPorts(n);
   const chOptions = [2, 4, 6, 8, 16, 24, 32, 64];
   const chCtl = managed ? `
@@ -3920,7 +3920,6 @@ function addBodyHtml() {
       ${!meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
   }
   // MIDI tab：键盘虚拟设备（恒可用）+ CoreMIDI 硬件源。连到乐器插件（合成器）的 MIDI 端口。
-  if (state.addTab === 'midi' && state.platform === 'windows') return `<div class="pop-hint">${t('windows.midiPending')}</div>`;
   if (state.addTab === 'midi') {
     const devs = (state.midiDevices || []).filter((x) => (x.name || '').toLowerCase().includes(q));
     const nodeFor = (refId) => d.nodes.find((n) => n.kind === 'midi' && String(n.ref?.id) === String(refId));
@@ -3955,7 +3954,7 @@ function addBodyHtml() {
     items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`);
     const outFor = (refId) => d.nodes.find((n) => n.kind === 'midiout' && String(n.ref?.id) === String(refId));
     const vOut = outFor('virtual');
-    if (!q || t('midiout.virtualName').toLowerCase().includes(q)) {
+    if (state.platform !== 'windows' && (!q || t('midiout.virtualName').toLowerCase().includes(q))) {
       items.push(popoverRow({
         icon: ICON.cast, tint: 'var(--kind-midi)', name: t('midiout.virtualName'), meta: t('midiout.virtualRowMeta'),
         state: vOut ? 'unpin' : 'plus',
@@ -5426,8 +5425,8 @@ function connectSSE() {
     try {
       const info = JSON.parse(ev.data);
       if (info?.kind === 'plugin-gui') {
-        if (info.open) state.pluginGui[info.key] = true;
-        else delete state.pluginGui[info.key];
+        if (info.open) state.pluginGui[info.key || info.nodeId] = true;
+        else delete state.pluginGui[info.key || info.nodeId];
         render();
         return;
       }

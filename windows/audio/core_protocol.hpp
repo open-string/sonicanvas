@@ -18,6 +18,8 @@ inline int core_protocol(GraphRuntime& runtime,const std::function<Json(const st
             const std::string method=request.at("method");const auto params=request.value("params",Json::object());Json result;
             if(method=="graph.set")result=runtime.set(params.value("profile",Json()));
             else if(method=="core.status")result=runtime.status();
+            else if(method=="midi.note")result=runtime.midi_note(params);
+            else if(method.starts_with("plugin."))result=runtime.plugin_command(params.at("nodeId"),method,params);
             else if(method=="record.start") { const auto file=params.at("file").get<std::string>();result=runtime.record_start(params.at("nodeId"),std::filesystem::path(std::u8string(file.begin(),file.end()))); }
             else if(method=="record.stop")result=runtime.record_stop(params.at("nodeId"));
             else if(method=="core.shutdown") { runtime.shutdown();result={{"stopped",true}};stop=true; }

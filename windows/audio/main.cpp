@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "wasapi.hpp"
+#include "plugin_host.hpp"
 #include <windows.h>
 #include <atomic>
 #include <cerrno>
@@ -10,7 +11,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace sonicanvas::win { int run_native_core(); }
+namespace sonicanvas::win { int run_native_core();int route_guardian(uint32_t,const std::wstring&); }
 
 namespace {
 std::atomic_bool cancelled{false};
@@ -62,6 +63,8 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 1 || (argc == 2 && std::wstring(argv[1]) == L"--help")) { help(); return 0; }
         const std::wstring command(argv[1]);
+        if(command==L"route-guardian") {if(argc!=4)throw std::runtime_error("route-guardian requires parent PID and journal");return route_guardian(integer(argv[2],std::numeric_limits<uint32_t>::max(),"parent PID"),argv[3]);}
+        if(command==L"plugin-probe") {if(argc!=3)throw std::runtime_error("plugin-probe requires a bundle path");const auto result=probe_plugin(argv[2]);std::cout<<"SONICANVAS_PLUGIN_RESULT "<<result.dump()<<std::endl;return 0;}
         if (command == L"core") { if(argc!=2)throw std::runtime_error("core accepts no options");return run_native_core(); }
         if (command == L"list") {
             if (argc != 2) throw std::runtime_error("list accepts no options");
