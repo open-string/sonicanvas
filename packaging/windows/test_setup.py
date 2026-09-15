@@ -22,6 +22,7 @@ user=ctypes.windll.user32
 user.FindWindowW.argtypes=[wintypes.LPCWSTR,wintypes.LPCWSTR];user.FindWindowW.restype=wintypes.HWND
 user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
 user.GetClassNameW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
+user.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
 user.SendMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
 user.PostMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
 user.PostMessageW.restype=wintypes.BOOL
@@ -30,6 +31,7 @@ user.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
 user.IsWindowVisible.argtypes=[wintypes.HWND]
 CALLBACK=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
 user.EnumChildWindows.argtypes=[wintypes.HWND,CALLBACK,wintypes.LPARAM]
+user.EnumWindows.argtypes=[CALLBACK,wintypes.LPARAM]
 def wait(predicate,seconds=30):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
@@ -41,6 +43,16 @@ def label(hwnd):
     value=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,value,len(value));return value.value
 def window_class(hwnd):
     value=ctypes.create_unicode_buffer(128);user.GetClassNameW(hwnd,value,len(value));return value.value
+def process_id(hwnd):
+    pid=wintypes.DWORD();user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid));return pid.value
+def owned_dialog(pid):
+    result=[]
+    @CALLBACK
+    def visit(hwnd,_):
+        if process_id(hwnd)==pid and user.IsWindowVisible(hwnd) and window_class(hwnd) in ('#32770','TNewMsgBoxForm'):
+            result.append(hwnd)
+        return True
+    user.EnumWindows(visit,0);return result[0] if result else None
 def children(hwnd):
     result=[]
     @CALLBACK
@@ -65,6 +77,8 @@ try:
     wizard=subprocess.Popen([str(setup),'/SP-','/LANG=chinesesimplified','/NORESTART',f'/DIR={cancelled_target}'])
     hwnd=wait(lambda:user.FindWindowW('TWizardForm',None))
     wait(lambda:user.IsWindowVisible(hwnd))
+    assert 'Sonicanvas' in label(hwnd)
+    setup_pid=process_id(hwnd)
     buttons=children(hwnd)
     assert any('下一步' in label(x) for x in buttons),[label(x) for x in buttons]
     # Controls can exist before Windows has presented the first painted frame.
@@ -73,7 +87,7 @@ try:
     # BM_CLICK may open a modal confirmation. Queue it so our thread can dismiss
     # that dialog instead of blocking inside SendMessage until it is dismissed.
     cancel=next(x for x in buttons if '取消' in label(x));assert user.PostMessageW(cancel,0xF5,0,0)
-    confirm=wait(lambda:user.FindWindowW('#32770',None))
+    confirm=wait(lambda:owned_dialog(setup_pid))
     # Inno can use TaskDialog custom buttons rather than Win32 IDYES (6).
     # Wait for its controls as the top-level HWND is created before its buttons.
     def confirmation_button():
