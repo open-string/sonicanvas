@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <sonicanvas/cable_transport.hpp>
+#include <sonicanvas/cable_clock.hpp>
 #include <array>
 #include <iostream>
 #include <random>
@@ -16,6 +17,13 @@ static bool equal(StereoFrame a, StereoFrame b) { return a.left == b.left && a.r
 
 int main() {
     try {
+        require(cable_frame_at(10000000, 10000000) == 48000, "one second on the shared QPC clock");
+        require(cable_frame_at(10000001, 10000000) == 48000, "fractional frame rounds down");
+        require(cable_frame_at(2084, 10000000) == 10, "small QPC interval");
+        require(cable_frame_at(10000000000000000ULL, 10000000) == 48000000000000ULL,
+                "long uptime does not overflow ticks times rate");
+        require(cable_frame_at(UINT64_MAX, 1) == UINT64_MAX, "saturate frame overflow");
+        require(cable_frame_at(1, 0) == 0 && cable_frame_at(1, UINT64_MAX) == 0, "invalid clock frequency");
         std::array<CableSlot, 8> slots{};
         CableTransport bus(slots.data(), slots.size());
         const StereoFrame input[] = {{100, -101}, {200, -201}, {300, -301}, {400, -401}};

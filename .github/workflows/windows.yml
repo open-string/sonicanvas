@@ -81,6 +81,24 @@ jobs:
             build/windows-preview/sonicanvas-windows-preview.2-x64.zip
             build/windows-preview/sonicanvas-windows-preview.2-x64.zip.sha256
           if-no-files-found: error
+  wdk_driver:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - name: Build owned WaveRT driver with pinned SDK and WDK
+        shell: powershell
+        run: windows/scripts/build-driver.ps1 -Configuration Release -RestorePackages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonicanvas-wavert-unsigned-x64
+          path: |
+            build/wdk/x64/Release/SonicanvasAudio.sys
+            build/wdk/x64/Release/SonicanvasAudio.inf
+            build/wdk/x64/Release/SonicanvasAudio.pdb
+          if-no-files-found: error
   wdk_transport:
     if: github.event_name == 'workflow_dispatch' && inputs.build_wdk
     runs-on: [self-hosted, Windows, X64, sonicanvas-wdk]
@@ -88,4 +106,4 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build kernel transport static library
         shell: powershell
-        run: windows/scripts/build-driver.ps1 -Configuration Release
+        run: windows/scripts/build-driver.ps1 -Configuration Release -TransportOnly
