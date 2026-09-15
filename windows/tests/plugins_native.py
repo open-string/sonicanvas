@@ -16,12 +16,18 @@ import threading
 exe=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
 probe=subprocess.run([str(exe),'plugin-probe',str(fixture)],capture_output=True,text=True,encoding='utf-8',timeout=30)
-assert probe.returncode==0,(probe.stdout,probe.stderr)
+assert probe.returncode==0,(hex(probe.returncode & 0xffffffff),probe.stdout,probe.stderr)
 metadata=json.loads(next(line[len('SONICANVAS_PLUGIN_RESULT '):] for line in probe.stdout.splitlines() if line.startswith('SONICANVAS_PLUGIN_RESULT ')))[0]
 kind=metadata['format']
 assert metadata['notes'] and any(p['id']==7 for p in metadata['params']),metadata
 if kind!='lv2':assert metadata['latency']==37,metadata
 proc=subprocess.Popen([str(exe),'core'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+stderr=[]
+def read_errors():
+    for line in proc.stderr:
+        stderr.append(line)
+        if len(stderr)>100:del stderr[0]
+threading.Thread(target=read_errors,daemon=True).start()
 serial=0
 replies=queue.Queue()
 def read_replies():
@@ -77,8 +83,10 @@ try:
         user.SendMessageW(child,0x201,1,0) # Fixture's documented gain-edit action.
         time.sleep(.1);assert state()['pluginParams']['7']==.75 and state()['parameterRevision']>0,state()
         user.SendMessageW(parent,0x10,0,0);time.sleep(.05);assert not state()['guiOpen'],'native close was not reported'
-        call('graph.set',{'profile':None})
         plugin['params']={'pluginParams':{},'pluginState':saved}
+        call('graph.set',{'profile':graph})
+        time.sleep(.05);assert state()['pluginParams']['7']==.25,state()
+        call('graph.set',{'profile':None})
         assert not call('graph.set',{'profile':graph})['sourceErrors']
         call('midi.note',{'nodeId':'keys','note':69,'on':True,'velocity':100})
         rms=record(Path(directory)/'restored.wav');assert .032<rms<.039,rms
@@ -87,4 +95,5 @@ try:
     call('core.shutdown');assert proc.wait(timeout=10)==0
     print('PASS Windows '+kind+' DLL: scan, thread contracts, MIDI synthesis/off/panic, gain, 37-frame latency metadata, state restore, native HWND editor and GUI parameter edits')
 finally:
+    if stderr: print("".join(stderr),flush=True)
     if proc.poll() is None:proc.kill();proc.wait()

@@ -1,6 +1,6 @@
 # Sonicanvas 自研 Windows 驱动：测试机验收
 
-这是一份内核驱动实验包，包含 Sonicanvas 自有 WaveRT 实现和 PCM 转送代码。它不是 VB-CABLE，也不是播放测试正弦波的 SysVAD 示例。固定端点为 **Sonicanvas Send**（播放）和 **Sonicanvas Microphone**（录音），格式为 48 kHz、双声道、PCM16。
+这是一份内核驱动实验包，包含 Sonicanvas 自有 WaveRT 实现和 PCM 转送代码。它不是 VB-CABLE，也不是播放测试正弦波的 SysVAD 示例。每张卡的端点为 **Sonicanvas Send**（播放）和 **Sonicanvas Microphone**（录音），格式为 48 kHz、1–64 声道、PCM16。0.4.0.0 支持最多 16 个独立实例，默认创建双声道卡。
 
 ## 使用条件与证据边界
 
@@ -50,7 +50,7 @@ python .\tests\validate_cable.py --native .\sc-audio-win.exe --out .\cable-test-
 
 脚本只绑定已识别的 Sonicanvas 端点，测试左右不同频率、两个独立采集进程、暂停后的静音与重启后的转送，并保存报告和 WAV。它不安装驱动、不更改默认设备；失败不能改标为通过。
 
-30 ms 为驱动内采集等待量，加上用户态图与系统缓冲后，端到端延迟会更高。4096 帧环形缓冲是历史容量，不是实测延迟。多声卡异步时钟漂移仍须后续实现和测量。
+30 ms 为驱动内采集等待量，加上用户态图与系统缓冲后，端到端延迟会更高。4096 帧环形缓冲是历史容量，不是实测延迟。用户态已实现自适应时钟桥接，真实多声卡漂移和端到端延迟仍须测量。
 
 ## 4. 生命周期与内核测试
 
@@ -69,4 +69,15 @@ python .\tests\validate_cable.py --native .\sc-audio-win.exe --out .\cable-test-
 
 工具仅删除确认属于 Sonicanvas 的该实例，保留 Driver Store 包以便诊断。需要彻底移除时，核对安装返回的 `publishedInf`，再使用 `pnputil /delete-driver oemNN.inf` 删除该确切包；不要批量删除其他音频驱动。最后移除本次测试证书，并按原测试机配置恢复测试签名状态。
 
-当前仅支持固定双声道端点；动态声道、界面创建多实例、设备重命名和正式安装升级还未完成。
+## 6. 多实例与声道重配置
+
+界面的创建/重命名/声道修改/删除调用同一安装工具。也可在管理员 PowerShell 单独测试：
+
+```powershell
+.\sc-driver-setup.exe create --inf (Resolve-Path .\driver\SonicanvasAudio.inf).Path --name 'Sonicanvas 8ch' --channels 8
+.\sc-driver-setup.exe configure --instance 'list 返回的完整 instanceId' --name 'Sonicanvas 4ch' --channels 4
+```
+
+先关闭外部占用客户端。通道数写入该实例的设备注册表，PnP 重启时驱动重新读取；通道变化不是热修改正在使用的音频格式。配置失败时工具尝试恢复旧名称/声道并重启，必须核对最终 `list` 和系统端点。验证 1/2/4/8/16/32/64 声道、多卡隔离、单卡删除以及旧驱动升级。不同应用对多声道录音支持不同，应分别检查 Windows 混音格式和客户端选择。
+
+正式签名、安装升级交互、Verifier/HVCI 和实际多实例稳定性验收仍未完成。

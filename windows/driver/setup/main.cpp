@@ -150,7 +150,7 @@ Json update(const std::wstring& id,const std::wstring& name,DWORD channels) {
         if(!owned(devices.handle,d) || _wcsicmp(instance(devices.handle,d).c_str(),id.c_str())!=0)continue;
         const auto previous=configuration(devices.handle,d);
         try {configure(devices.handle,d,name,channels);restart_device(devices.handle,d);}
-        catch(...) {try {configure(devices.handle,d,previous.first,previous.second);restart_device(devices.handle,d);}catch(...){}throw;}
+        catch(const std::exception& failure) {try {configure(devices.handle,d,previous.first,previous.second);restart_device(devices.handle,d);}catch(const std::exception& rollback) {throw std::runtime_error(std::string(failure.what())+"; restoring previous card configuration also failed: "+rollback.what());}throw;}
         return {{"updated",utf8(id)},{"devices",list()}};
     }
     throw std::runtime_error("No Sonicanvas device matches this exact instance id");

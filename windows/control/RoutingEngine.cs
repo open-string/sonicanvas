@@ -125,17 +125,20 @@ public sealed partial class RoutingEngine : IDisposable
         if(patch.ContainsKey("channels") || patch.ContainsKey("inChannels"))Model.Prune(p);
         p["updatedAt"]=J.Now();return n;
     },profile);
-    public void StorePluginSnapshot(string profile,string node,JsonObject? parameters,string? pluginState)
+    public bool StorePluginSnapshot(string profile,string node,JsonObject? parameters,string? pluginState,JsonObject? expected=null)
     {
+        bool stored=false;
         Mutate(s=>
         {
             var p=ProfileIn(s,profile);var parts=node.Split('/',2);var n=NodeIn(p,parts[0]);
             if(parts.Length==2)n=n["block"]?["nodes"].Array().OfType<JsonObject>().FirstOrDefault(x=>x["id"].Text()==parts[1]) ?? throw new ModelException("inner plugin not found");
             if(n["kind"].Text()!="plugin")throw new ModelException("plugin not found");
+            if(expected is not null && (!JsonNode.DeepEquals(n["params"],expected["params"]) || !JsonNode.DeepEquals(n["ref"],expected["ref"])))return n;
             if(parameters is not null)n["params"]!["pluginParams"]=parameters.Copy();
             if(pluginState is not null)n["params"]!["pluginState"]=pluginState;
-            return n;
+            stored=true;return n;
         });
+        return stored;
     }
     public JsonNode RemoveNode(string profile,string node)=>Mutate(s=>
     {

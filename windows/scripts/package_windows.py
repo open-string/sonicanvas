@@ -75,7 +75,7 @@ for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.net
     if not found:
         raise SystemExit(f'Missing distribution license: {directory}')
 info = {
-    'version': '1.1.0-windows-preview.3', 'architecture': 'x64',
+    'version': '1.1.0-windows-preview.4', 'architecture': 'x64',
     'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
     'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
@@ -99,7 +99,7 @@ for file in sorted(folder.rglob('*')):
     if file.is_file():
         manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
 (folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
-archive = base / 'sonicanvas-windows-preview.3-x64.zip'
+archive = base / 'sonicanvas-windows-preview.4-x64.zip'
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for file in sorted(folder.rglob('*')):
         if file.is_file():

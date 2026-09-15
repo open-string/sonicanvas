@@ -53,9 +53,9 @@ private:
     std::mutex lock_;
     std::atomic_bool stopping_{false};
     std::atomic<uint64_t> quanta_{0},late_quanta_{0};
-    std::thread worker_;
     std::condition_variable audio_done_;
     std::function<void()>* audio_action_=nullptr;
+    std::thread worker_; // Start only after every field accessed by run() exists.
     void on_audio(std::function<void()> action);
     void run();
     Json recording_json(const std::string& id,const Recording& record,bool complete) const;

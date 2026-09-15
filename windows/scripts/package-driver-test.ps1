@@ -33,7 +33,7 @@ try {
     Export-Certificate -Cert $cert -FilePath "$package\SonicanvasDriverTest.cer" | Out-Null
     $info=[ordered]@{
         sourceCommit=(& git -C $root rev-parse HEAD)
-        version='0.4.0.0';signing='Self-signed TEST ONLY';certificateThumbprint=$cert.Thumbprint
+        version='0.4.0.0';minChannels=1;maxChannels=64;maxCards=16;signing='Self-signed TEST ONLY';certificateThumbprint=$cert.Thumbprint
         certificateExpires=$cert.NotAfter.ToUniversalTime().ToString('o')
         wdk='10.0.26100.6584';sdk='10.0.26100.6584'
         hardwareValidated=$false;driverVerifierValidated=$false;hvciValidated=$false

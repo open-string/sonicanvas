@@ -112,3 +112,15 @@ try
     Console.WriteLine("PASS app takeover: three-role transaction, preserving user changes, durable restart recovery");
 }
 finally {Directory.Delete(recoveryHome,true);}
+
+using(var engine=new RoutingEngine())
+{
+    string profile=Id(engine.AddProfile(new() {["name"]="Plugin snapshot"}));
+    var plugin=engine.AddNode(profile,new() { ["kind"]="plugin",["plugin"]=new JsonObject { ["format"]="clap",["id"]="fixture",["path"]="fixture.clap",["inChannels"]=2,["outChannels"]=2 },["pluginParams"]=new JsonObject { ["7"]=0.5 } }).Object();
+    string node=Id(plugin);var expected=(JsonObject)plugin.DeepClone();
+    Check(engine.StorePluginSnapshot(profile,node,new() {["7"]=0.75},"c3RhdGU=",expected),"plugin GUI state stored against matching model");
+    Check(!engine.StorePluginSnapshot(profile,node,new() {["7"]=0.25},"b2xk",expected),"stale plugin snapshot cannot overwrite newer controls/state");
+    var current=engine.GetProfile(profile)["nodes"].Array().OfType<JsonObject>().Single();
+    Check(current["params"]!["pluginParams"]!["7"].Number()==0.75 && current["params"]!["pluginState"].Text()=="c3RhdGU=","new plugin state retained");
+    Console.WriteLine("PASS plugin snapshots: persist GUI edits and reject stale saves");
+}

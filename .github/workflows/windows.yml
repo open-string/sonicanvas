@@ -55,6 +55,7 @@ jobs:
         with:
           dotnet-version: '10.0.401'
       - name: Build x64 Windows audio core
+        id: native-build
         run: |
           cmake -S windows -B build/windows-x64 -A x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -67,8 +68,16 @@ jobs:
       - name: Windows Media Foundation file playback and native recording
         run: python windows/tests/native_protocol.py build/windows-x64/Release/sc-audio-win.exe
       - name: Real CLAP DLL, MIDI, parameters, state and native editor
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 2
         run: python windows/tests/plugins_native.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/sc_fixture_clap.clap
+      - name: Real VST3 DLL, MIDI, parameters, state and native editor
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: python windows/tests/plugins_native.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/sc_fixture_vst3.vst3
       - name: Real LV2 Turtle bundle, MIDI, controls, state and native editor
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        timeout-minutes: 2
         run: python windows/tests/plugins_native.py build/windows-x64/Release/sc-audio-win.exe build/windows-x64/Release/fixture.lv2
       - name: HTTP to native DSP integration and restart
         run: |
@@ -153,10 +162,10 @@ jobs:
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
-          name: sonicanvas-windows-preview-3-x64
+          name: sonicanvas-windows-preview-4-x64
           path: |
-            build/windows-preview/sonicanvas-windows-preview.3-x64.zip
-            build/windows-preview/sonicanvas-windows-preview.3-x64.zip.sha256
+            build/windows-preview/sonicanvas-windows-preview.4-x64.zip
+            build/windows-preview/sonicanvas-windows-preview.4-x64.zip.sha256
           if-no-files-found: error
   wdk_transport:
     if: github.event_name == 'workflow_dispatch' && inputs.build_wdk

@@ -90,8 +90,11 @@ Json app_route(const std::string &method, const Json &params) {
             throw std::runtime_error("Windows did not retain the requested application route");
     } catch (...) {
         for (size_t i = 0; i < changed; ++i) {
-            String value(wide(expected[i].get<std::string>()));
-            api->SetEndpoint(pid, eRender, static_cast<ERole>(i), value.value);
+            try {
+                if(read(api.get(),pid)[i]!=desired[i])continue;
+                String value(wide(expected[i].get<std::string>()));
+                api->SetEndpoint(pid, eRender, static_cast<ERole>(i), value.value);
+            } catch(...) { /* The durable journal retains unresolved recovery. */ }
         }
         throw;
     }

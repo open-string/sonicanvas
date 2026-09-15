@@ -4,9 +4,9 @@
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。Windows 使用 **Sonicanvas 自有虚拟声卡驱动**。完整路线、排期和验收标准见 [迁移方案](../docs/windows-migration-plan.zh.md)。
 
-## Windows Preview 3
+## Windows Preview 4
 
-[交付构建与验证记录](../docs/windows-preview-3-validation.zh.md)列出准确提交、下载入口、哈希和证据范围。
+[交付构建与验证记录](../docs/windows-preview-4-validation.zh.md)列出准确提交、下载入口、哈希和证据范围。
 
 首个完整用户态测试包包括 `Sonicanvas.exe`（WinForms / WebView2）、`.NET 10` 控制服务、C++ 原生音频核心、现有 Web 画布、运行时、许可文件和 SHA-256 清单。测试入口见 [Windows 测试说明](WINDOWS-TEST-GUIDE.md)，完整未完成项见 [功能对齐记录](parity.md)。
 
@@ -18,9 +18,12 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 | 文件/录音 | Media Foundation 文件解码与循环、异步多声道 PCM16 WAV、周期性文件头更新、排空/失败保留 | WAV/队列/录音自动化信号验证；Windows Media Foundation 转换/播放专项测试通过 |
 | 控制和生命周期 | 图更新保留健康采集流、配置事务、HTTP/SSE、核心监督与重启、关闭时保存录音 | 32 个行为断言、HTTP/SSE、崩溃恢复端到端测试通过 |
 | Web / 桌面壳 | 原画布、Windows 快捷键与权限分支、文件选择、菜单、诊断导出 | 浏览器实际点击音源/录音机、自动连线、开始/停止及文件列表验证；Windows 原生窗口、新建/设置菜单、画布录音/停止、WAV 校验和正常退出通过 |
-| 自有驱动 | 统一时钟、WaveRT 固定端点、DMA 转送、INF、安装工具、测试签名包 | 核心算法通过；驱动装载与真实音频待独立 Windows 测试 |
+| MIDI | WinMM 输入/输出、软件键盘、16 步音序器、短消息透传、断线全音符关闭 | 采样位置/门长/连续性/扫尾测试；硬件待测 |
+| 插件 | CLAP / VST3 / LV2 扫描、音频/MIDI、参数、原生编辑器、状态与延迟补偿 | 每种格式有实际 DLL 测试；兼容范围见测试指南 |
+| 时钟与接管 | 每流自适应重采样；专用自有声卡接管应用、持久化恢复日志与退出守护 | ±750 ppm 模拟与恢复事务测试；实际设备/应用待测 |
+| 自有驱动 | 统一时钟、WaveRT 多实例、1–64 声道、DMA 转送、界面创建/改名/改声道/删除、测试签名包 | 核心算法通过；驱动装载与真实音频待独立 Windows 测试 |
 
-**已实现自有 WaveRT 驱动并加入独立测试签名包的构建流程**，实际可用性仍以 Windows 装载和传音验收为准。完整 CI 包的 `driver/` 目录提供内核实验材料，普通启动不安装驱动；详见 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)。没有 VB-CABLE 依赖。MIDI、第三方插件、原声接管和多设备漂移校正继续列在迁移目标内。
+**已实现自有 WaveRT 驱动并加入独立测试签名包的构建流程**，实际可用性仍以 Windows 装载和传音验收为准。完整 CI 包的 `driver/` 目录提供内核实验材料，普通启动不安装驱动；详见 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)。没有 VB-CABLE 依赖。Preview 4 新增 WinMM MIDI 输入/输出、键盘/音序器、CLAP/VST3/LV2 宿主、动态声卡、应用输出接管和自适应设备时钟桥接。范围和使用步骤见测试指南；硬件相关能力仍需 Windows 实机验收。
 
 ### 生成测试包
 
@@ -30,7 +33,7 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe --driver-package build/windows-driver-test/driver
 ```
 
-输出 `build/windows-preview/sonicanvas-windows-preview.3-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
+输出 `build/windows-preview/sonicanvas-windows-preview.4-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 
@@ -134,6 +137,6 @@ cmake --build build/windows-x64-cross
 
 ## 自有驱动的下一步
 
-固定端点、统一时钟、DMA/通知、INF 与显式安装工具已写入项目。请按 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)在独立 Windows x64 测试环境验证真实 Render → Capture 转送、多客户端、停止重启、睡眠、Verifier 和 HVCI；通过后再推进动态实例与正式签名。
+多实例与 1–64 声道端点、统一时钟、DMA/通知、INF 与显式安装工具已写入项目。请按 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)在独立 Windows x64 测试环境验证真实 Render → Capture 转送、多客户端、停止重启、睡眠、Verifier 和 HVCI；并继续推进正式签名。
 
-MIDI、插件、原声接管、动态声道、多设备漂移及安装升级继续是与 Mac 对齐的工作。测试包交付不代表完整目标已经完成。
+MIDI 硬件/热插拔、实际第三方插件、原声接管、多声卡传音及长时间漂移需实机覆盖；虚拟 MIDI 输出、系统默认设备管理、长录音分段与安装升级仍待完成。测试包交付不代表完整目标已经完成。

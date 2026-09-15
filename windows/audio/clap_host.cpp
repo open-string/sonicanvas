@@ -615,8 +615,8 @@ Json probe_clap(const std::wstring &path) {
                 node.parameters = Json::object();
                 node.inputs = inputs;
                 node.channels = outputs;
-                Clap instance(node);
-                found.push_back(instance.command("plugin.metadata", Json::object()));
+                auto instance = std::make_unique<Clap>(node);
+                found.push_back(instance->command("plugin.metadata", Json::object()));
             }
         }
         return found;

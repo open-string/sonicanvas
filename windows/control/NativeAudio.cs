@@ -25,6 +25,7 @@ public sealed class NativeAudio : IAsyncDisposable
     private Task? worker,stderrReader;
     private int requestId;
     private string? appliedGraph;
+    private JsonObject? appliedProfile;
     private string? graphError;
     private string stderr="";
     private JsonObject hello=new(),physical=new() { ["inputs"]=new JsonArray(),["outputs"]=new JsonArray(),["cards"]=new JsonArray() },nativeState=new();
@@ -85,8 +86,9 @@ public sealed class NativeAudio : IAsyncDisposable
         await operations.WaitAsync(stop.Token);
         try
         {
-            _=await Call("graph.set",new() { ["profile"]=null });await takeover.RestoreAll();appliedGraph=null;
-            try {await action();}
+            await SavePluginChanges((await Call("core.status")).Object(),true);
+            _=await Call("graph.set",new() { ["profile"]=null });await takeover.RestoreAll();appliedGraph=null;appliedProfile=null;
+            try {if(takeover.Status["leases"].Array().Count>0)throw new ModelException("Application output restoration is incomplete; reopen the affected app and restore original sound before changing virtual cards");await action();}
             finally {for(int i=0;i<5;i++) {await Task.Delay(300,stop.Token);await Discover();}await Synchronize();}
         }
         finally {operations.Release();}
@@ -102,7 +104,7 @@ public sealed class NativeAudio : IAsyncDisposable
         var child=process;process=null;
         if(child is null)return;
         try { if(!child.HasExited)child.Kill(entireProcessTree:true); } catch(InvalidOperationException) { }
-        child.Dispose();appliedGraph=null;
+        child.Dispose();appliedGraph=null;appliedProfile=null;
     }
     private async Task Launch()
     {
@@ -153,12 +155,16 @@ public sealed class NativeAudio : IAsyncDisposable
     {
         var desired=BoundGraph();await takeover.Prepare(desired,Physical);string key=desired?.ToJsonString() ?? "null";
         if(key==appliedGraph && !retry)return;
-        try { _=await Call("graph.set",new() { ["profile"]=desired });graphError=null; }
+        if(appliedProfile is not null) {
+            await SavePluginChanges((await Call("core.status")).Object(),true);
+            desired=BoundGraph();await takeover.Prepare(desired,Physical);key=desired?.ToJsonString() ?? "null";
+        }
+        try { _=await Call("graph.set",new() { ["profile"]=desired });graphError=null;appliedProfile=desired?.DeepClone() as JsonObject; }
         catch(ModelException e)
         {
             await takeover.RestoreAll();
             // An unsupported graph must never leave an older profile audible.
-            _=await Call("graph.set",new() { ["profile"]=null });graphError=e.Message;Log("Audio graph stopped: "+e.Message);
+            _=await Call("graph.set",new() { ["profile"]=null });appliedProfile=null;graphError=e.Message;Log("Audio graph stopped: "+e.Message);
         }
         appliedGraph=key;
     }
@@ -170,10 +176,10 @@ public sealed class NativeAudio : IAsyncDisposable
         if(deviceKey!=lastPhysical) { lastPhysical=deviceKey;events.Publish("ambient",new JsonObject { ["kind"]="devices" }); }
         if(appKey!=lastApps) { lastApps=appKey;events.Publish("apps",processes); }
     }
-    private async Task SavePluginChanges(JsonObject status)
+    private async Task SavePluginChanges(JsonObject status,bool force=false)
     {
-        var profile=routing.ActiveProfile();if(profile is null)return;
-        bool saveState=DateTimeOffset.UtcNow>=nextPluginSave;
+        var profile=appliedProfile;if(profile is null)return;
+        bool saveState=force || DateTimeOffset.UtcNow>=nextPluginSave;
         if(saveState)nextPluginSave=DateTimeOffset.UtcNow.AddSeconds(2);
         foreach(var (node,binding) in status["streams"] as JsonObject ?? new())
         {
@@ -185,7 +191,12 @@ public sealed class NativeAudio : IAsyncDisposable
             try
             {
                 if(saveState && plugin["stateDirty"].Flag())state=(await Call("plugin.state",new() { ["nodeId"]=node }))["state"].Text();
-                if(edited || state is not null)routing.StorePluginSnapshot(profile["id"].Text()!,node,edited ? plugin["pluginParams"] as JsonObject : null,state);
+                var parts=node.Split('/',2);var expected=profile["nodes"].Array().OfType<JsonObject>().FirstOrDefault(n=>n["id"].Text()==parts[0]);
+                if(parts.Length==2)expected=expected?["block"]?["nodes"].Array().OfType<JsonObject>().FirstOrDefault(n=>n["id"].Text()==parts[1]);
+                if((edited || state is not null) && expected is not null && routing.StorePluginSnapshot(profile["id"].Text()!,node,edited ? plugin["pluginParams"] as JsonObject : null,state,expected)) {
+                    if(edited)expected["params"]!["pluginParams"]=plugin["pluginParams"].Copy();
+                    if(state is not null)expected["params"]!["pluginState"]=state;
+                }
                 pluginEdits[key]=revision;
             }
             catch(ModelException e) {Log("Plugin state: "+e.Message);}
@@ -288,7 +299,7 @@ public sealed class NativeAudio : IAsyncDisposable
         if(!string.Equals(Path.GetDirectoryName(full),recordingsDirectory,OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || Path.GetExtension(full)!=".wav" || !File.Exists(full))throw new ModelException("recording file not found");
         if(new FileInfo(full).LinkTarget is not null)throw new ModelException("recording symlinks are not allowed");return full;
     }
-    private async Task<JsonNode> ShutdownCore() {await takeover.RestoreAll();return await Call("core.shutdown");}
+    private async Task<JsonNode> ShutdownCore() {await SavePluginChanges((await Call("core.status")).Object(),true);await takeover.RestoreAll();return await Call("core.shutdown");}
     public async ValueTask DisposeAsync()
     {
         // Let the worker finish its current request before sending shutdown;
