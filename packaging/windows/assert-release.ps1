@@ -31,7 +31,7 @@ foreach($file in Get-ChildItem -LiteralPath $Directory -Recurse -File) {
     $name=$file.FullName.Substring($Directory.Length+1).Replace('\','/')
     if($name -ne 'SHA256SUMS.json' -and !$manifest.PSObject.Properties[$name]){throw "Unmanifested release file: $name"}
 }
-foreach($name in @('Sonicanvas.exe','Sonicanvas.dll','sonicanvasd.exe','sonicanvasd.dll','sonicanvas-cli.exe','sonicanvas-cli.dll','sc-audio-win.exe','sc-driver-setup.exe','midi-service/sc-midi-service.exe','midi-service/sc-midi-service.dll')) {
+foreach($name in @('Sonicanvas.exe','Sonicanvas.dll','sonicanvasd.exe','sonicanvasd.dll','sonicanvas-cli.exe','sonicanvas-cli.dll','sc-audio-win.exe','sc-driver-setup.exe','sc-midi-service.exe','sc-midi-service.dll')) {
     $signature=Get-AuthenticodeSignature -LiteralPath (Join-Path $Directory $name)
     if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $PublisherThumbprint -or !$signature.TimeStamperCertificate){throw "Timestamped publisher signature required: $name"}
 }

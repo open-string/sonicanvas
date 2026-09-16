@@ -133,6 +133,11 @@ try:
     directory,state,manifest=installed();result['verifiedInstalledFiles']=len(manifest)
     result['install']=True;result['unicodeAndQuotedPath']=True
     result['powerShellModuleIsolation']=True
+    if (directory/'PACKAGING-REPORT.json').exists():
+        p=execute([sys.executable,str(Path(__file__).resolve().parents[2]/'windows/tests/packaged_runtime.py'),
+                   str(directory),str(evidence/'installed-runtime')],120)
+        assert p.returncode==0,p.stdout
+        result['installedSharedRuntimeAndMidi']=True
     regpath=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicanvasWindowsPreview'
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,regpath) as key:
         assert Path(winreg.QueryValueEx(key,'InstallLocation')[0]).samefile(target)

@@ -54,7 +54,7 @@ $driverInfo.signing='Microsoft WHCP'
 $driverInfo | Add-Member -NotePropertyName submissionId -NotePropertyValue $SubmissionId -Force
 $driverInfo.PSObject.Properties.Remove('certificateThumbprint');$driverInfo.PSObject.Properties.Remove('certificateExpires')
 $driverInfo | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $driver 'DRIVER-BUILD-INFO.json') -Encoding UTF8
-foreach($name in @('Sonicanvas.exe','Sonicanvas.dll','sonicanvasd.exe','sonicanvasd.dll','sonicanvas-cli.exe','sonicanvas-cli.dll','sc-audio-win.exe','sc-driver-setup.exe','midi-service/sc-midi-service.exe','midi-service/sc-midi-service.dll')) {
+foreach($name in @('Sonicanvas.exe','Sonicanvas.dll','sonicanvasd.exe','sonicanvasd.dll','sonicanvas-cli.exe','sonicanvas-cli.dll','sc-audio-win.exe','sc-driver-setup.exe','sc-midi-service.exe','sc-midi-service.dll')) {
     & $SignTool sign /fd SHA256 /s My /sha1 $PublisherThumbprint /tr $TimestampUrl /td SHA256 (Join-Path $folder $name)
     if($LASTEXITCODE -ne 0){throw "Application signing failed: $name"}
 }
