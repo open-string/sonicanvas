@@ -17,7 +17,7 @@ Windows now integrates **VB-CABLE by VB-Audio** for virtual audio. Its official 
 
 The custom WaveRT driver has been extracted into the independent [sonicanvas-windows-driver](https://github.com/open-string/sonicanvas-windows-driver) project. The basic VB-CABLE edition provides one cable; original-sound takeover and processed output must use separate cables. Dynamic device creation is no longer part of the Windows application. Preview 8 retains the shared .NET/MIDI runtime size optimization. App publisher signing and real Windows 10/11 audio acceptance remain release requirements.
 
-The previous Preview 7 package is available as a [single-file EXE installer](docs/windows-preview-7-validation.zh.md). See also the [Windows test guide](windows/WINDOWS-TEST-GUIDE.md), [Preview 7 validation and size comparison](docs/windows-preview-7-validation.zh.md), and [parity checklist](windows/parity.md). The feature overview below describes the macOS version.
+Get the [Preview 8 single-file EXE installer and validation report](docs/windows-preview-8-validation.zh.md). See the [Windows test guide](windows/WINDOWS-TEST-GUIDE.md) and [parity checklist](windows/parity.md). The feature overview below describes the macOS version.
 
 ![Canvas](docs/canvas-en-light.png)
 *Solid green wires carry live audio; every node has its own volume and real-time meters*

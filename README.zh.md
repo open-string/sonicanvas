@@ -17,7 +17,7 @@ Windows 虚拟声卡已改为集成 **VB-Audio 的 VB-CABLE**。随包保留基�
 
 原自研 WaveRT 驱动已拆到独立项目 [sonicanvas-windows-driver](https://github.com/open-string/sonicanvas-windows-driver) 保留。基础版提供一根音频线，原声接管和处理后对外输出须用不同的线；Windows 主应用不再提供动态创建声卡。Preview 8 保留 .NET/MIDI 共享运行时的无损精简。应用自身签名和 Windows 10/11 实机音频验收仍是正式发布条件。
 
-上一版 Preview 7 下载见 [单文件 EXE 安装包](docs/windows-preview-7-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，自动化证据见 [Preview 7 验证与体积对比](docs/windows-preview-7-validation.zh.md)，逐项对齐见 [功能对齐表](windows/parity.md)。以下功能概览介绍 macOS 版本。
+下载见 [Preview 8 单文件 EXE 安装包与验证记录](docs/windows-preview-8-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，逐项对齐见 [功能对齐表](windows/parity.md)。以下功能概览介绍 macOS 版本。
 
 ![画布](docs/canvas-zh-dark.png)
 *绿色实线 = 正在流动的音频；每个节点自带音量与实时电平*

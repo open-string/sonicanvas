@@ -1,5 +1,7 @@
 # Sonicanvas Windows 迁移评估与实施方案
 
+> 2026-09-16 方案更新：按用户决定，Windows 主应用改为集成 VB-CABLE，自研 WaveRT 驱动已拆到 [独立仓库](https://github.com/open-string/sonicanvas-windows-driver) 保留。当前使用与许可边界见 [VB-CABLE 集成指南](../windows/vbcable/README.zh.md)，交付见 [Preview 8](windows-preview-8-validation.zh.md)。下文保留原迁移分析；自研驱动作为默认产品后端的旧决策已由本次更新替代，动态系统声卡不再作为 VB-CABLE 基础版能力。
+
 实施进度：当前 Preview 6 面向 Windows 10 22H2 与 Windows 11，工程范围见 [正式版推进说明](windows-release-readiness.zh.md)，下载及验证见 [Preview 6 交付记录](windows-preview-6-validation.zh.md)。下文保留初始架构评估和路线，早期 Windows 11 优先策略已由双系统目标取代。
 
 > 评估日期：2026-09-15。代码基线：当前仓库 `main`，提交 `765fb9e`，产品版本 1.1.0。
@@ -12,7 +14,7 @@
 
 **2026-09-15 用户决定：Windows 采用 Sonicanvas 自有虚拟音频驱动，不使用、捆绑或推荐 VB-CABLE，也不以第三方虚拟声卡作为验收兜底。** 自有驱动从第一阶段启动；内部采集原型可先运行，Windows 产品 MVP 的跨应用送音必须由自有驱动完成。
 
-同一仓库、共用 Web UI 与协议，Mac 与 Windows 原生后端分别维护。本轮驱动直接使用 WDK 公开接口，实现代码采用项目 MIT 许可；SysVAD 仅作为固定版本设计参考，未链接进产品。参考文件与许可边界见 [驱动第三方说明](../windows/driver/THIRD_PARTY_NOTICES.md)。
+同一仓库、共用 Web UI 与协议，Mac 与 Windows 原生后端分别维护。本轮驱动直接使用 WDK 公开接口，实现代码采用项目 MIT 许可；SysVAD 仅作为固定版本设计参考，未链接进产品。参考文件与许可边界见 [驱动第三方说明](https://github.com/open-string/sonicanvas-windows-driver/blob/main/windows/driver/THIRD_PARTY_NOTICES.md)。
 
 **值得迁移，核心使用场景可实现，但应当把它当作“共用产品与协议、重新实现 Windows 音频后端”的项目。**
 
