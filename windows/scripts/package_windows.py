@@ -13,6 +13,7 @@ p.add_argument('--dotnet', default='dotnet')
 p.add_argument('--native', required=True)
 p.add_argument('--driver-package', help='Matching test-signed driver folder from the same source commit')
 p.add_argument('--without-midi-service', action='store_true', help='Skip the virtual MIDI system service (needs the Windows SDK for CsWinRT projections)')
+p.add_argument('--framework-dependent', action='store_true', help='Publish against the installed .NET 10 Desktop Runtime instead of bundling it (~145MB smaller; the machine must provide the runtime, like the WebView2 Evergreen assumption)')
 p.add_argument('--out', default='build/windows-preview')
 a = p.parse_args()
 root = Path(__file__).resolve().parents[2]
@@ -29,9 +30,11 @@ if folder.exists():
     shutil.rmtree(folder)
 folder.mkdir(parents=True)
 marker.write_text('generated preview build\n')
+runtime_args = (['--self-contained', 'false'] if a.framework_dependent
+                else ['-r', 'win-x64', '--self-contained', 'true'])
 for project in ['control', 'shell', 'cli']:
-    subprocess.run([a.dotnet, 'publish', str(root / 'windows' / project), '-c', 'Release', '-r', 'win-x64',
-                    '--self-contained', 'true', '-o', str(folder), '-p:DebugType=None', '-v:q'], check=True)
+    subprocess.run([a.dotnet, 'publish', str(root / 'windows' / project), '-c', 'Release', *runtime_args,
+                    '-o', str(folder), '-p:DebugType=None', '-v:q'], check=True)
 if not a.without_midi_service:
     subprocess.run(['python', str(root / 'windows/scripts/prepare-midi-sdk.py')], check=True)
     subprocess.run([a.dotnet, 'publish', str(root / 'windows/midi-service'), '-c', 'Release', '-r', 'win-x64',
@@ -96,6 +99,7 @@ info = {
     'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
     'nativeBuild': 'Windows host build' if platform.system() == 'Windows' else 'LLVM-MinGW cross build',
+    'selfContained': not a.framework_dependent,
     'windowsHardwareValidated': False, 'installableVirtualDriverIncluded': bool(driver_info),
     'driverSigning': driver_info['signing'] if driver_info else None,
     'driverAutomaticallyInstalled': False,
@@ -104,18 +108,22 @@ info = {
 }
 (folder / 'BUILD-INFO.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
 required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe', 'sc-driver-setup.exe', 'sonicanvas-cli.exe',
-            'coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll', 'WebView2Loader.dll', 'web/index.html']
+            'WebView2Loader.dll', 'web/index.html']
+required += ['coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll'] if not a.framework_dependent else ['sonicanvasd.deps.json']
 for relative in required:
     assert (folder / relative).is_file(), f'Missing package file: {relative}'
 for config in ['Sonicanvas.runtimeconfig.json', 'sonicanvasd.runtimeconfig.json']:
     options = json.loads((folder / config).read_text())['runtimeOptions']
-    assert options.get('includedFrameworks') and 'frameworks' not in options, config
+    if a.framework_dependent:
+        assert options.get('frameworks') and 'includedFrameworks' not in options, config
+    else:
+        assert options.get('includedFrameworks') and 'frameworks' not in options, config
 manifest = {}
 for file in sorted(folder.rglob('*')):
     if file.is_file():
         manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
 (folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
-archive = base / 'sonicanvas-windows-preview.6-x64.zip'
+archive = base / ('sonicanvas-windows-preview.6-x64-fxd.zip' if a.framework_dependent else 'sonicanvas-windows-preview.6-x64.zip')
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for file in sorted(folder.rglob('*')):
         if file.is_file():
