@@ -36,7 +36,9 @@ try:
         assert process.returncode == 0, (binary, argument, process.returncode, process.stdout, process.stderr)
         assert expected in process.stdout, process.stdout
         log = trace.read_text(encoding='utf-8-sig')
-        selected = re.search(r"CoreCLR path = '([^']+)'", log)
+        # Apostrophes are valid in installation paths; use the next trace
+        # field as the boundary rather than the first closing quote.
+        selected = re.search(r"^CoreCLR path = '(.+)', CoreCLR dir = '", log, re.MULTILINE)
         assert selected, 'Host trace did not identify the selected CoreCLR'
         assert Path(selected[1]).resolve() == folder/'coreclr.dll', selected[1]
         result['launches'].append({'binary': binary, 'argument': argument, 'coreclr': selected[1], 'output': process.stdout.strip()})
