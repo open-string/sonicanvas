@@ -34,7 +34,7 @@ internal sealed partial class StudioWindow : Form
     private readonly string token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private Process? daemon;
     private Uri? origin;
-    private bool closing,finished;
+    private bool closing,finished,driverRepairing;
     private StreamWriter? log;
     private readonly SemaphoreSlim logGate=new(1);
     public StudioWindow(string? smoke=null)
@@ -223,13 +223,19 @@ internal sealed partial class StudioWindow : Form
     }
     private async Task RepairDriver()
     {
-        if(origin is null || MessageBox.Show(this,"修复会暂时停止当前音频路由。请先停止录音，并关闭正在使用虚拟声卡的其他软件。继续？","修复虚拟声卡",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        if(driverRepairing || origin is null || MessageBox.Show(this,"修复会暂时停止当前音频路由。请先停止录音，并关闭正在使用虚拟声卡的其他软件。继续？","修复虚拟声卡",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        driverRepairing=true;
         try {
-            using var response=await http.PostAsync(new Uri(origin,"/api/driver/repair"),new StringContent("{}",Encoding.UTF8,"application/json"));
+            // Driver setup and graph restoration may exceed ordinary API calls.
+            using var repairHttp=new HttpClient {Timeout=TimeSpan.FromMinutes(3)};
+            using var content=new StringContent("{}",Encoding.UTF8,"application/json");
+            using var response=await repairHttp.PostAsync(new Uri(origin,"/api/driver/repair"),content);
             var reply=JsonNode.Parse(await response.Content.ReadAsStringAsync());
             string message=response.IsSuccessStatusCode ? (reply?["data"]?["rebootRequired"]?.GetValue<bool>()==true ? "请重启 Windows 以完成声卡修复。" : "虚拟声卡修复完成，可以重新连接音频。") : reply?["error"]?.ToString() ?? "修复失败，请保存诊断报告。";
             MessageBox.Show(this,message,"虚拟声卡修复");
-        } catch(Exception e) when(e is HttpRequestException or TaskCanceledException or JsonException) {MessageBox.Show(this,e.Message,"修复失败");}
+        } catch(TaskCanceledException) {MessageBox.Show(this,"修复请求超时。Windows 可能仍在完成设备更改，请检查设备状态后再重试。","虚拟声卡修复");}
+        catch(Exception e) when(e is HttpRequestException or JsonException) {MessageBox.Show(this,e.Message,"修复失败");}
+        finally {driverRepairing=false;}
     }
     private static void OpenLocal(string path) { if(File.Exists(path))Process.Start(new ProcessStartInfo(path) { UseShellExecute=true })?.Dispose(); }
     private async Task Stop()
