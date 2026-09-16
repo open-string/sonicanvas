@@ -7,6 +7,9 @@
     <RestoreAdditionalProjectSources>$(MSBuildThisFileDirectory)../../build/midi-sdk</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Match the shell's framework and facade assemblies so both processes
+         can use one self-contained runtime without choosing conflicting DLLs. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.2.0" />
     <PackageReference Include="Windows.Devices.Midi2" Version="0.99.75-devpreview.8" />
   </ItemGroup>
