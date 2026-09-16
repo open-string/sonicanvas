@@ -4,7 +4,9 @@
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。Windows 使用 **Sonicanvas 自有虚拟声卡驱动**。完整路线、排期和验收标准见 [迁移方案](../docs/windows-migration-plan.zh.md)。
 
-## Windows Preview 6
+## Windows Preview 7
+
+本版合并主程序与 MIDI 子进程的相同运行库，保留全部功能和自包含部署。仅逐字节一致的文件可以共用，差异会中止打包；`PACKAGING-REPORT.json` 记录共享文件及节省字节数。
 
 本轮新增 Win10 目标、实际取音能力探测、受保护的设备管理服务和正式签名构建入口；详见 [正式版推进说明](../docs/windows-release-readiness.zh.md)。
 
@@ -35,7 +37,7 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe --driver-package build/windows-driver-test/driver
 ```
 
-输出 `build/windows-preview/sonicanvas-windows-preview.6-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
+输出 `build/windows-preview/sonicanvas-windows-preview.7-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 

@@ -13,8 +13,12 @@ public:
     wchar_t executable[32768]{};
     check_win(GetModuleFileNameW(nullptr, executable, 32768) != 0,
               "find MIDI helper");
-    auto path = std::filesystem::path(executable).parent_path() /
-                L"midi-service" / L"sc-midi-service.exe";
+    const auto directory = std::filesystem::path(executable).parent_path();
+    auto path = directory / L"sc-midi-service.exe";
+    // Release packages share one self-contained runtime. Keep the separate
+    // publish directory supported for native development builds.
+    if (!std::filesystem::is_regular_file(path))
+      path = directory / L"midi-service" / L"sc-midi-service.exe";
     if (!std::filesystem::is_regular_file(path))
       throw std::runtime_error(
           "Windows MIDI Services helper is missing from this package");

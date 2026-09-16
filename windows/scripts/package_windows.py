@@ -6,7 +6,10 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
+import tempfile
 import zipfile
+from package_layout import merge_runtime, remove_api_docs
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--dotnet', default='dotnet')
@@ -31,11 +34,16 @@ marker.write_text('generated preview build\n')
 for project in ['control', 'shell', 'cli']:
     subprocess.run([a.dotnet, 'publish', str(root / 'windows' / project), '-c', 'Release', '-r', 'win-x64',
                     '--self-contained', 'true', '-o', str(folder), '-p:DebugType=None', '-v:q'], check=True)
-subprocess.run(['python', str(root / 'windows/scripts/prepare-midi-sdk.py')], check=True)
-subprocess.run([a.dotnet, 'publish', str(root / 'windows/midi-service'), '-c', 'Release', '-r', 'win-x64',
-                '--self-contained', 'true', '-o', str(folder / 'midi-service'), '-p:DebugType=None', '-v:q'], check=True)
-# SDK debug symbols are build-only, not a runtime dependency.
-for pdb in (folder / 'midi-service').rglob('*.pdb'): pdb.unlink()
+subprocess.run([sys.executable, str(root / 'windows/scripts/prepare-midi-sdk.py')], check=True)
+with tempfile.TemporaryDirectory(prefix='midi-publish-', dir=base) as staging:
+    midi = Path(staging)
+    subprocess.run([a.dotnet, 'publish', str(root / 'windows/midi-service'), '-c', 'Release', '-r', 'win-x64',
+                    '--self-contained', 'true', '-o', str(midi), '-p:DebugType=None', '-v:q'], check=True)
+    # Keep the MIDI process and all dependencies; share only identical files.
+    for pdb in midi.rglob('*.pdb'): pdb.unlink()
+    layout = merge_runtime(midi, folder)
+layout['removedApiDocumentation'] = remove_api_docs(folder)
+(folder / 'PACKAGING-REPORT.json').write_text(json.dumps(layout, indent=2) + '\n')
 shutil.copy2(native, folder / 'sc-audio-win.exe')
 setup = native.with_name('sc-driver-setup.exe')
 assert setup.is_file(), setup
@@ -82,7 +90,8 @@ for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.win
     if not found:
         raise SystemExit(f'Missing distribution license: {directory}')
 info = {
-    'version': '1.1.0-windows-preview.6', 'architecture': 'x64', 'minimumWindowsBuild': 19045,
+    'version': '1.1.0-windows-preview.7', 'architecture': 'x64', 'minimumWindowsBuild': 19045,
+    'runtimeLayout': layout['layout'],
     'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
     'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
@@ -95,10 +104,11 @@ info = {
 }
 (folder / 'BUILD-INFO.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
 required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe', 'sc-driver-setup.exe', 'sonicanvas-cli.exe',
-            'coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll', 'WebView2Loader.dll', 'web/index.html']
+            'coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll', 'WebView2Loader.dll', 'web/index.html',
+            'sc-midi-service.exe', 'sc-midi-service.dll', 'Microsoft.Windows.SDK.NET.dll', 'Windows.Devices.Midi2.dll']
 for relative in required:
     assert (folder / relative).is_file(), f'Missing package file: {relative}'
-for config in ['Sonicanvas.runtimeconfig.json', 'sonicanvasd.runtimeconfig.json']:
+for config in ['Sonicanvas.runtimeconfig.json', 'sonicanvasd.runtimeconfig.json', 'sonicanvas-cli.runtimeconfig.json', 'sc-midi-service.runtimeconfig.json']:
     options = json.loads((folder / config).read_text())['runtimeOptions']
     assert options.get('includedFrameworks') and 'frameworks' not in options, config
 manifest = {}
@@ -106,7 +116,7 @@ for file in sorted(folder.rglob('*')):
     if file.is_file():
         manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
 (folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
-archive = base / 'sonicanvas-windows-preview.6-x64.zip'
+archive = base / 'sonicanvas-windows-preview.7-x64.zip'
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for file in sorted(folder.rglob('*')):
         if file.is_file():

@@ -1,4 +1,4 @@
-# Sonicanvas Windows Preview 6 测试说明
+# Sonicanvas Windows Preview 7 测试说明
 
 ## 启动
 

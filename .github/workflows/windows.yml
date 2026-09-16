@@ -45,6 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Lossless package merge and runtime conflict checks
+        run: python3 windows/tests/package_layout_tests.py
       - name: Build transport and WAV tests with sanitizers
         run: |
           cmake -S windows -B build/windows-portable -DCMAKE_BUILD_TYPE=Debug -DSONICANVAS_SANITIZERS=ON
@@ -172,6 +174,8 @@ jobs:
           path: build/windows-driver
       - name: Build and verify Windows desktop preview with optional driver test package
         run: python windows/scripts/package_windows.py --native build/windows-native/sc-audio-win.exe --driver-package build/windows-driver
+      - name: Packaged CLI and MIDI use the shared self-contained runtime
+        run: python windows/tests/packaged_runtime.py build/windows-preview/sonicanvas-windows-x64 build/windows-runtime-evidence
       - name: Prepare official WebView2 Runtime for native window validation
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
@@ -201,13 +205,14 @@ jobs:
             build/windows-ui-smoke/*.png
             build/windows-ui-smoke/recorded.wav
             build/windows-ui-smoke/isolated-state/logs/*.log
+            build/windows-runtime-evidence/**
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
-          name: sonicanvas-windows-preview-6-x64
+          name: sonicanvas-windows-preview-7-x64
           path: |
-            build/windows-preview/sonicanvas-windows-preview.6-x64.zip
-            build/windows-preview/sonicanvas-windows-preview.6-x64.zip.sha256
+            build/windows-preview/sonicanvas-windows-preview.7-x64.zip
+            build/windows-preview/sonicanvas-windows-preview.7-x64.zip.sha256
           if-no-files-found: error
   wdk_transport:
     if: github.event_name == 'workflow_dispatch' && inputs.build_wdk
