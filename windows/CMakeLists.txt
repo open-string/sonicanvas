@@ -14,7 +14,9 @@ target_include_directories(sc_windows_common INTERFACE include driver/include)
 if(MSVC)
   target_compile_options(sc_windows_common INTERFACE /W4 /WX /permissive- /utf-8)
 else()
-  target_compile_options(sc_windows_common INTERFACE -Wall -Wextra -Wpedantic -Werror)
+  # GCC devirtualizes calls on TU-local COM interface structs (all-pure virtual,
+  # never constructed) into `call 0x100000000` stubs that fault at runtime.
+  target_compile_options(sc_windows_common INTERFACE -Wall -Wextra -Wpedantic -Werror -Wno-misleading-indentation -Wno-cast-function-type -fno-devirtualize -fno-devirtualize-speculatively)
   if(SONICANVAS_SANITIZERS)
     target_compile_options(sc_windows_common INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(sc_windows_common INTERFACE -fsanitize=address,undefined)
