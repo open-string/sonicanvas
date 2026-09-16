@@ -27,11 +27,11 @@ Windows 虚拟声卡采用 **Sonicanvas 自研 WaveRT 内核驱动**，不使用
 
 ## 安装与后续验收
 
-- [下载 Preview 6 单文件 EXE 安装包](windows-preview-6-validation.zh.md)：包含应用与驱动测试材料。
+- [下载 Preview 7 单文件 EXE 安装包](windows-preview-7-validation.zh.md)：包含应用与驱动测试材料。
 - [Windows 使用与测试指南](../windows/WINDOWS-TEST-GUIDE.md)。
 - [自研驱动测试环境及验收步骤](../windows/driver/WINDOWS-DRIVER-TEST.md)。
 - [功能对齐与兼容性检查表](../windows/parity.md)：早期记录中的“待测”应结合本页最新反馈阅读；未有逐项证据的检查仍保留待验收状态。
 
 Preview 6 将安装器与自研 WaveRT 0.5.0.0 的最低系统同步调整为 Windows 10 22H2 x64（build 19045），加入实际取音探测、设备管理服务和正式签名包构建检查。Windows Server CI 不替代 Win10 与 Win11 实机验收；当前仍是测试签名驱动。工程范围和正式发布所需材料见 [正式版推进说明](windows-release-readiness.zh.md)。
 
-应用、驱动、安装器各自的源码提交与哈希见 Preview 6 交付记录；旧 Preview 5 安装包不会因分支更新而自动变更。
+Preview 7 共用主程序与 MIDI 子进程的运行库并移除开发用 API 文档，保留功能与自包含部署。应用、驱动、安装器各自的源码提交、哈希和体积对比见 [Preview 7 交付记录](windows-preview-7-validation.zh.md)；旧安装包不会因分支更新而自动变更。
