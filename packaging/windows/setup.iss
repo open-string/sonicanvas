@@ -73,6 +73,10 @@ end;
 
 procedure InitializeWizard;
 begin
+  WizardForm.WelcomeLabel2.AutoSize := False;
+  WizardForm.WelcomeLabel2.WordWrap := True;
+  WizardForm.WelcomeLabel2.Width := WizardForm.WelcomeLabel1.Width;
+  WizardForm.WelcomeLabel2.Height := ScaleY(220);
   WizardForm.WelcomeLabel2.Caption := CustomMessage('Details');
 end;
 

@@ -65,10 +65,18 @@ def screenshot(hwnd,file):
     def capture():return ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom))
     if file=='setup-welcome-zh.png':
         # HWND visibility precedes the first presented client frame on CI.
-        # Require painted client content rather than a title bar over white.
+        # Require both body content and painted button captions. Window/control
+        # creation alone can produce a partially white first-frame screenshot.
         def painted():
             frame=capture();client=frame.crop((10,40,frame.width-10,frame.height-70))
-            return frame if max(ImageStat.Stat(client).stddev)>5 else None
+            if max(ImageStat.Stat(client).stddev)<=5:return None
+            buttons=[x for x in children(hwnd) if user.IsWindowVisible(x) and ('下一步' in label(x) or '取消' in label(x))]
+            if len(buttons)!=2:return None
+            for button in buttons:
+                bounds=wintypes.RECT();assert user.GetWindowRect(button,ctypes.byref(bounds))
+                inner=frame.crop((bounds.left-rect.left+6,bounds.top-rect.top+6,bounds.right-rect.left-6,bounds.bottom-rect.top-6))
+                if max(ImageStat.Stat(inner).stddev)<=10:return None
+            return frame
         frame=wait(painted)
     else:frame=capture()
     frame.save(evidence/file)
