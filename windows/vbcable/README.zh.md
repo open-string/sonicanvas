@@ -38,7 +38,7 @@ Sonicanvas 处理后的音频 → CABLE Input → VB-CABLE → CABLE Output → 
 - 原包：[VBCABLE_Driver_Pack45.zip](https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip)
 - SHA-256：`b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb`
 - 大小：1,318,877 字节。构建时下载，完整 ZIP 原样随包，不将第三方二进制提交源码仓库。
-- 构建时与运行安装器前验证 ZIP 哈希、VB-Audio 安装器有效签名和 Win10 x64 内核/目录的微软签名。
+- 构建时与运行安装器前验证 ZIP 哈希、VB-Audio 安装器及驱动映像有效签名、Win10 x64 驱动目录的微软签名。CI 使用 SignTool /kp 另外验证 SYS/INF 属于该微软签名目录；用户机无需安装 SDK，固定原包哈希绑定同一套已验证文件。
 - 执行官方可见安装器，不依赖未验证的静默参数，不改 INF、品牌或厂商原始 readme。
 - [官网与捐赠/许可证](https://vb-audio.com/Cable/)；[官方分发条件](https://vb-audio.com/Services/licensing.htm)。核对日期：2026-09-16。
 
@@ -51,7 +51,7 @@ VB-CABLE 是专有 donationware，不适用 Sonicanvas 的 MIT 许可。官网�
 
 ## 自研驱动保留
 
-独立项目 `sonicanvas-windows-driver` 与主仓库并列，保留 WaveRT、动态实例、设备管理服务、签名工具、测试和逐文件来源记录。
+独立项目 [sonicanvas-windows-driver](https://github.com/open-string/sonicanvas-windows-driver) 与主仓库并列，保留 WaveRT、动态实例、设备管理服务、签名工具、测试和逐文件来源记录。
 主应用不再依赖其 WDK、设备管理服务或签名流程；通用用户态 PCM 头文件在 `windows/include/sonicanvas`。
 
 ## 正式版验收

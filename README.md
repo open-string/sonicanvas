@@ -15,7 +15,7 @@ The Windows 10 22H2 (build 19045) / Windows 11 x64 preview is available on [code
 
 Windows now integrates **VB-CABLE by VB-Audio** for virtual audio. Its official basic package and branded installer are included; existing installations are reused. No driver test-signing environment is required. VB-CABLE is proprietary donationware with separate licensing and donation links. See the [integration and licensing guide](windows/vbcable/README.zh.md).
 
-The custom WaveRT driver has been extracted into the independent `sonicanvas-windows-driver` project. The basic VB-CABLE edition provides one cable; original-sound takeover and processed output must use separate cables. Dynamic device creation is no longer part of the Windows application. Preview 8 retains the shared .NET/MIDI runtime size optimization. App publisher signing and real Windows 10/11 audio acceptance remain release requirements.
+The custom WaveRT driver has been extracted into the independent [sonicanvas-windows-driver](https://github.com/open-string/sonicanvas-windows-driver) project. The basic VB-CABLE edition provides one cable; original-sound takeover and processed output must use separate cables. Dynamic device creation is no longer part of the Windows application. Preview 8 retains the shared .NET/MIDI runtime size optimization. App publisher signing and real Windows 10/11 audio acceptance remain release requirements.
 
 The previous Preview 7 package is available as a [single-file EXE installer](docs/windows-preview-7-validation.zh.md). See also the [Windows test guide](windows/WINDOWS-TEST-GUIDE.md), [Preview 7 validation and size comparison](docs/windows-preview-7-validation.zh.md), and [parity checklist](windows/parity.md). The feature overview below describes the macOS version.
 

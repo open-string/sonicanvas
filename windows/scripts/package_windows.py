@@ -84,7 +84,7 @@ info = {
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
     'nativeBuild': 'Windows host build' if platform.system() == 'Windows' else 'LLVM-MinGW cross build',
     'windowsHardwareValidated': False, 'installableVirtualDriverIncluded': True,
-    'driverSigning': 'VB-Audio official distribution (Microsoft-signed Windows 10 driver)',
+    'driverSigning': 'VB-Audio official distribution (Microsoft-signed Windows 10 driver catalog)',
     'virtualAudioProvider': 'vb-cable', 'vbCablePackage': cable_info,
     'driverAutomaticallyInstalled': False,
     'externalCableDependency': True,

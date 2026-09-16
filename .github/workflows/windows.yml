@@ -12,6 +12,12 @@ permissions:
   contents: read
 
 jobs:
+  vbcable:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify official VB-Audio package, publisher and Microsoft kernel catalog
+        run: python -c "import sys; from pathlib import Path; sys.path.insert(0, 'windows/scripts'); from package_vbcable import package_vbcable; package_vbcable(Path.cwd(), Path('build/vbcable-verified'))"
   control:
     strategy:
       matrix:
@@ -125,7 +131,7 @@ jobs:
             build/windows-x64/Release/sc_fixture_clap.clap
           if-no-files-found: error
   package_preview:
-    needs: [user_mode, control, portable]
+    needs: [user_mode, control, portable, vbcable]
     runs-on: windows-2022
     timeout-minutes: 15
     steps:

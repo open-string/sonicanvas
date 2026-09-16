@@ -15,7 +15,7 @@ Windows 10 22H2（build 19045）/ Windows 11 x64 预览版位于 [codex/windows-
 
 Windows 虚拟声卡已改为集成 **VB-Audio 的 VB-CABLE**。随包保留基础版原始 ZIP 与官方安装入口，已有设备直接复用，**不需要驱动测试签名环境**。VB-CABLE 是独立的专有捐赠软件，许可与捐赠入口会明确展示；详见 [集成与许可说明](windows/vbcable/README.zh.md)。
 
-原自研 WaveRT 驱动已拆到独立项目 `sonicanvas-windows-driver` 保留。基础版提供一根音频线，原声接管和处理后对外输出须用不同的线；Windows 主应用不再提供动态创建声卡。Preview 8 保留 .NET/MIDI 共享运行时的无损精简。应用自身签名和 Windows 10/11 实机音频验收仍是正式发布条件。
+原自研 WaveRT 驱动已拆到独立项目 [sonicanvas-windows-driver](https://github.com/open-string/sonicanvas-windows-driver) 保留。基础版提供一根音频线，原声接管和处理后对外输出须用不同的线；Windows 主应用不再提供动态创建声卡。Preview 8 保留 .NET/MIDI 共享运行时的无损精简。应用自身签名和 Windows 10/11 实机音频验收仍是正式发布条件。
 
 上一版 Preview 7 下载见 [单文件 EXE 安装包](docs/windows-preview-7-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，自动化证据见 [Preview 7 验证与体积对比](docs/windows-preview-7-validation.zh.md)，逐项对齐见 [功能对齐表](windows/parity.md)。以下功能概览介绍 macOS 版本。
 
