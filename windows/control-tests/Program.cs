@@ -110,6 +110,8 @@ try
         Check(!profile["nodes"]![0]!["ref"]!["takeoverReady"].Flag(),"secondary cable render endpoint cannot be reused for takeover");
         Check(routes[0].Text()=="speaker-console" && takeover.Status["leases"].Array().Count==0,"a new cable conflict restores original routes immediately");
         profile["nodes"].Array().RemoveAt(1);
+        profile["nodes"].Array().Add(Obj("{\"id\":\"imported\",\"kind\":\"soundcard\",\"ref\":{\"id\":\"owned-card\"}}"));
+        Check(CablePolicy.Conflict(cable,[profile],physical),"imported soundcard identity without uid cannot bypass reservation");profile["nodes"].Array().RemoveAt(1);
         cable["default"]=true;Check(CablePolicy.Conflict(cable,[profile],physical),"system default cable is never reserved");cable["default"]=false;
         profile["nodes"].Array().Add(Obj("{\"id\":\"conflict\",\"kind\":\"input\",\"ref\":{\"id\":\"capture-1\"}}"));
         Check(CablePolicy.Conflict(cable,[profile],physical),"capture input conflicts with reserved cable");profile["nodes"].Array().RemoveAt(1);

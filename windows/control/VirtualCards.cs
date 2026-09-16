@@ -59,7 +59,7 @@ public static class CablePolicy
         if(card["default"].Flag() || card["defaultInput"].Flag())return true;
         if(new[]{"inputs","outputs"}.SelectMany(g=>(physical[g] as JsonArray ?? [])).OfType<JsonObject>().Any(d=>d["cardUid"].Text()==uid && (d["default"].Flag() || d["defaultForAnyRole"].Flag())))return true;
         return profiles.SelectMany(p=>p["nodes"].Array()).OfType<JsonObject>().Any(n=>
-            n["kind"].Text()=="soundcard" && n["ref"]?["uid"].Text()==uid ||
+            n["kind"].Text()=="soundcard" && (n["ref"]?["uid"].Text()==uid || n["ref"]?["id"].Text()==uid) ||
             n["kind"].Text() is "device" or "input" && ids.Contains(n["ref"]?["id"].Text()));
     }
 }

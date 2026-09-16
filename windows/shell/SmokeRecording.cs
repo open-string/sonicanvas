@@ -89,9 +89,9 @@ internal sealed partial class StudioWindow
         await SmokeClick("[data-action='open-add']");
         await SmokeClick("[data-action='add-tab'][data-tab='vcard']");
         await SmokeWait(async()=>await browser.ExecuteScriptAsync("Boolean(document.querySelector('.vd-vbcable')) && !document.querySelector('.vd-create') && document.querySelectorAll('.vd-vbcable a').length === 2")=="true","VB-CABLE provider panel or licensing links missing; dynamic device controls must be absent");
-        await using(var picture=File.Create(Path.Combine(smokeOutput!,"virtual-card-create.png")))
+        await using(var picture=File.Create(Path.Combine(smokeOutput!,"vb-cable.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
-        // Inspect the creation form only. The CI never presses Create or installs a driver.
+        // Inspect the provider and license panel only. CI does not install VB-CABLE.
         await browser.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));");
         await SmokeClick("[data-action='open-add']");
         await SmokeClick("[data-action='add-tab'][data-tab='plugin']");
