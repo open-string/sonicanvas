@@ -27,8 +27,12 @@ public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string 
     {
         var result=List();result["packaged"]=CanManage;
         if(!CanManage){result["managementMode"]="unavailable";return result;}
-        result["service"]=await Run("service-status");result["pnpDevices"]=await Run("list");
-        result["managementMode"]=result["service"]?["running"].Flag()==true ? "service" : "administrator";
+        try {
+            result["service"]=await Run("service-status");result["pnpDevices"]=await Run("list");
+            result["managementMode"]=result["service"]?["running"].Flag()==true ? "service" : "administrator";
+        } catch(Exception e) when(e is IOException or ModelException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException) {
+            result["managementMode"]="unavailable";result["canCreate"]=false;result["managementError"]=e.Message;
+        }
         return result;
     }
     public async Task<JsonObject> Repair()

@@ -8,6 +8,13 @@ import tempfile
 exe = str(Path(sys.argv[1]).resolve())
 help_result = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=10)
 assert help_result.returncode == 0 and "capture-process" in help_result.stdout
+probe_result=subprocess.run([exe,'diagnose'],capture_output=True,text=True,timeout=20)
+assert probe_result.returncode==0,probe_result.stderr
+probe=json.loads(probe_result.stdout)
+assert probe['versionKnown'] and probe['minimumBuild']==19045 and probe['audioObserved'] is False
+assert probe['state'] in ('supported','unavailable','failed'),probe
+if probe['state']=='supported':assert probe['hresult']=='0x00000000'
+else:assert probe['error']
 with tempfile.TemporaryDirectory(prefix="sonicanvas-cli-") as directory:
     output = str(Path(directory) / "must-not-exist.wav")
     cases = [

@@ -21,6 +21,8 @@ if($Channel -eq 'Release') {
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive,$releaseRoot)
     $releasePayload=Join-Path $releaseRoot 'sonicanvas-windows-x64'
     & (Join-Path $PSScriptRoot 'assert-release.ps1') -Directory $releasePayload -SignTool $SignTool -Evidence $Evidence -PublisherThumbprint $PublisherThumbprint
+    $candidate=Get-Content -LiteralPath (Join-Path $releasePayload 'BUILD-INFO.json') -Raw | ConvertFrom-Json
+    if($candidate.sourceCommit -ne $source.appCommit -or $candidate.version -ne $source.version -or $candidate.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$'){throw 'Release installer identity does not match its payload'}
 }
 function Download([string]$Url,[string]$Path) {
     if(!(Test-Path -LiteralPath $Path)) {
@@ -74,10 +76,14 @@ $recipe=if($Channel -eq 'Release'){'release.iss'}else{'setup.iss'}
 if($LASTEXITCODE -ne 0) {throw "Installer compilation failed: $LASTEXITCODE"}
 $exe=Join-Path $Output ($setupBaseName+'.exe')
 if($Channel -eq 'Release') {
-    & $SignTool sign /fd SHA256 /s My /sha1 $PublisherThumbprint /tr $TimestampUrl /td SHA256 $exe
-    if($LASTEXITCODE -ne 0){throw 'Release installer signing failed'}
-    $sig=Get-AuthenticodeSignature -LiteralPath $exe
-    if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $PublisherThumbprint -or !$sig.TimeStamperCertificate){throw 'Release installer signature verification failed'}
+    $pending=Join-Path $Output 'Sonicanvas-Setup-signing-pending.exe';Move-Item -LiteralPath $exe -Destination $pending -Force
+    try {
+        & $SignTool sign /fd SHA256 /s My /sha1 $PublisherThumbprint /tr $TimestampUrl /td SHA256 $pending
+        if($LASTEXITCODE -ne 0){throw 'Release installer signing failed'}
+        $sig=Get-AuthenticodeSignature -LiteralPath $pending
+        if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $PublisherThumbprint -or !$sig.TimeStamperCertificate){throw 'Release installer signature verification failed'}
+        Move-Item -LiteralPath $pending -Destination $exe
+    } finally {if(Test-Path -LiteralPath $pending){Remove-Item -LiteralPath $pending -Force}}
 }
 $hash=(Get-FileHash $exe).Hash.ToLower()
 ($hash+'  '+[IO.Path]::GetFileName($exe)) | Set-Content ($exe+'.sha256') -Encoding ASCII

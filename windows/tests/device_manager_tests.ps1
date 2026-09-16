@@ -6,6 +6,7 @@ $parent=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Sonicanvas'
 $root=Join-Path $parent 'DeviceManager'
 if(Test-Path -LiteralPath $parent){throw 'Isolated device manager test requires an unused Program Files\Sonicanvas directory'}
 $admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$testUser=$null;$clientDir=$null
 function Secure-Directory([string]$path) {
     $acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetAccessRuleProtection($true,$false);$acl.SetOwner($admins)
     foreach($sid in @('S-1-5-18','S-1-5-32-544')){$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}
@@ -13,8 +14,8 @@ function Secure-Directory([string]$path) {
     [IO.Directory]::CreateDirectory($path,$acl) | Out-Null
 }
 try {
-    & $Helper service-install 2>$null
-    if($LASTEXITCODE -eq 0){throw 'Unprotected service installation was accepted'}
+    python -c "import subprocess,sys; r=subprocess.run([sys.argv[1],'service-install'],capture_output=True); assert r.returncode != 0 and b'Program Files' in r.stderr, (r.stdout,r.stderr)" $Helper
+    if($LASTEXITCODE -ne 0){throw 'Unprotected service installation was accepted or failed unexpectedly'}
     Secure-Directory $parent;Secure-Directory $root;Secure-Directory (Join-Path $root 'driver')
     Copy-Item -LiteralPath $Helper -Destination $root
     # Empty files are only path/ACL fixtures. No install/create/repair command is
@@ -26,6 +27,23 @@ try {
     if($LASTEXITCODE -ne 0 -or !$service.running){throw 'Service startup failed'}
     python (Join-Path $PSScriptRoot 'device_manager_pipe.py') $installed
     if($LASTEXITCODE -ne 0){throw 'Pipe protocol test failed'}
+    # A real non-administrator logon can use the installed device service, but
+    # cannot change SCM registration. Credentials stay in memory on this CI host.
+    $testUser='sc'+[Guid]::NewGuid().ToString('N').Substring(0,12)
+    $password=ConvertTo-SecureString ('Sc!'+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+    New-LocalUser -Name $testUser -Password $password -AccountNeverExpires | Out-Null
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $testUser
+    $credential=[Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser",$password)
+    $clientDir=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('SonicanvasClientTest-'+[Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $clientDir | Out-Null
+    $acl=Get-Acl $clientDir;$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'),'Modify','ContainerInherit,ObjectInherit','None','Allow'));Set-Acl $clientDir $acl
+    $inputFile=Join-Path $clientDir 'request.json';Set-Content $inputFile '{"action":"list"}' -Encoding ASCII
+    $client=Start-Process $installed -ArgumentList 'broker' -Credential $credential -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput (Join-Path $clientDir 'out.json') -RedirectStandardError (Join-Path $clientDir 'err.txt')
+    if(!$client.WaitForExit(15000)){$client.Kill();throw 'Standard-user RPC timed out'}
+    if($client.ExitCode -ne 0){throw ('Standard-user RPC failed: '+(Get-Content (Join-Path $clientDir 'err.txt') -Raw))}
+    $null=Get-Content (Join-Path $clientDir 'out.json') -Raw | ConvertFrom-Json
+    $denied=Start-Process $installed -ArgumentList 'service-remove' -Credential $credential -PassThru -Wait -RedirectStandardError (Join-Path $clientDir 'denied.txt')
+    if($denied.ExitCode -eq 0){throw 'Standard user removed the privileged service'}
     $null=& $installed service-remove
     if($LASTEXITCODE -ne 0){throw 'Service cleanup failed'}
     $absent=& $installed service-status | ConvertFrom-Json
@@ -39,4 +57,6 @@ try {
 } finally {
     if(Test-Path (Join-Path $root 'sc-driver-setup.exe')){& (Join-Path $root 'sc-driver-setup.exe') service-remove | Out-Null}
     if(Test-Path -LiteralPath $parent){Remove-Item -LiteralPath $parent -Recurse -Force}
+    if($testUser){Remove-LocalUser -Name $testUser -ErrorAction SilentlyContinue}
+    if($clientDir -and (Test-Path -LiteralPath $clientDir)){Remove-Item -LiteralPath $clientDir -Recurse -Force}
 }

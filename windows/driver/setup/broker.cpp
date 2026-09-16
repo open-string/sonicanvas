@@ -132,11 +132,11 @@ Json service_remove() {
 }
 int service_run(Operation operation) {handler=std::move(operation);SERVICE_TABLE_ENTRYW table[]={{const_cast<LPWSTR>(service_name),service_main},{nullptr,nullptr}};return StartServiceCtrlDispatcherW(table) ? 0 : 1;}
 Json broker_request(const Json& request) {
-    validate_request(request);const auto status=service_status();if(!status.value("running",false))throw std::runtime_error("device manager is unavailable; repair the Sonicanvas installation");
+    validate_request(request);const auto manager_status=service_status();if(!manager_status.value("running",false))throw std::runtime_error("device manager is unavailable; repair the Sonicanvas installation");
     if(!WaitNamedPipeW(pipe_name,5000))check(FALSE,"wait for device manager");
     Handle pipe(CreateFileW(pipe_name,FILE_READ_DATA|FILE_WRITE_DATA|FILE_WRITE_ATTRIBUTES,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
     ULONG pid=0;check(GetNamedPipeServerProcessId(pipe.h,&pid),"verify device manager identity");
-    if(pid!=status.at("processId").get<ULONG>())throw std::runtime_error("device manager pipe does not belong to the registered service");
+    if(pid!=manager_status.at("processId").get<ULONG>())throw std::runtime_error("device manager pipe does not belong to the registered service");
     send(pipe.h,request,nullptr,request_limit,5000);auto response=receive(pipe.h,nullptr,response_limit,60000);
     char acknowledged=1;transfer(pipe.h,&acknowledged,1,true,nullptr,5000);
     if(!response.value("ok",false))throw std::runtime_error(response.value("error",std::string("device manager request failed")));

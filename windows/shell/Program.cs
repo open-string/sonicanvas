@@ -217,7 +217,8 @@ internal sealed partial class StudioWindow : Form
         try {
             using var response=await http.PostAsync(new Uri(origin,"/api/compatibility/probe"),new StringContent("{}",Encoding.UTF8,"application/json"));
             var body=JsonNode.Parse(await response.Content.ReadAsStringAsync());var data=body?["data"] ?? body;
-            MessageBox.Show(this,$"系统 build：{data?["build"]}\n单应用取音接口：{data?["state"]}\n{data?["error"]}\n\n此检查验证接口启动，不会录音。实际取音还需播放声音后检查电平。", "Windows 音频兼容性");
+            string state=data?["state"]?.ToString() switch {"supported"=>"可用","unavailable"=>"此系统缺少所需接口",_=>"检查未通过，可保存诊断报告进一步排查"};
+            MessageBox.Show(this,$"系统 build：{data?["build"]}\n单应用取音：{state}\n{data?["error"]}\n\n此检查验证接口启动，不会录音。实际取音还需播放声音后检查电平。", "Windows 音频兼容性");
         } catch(Exception e) when(e is HttpRequestException or TaskCanceledException or JsonException) {MessageBox.Show(this,e.Message,"检查失败");}
     }
     private async Task RepairDriver()
