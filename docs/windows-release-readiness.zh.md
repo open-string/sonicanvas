@@ -45,4 +45,32 @@ python .\tests\compatibility_acceptance.py --native .\sc-audio-win.exe --endpoin
 
 正式构建入口为 `packaging/windows/build.ps1 -Channel Release`，要求 `-SourceFile` 固定候选归档哈希、`-SignTool`、`-PublisherThumbprint`、`-Evidence`。验收记录格式与必需项见 [发布检查脚本](../packaging/windows/assert-release.ps1)。缺少材料时构建拒绝生成正式安装包。
 
+## 从候选包到正式安装包
+
+在持有发布证书的 Windows 构建机执行；下面的目录、证书指纹和提交编号需替换为实际值。签名密钥留在证书存储或硬件令牌中，不提交仓库。
+
+```powershell
+.\packaging\windows\prepare-release.ps1 `
+  -Application C:\build\preview\sonicanvas-windows-x64 `
+  -MicrosoftDriver C:\build\microsoft-returned-driver `
+  -SubmissionId YOUR_HARDWARE_SUBMISSION_ID `
+  -SignTool C:\tools\signtool.exe `
+  -PublisherThumbprint YOUR_40_HEX_CERTIFICATE_THUMBPRINT `
+  -Version 1.1.0 -Output C:\build\release-candidate
+```
+
+使用返回的候选包完成 Win10/Win11 验收，依据真实结果填写 `packaging/windows/release-evidence.example.json` 的副本。证据必须绑定该候选包 `SHA256SUMS.json` 的哈希；任何文件改变或重新签名后都要重新确认验收对应的包。检查脚本核对记录的完整性与包身份，实际测试记录仍需人工审核，不能仅填写 `passed: true`。
+
+```powershell
+.\packaging\windows\build.ps1 -Channel Release `
+  -Archive C:\build\release-candidate\sonicanvas-windows-1.1.0-x64.zip `
+  -SourceFile C:\build\release-candidate\source.json `
+  -SignTool C:\tools\signtool.exe `
+  -PublisherThumbprint YOUR_40_HEX_CERTIFICATE_THUMBPRINT `
+  -Evidence C:\build\verified-release-evidence.json `
+  -Output C:\build\release-setup
+```
+
+输出 `Sonicanvas-Setup-x64.exe` 及 SHA-256。还需在干净的 Win10/Win11 上对最终签名安装器验证一次安装、升级、卸载与重启流程，然后才能发布。当前预览通道的安装器测试和正式配方编译检查不替代这一最终验收。
+
 参考：[微软签名要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)、[HLK/签名路径](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)、[Inf2Cat 系统目标](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/inf2cat)、[.NET 10 系统支持](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)。

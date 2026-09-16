@@ -1,6 +1,6 @@
 # Sonicanvas Windows 迁移评估与实施方案
 
-实施进度：当前 Preview 5 的实现、可下载构建与尚待实机验收项目见 [Preview 5 验证记录](windows-preview-5-validation.zh.md)。本文件保留初始架构评估和路线。
+实施进度：当前 Preview 6 面向 Windows 10 22H2 与 Windows 11，工程范围见 [正式版推进说明](windows-release-readiness.zh.md)，下载及验证见 [Preview 6 交付记录](windows-preview-6-validation.zh.md)。下文保留初始架构评估和路线，早期 Windows 11 优先策略已由双系统目标取代。
 
 > 评估日期：2026-09-15。代码基线：当前仓库 `main`，提交 `765fb9e`，产品版本 1.1.0。
 >

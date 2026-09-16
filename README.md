@@ -11,11 +11,13 @@
 
 ## Windows preview
 
-The Windows 11 x64 preview is available on [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5), branched from `codex/windows-migration`. **User testing reported on September 16, 2026 confirms working per-app audio capture and most application features.** See the [current branch status](docs/windows-branch-status.zh.md) for the scope of this feedback and the remaining validation.
+The Windows 10 22H2 (build 19045) / Windows 11 x64 preview is available on [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5), branched from `codex/windows-migration`. **User testing of the earlier preview reported working per-app audio capture and most application features on September 16, 2026.** This feedback does not establish Windows 10 acceptance. See the [current branch status](docs/windows-branch-status.zh.md) for the scope of this feedback and the remaining validation.
 
 Virtual sound cards use our **own WaveRT driver**, with no VB-CABLE dependency. **Testing virtual sound cards and original-audio takeover still requires a prepared driver test-signing environment.** The installer includes test-signed driver files but does not install the kernel driver or change Windows boot settings. Follow the [driver test guide](windows/driver/WINDOWS-DRIVER-TEST.md); copy-mode per-app capture and recording can be tested without the driver.
 
-Get the [single-file EXE installer](docs/windows-preview-5-installer.zh.md). See also the [Windows test guide](windows/WINDOWS-TEST-GUIDE.md), [Preview 5 automated validation record](docs/windows-preview-5-validation.zh.md), and [parity checklist](windows/parity.md). The feature overview below describes the macOS version.
+Preview 6 adds runtime compatibility probing, a protected device management service, and a gated production installer build. Windows 10 hardware acceptance and Microsoft driver signing remain required; see [release readiness](docs/windows-release-readiness.zh.md).
+
+Get the [single-file EXE installer](docs/windows-preview-6-validation.zh.md). See also the [Windows test guide](windows/WINDOWS-TEST-GUIDE.md), [Preview 5 automated validation record](docs/windows-preview-5-validation.zh.md), and [parity checklist](windows/parity.md). The feature overview below describes the macOS version.
 
 ![Canvas](docs/canvas-en-light.png)
 *Solid green wires carry live audio; every node has its own volume and real-time meters*

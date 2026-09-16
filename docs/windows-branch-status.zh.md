@@ -8,7 +8,7 @@
 
 **根据本次用户测试反馈，Windows 版本已跑通应用声音获取和绝大部分应用层功能，可以继续进行 Windows 预览测试。**
 
-这条结论来自用户反馈。具体测试机、应用列表、设备型号和逐项结果尚未记录，因此不据此将所有硬件与兼容性检查标记为通过。此前的 [应用自动化验证](windows-preview-5-validation.zh.md) 和 [安装包验收](windows-preview-5-installer.zh.md) 保留各自的测试日期与范围。
+这条结论来自对先前预览版的用户反馈，不代表本次 Win10 兼容性已验收。具体测试机、应用列表、设备型号和逐项结果尚未记录，因此不据此将所有硬件与兼容性检查标记为通过。此前的 [应用自动化验证](windows-preview-5-validation.zh.md) 和 [安装包验收](windows-preview-5-installer.zh.md) 保留各自的测试日期与范围。
 
 | 部分 | 当前状态 |
 | --- | --- |
@@ -27,9 +27,11 @@ Windows 虚拟声卡采用 **Sonicanvas 自研 WaveRT 内核驱动**，不使用
 
 ## 安装与后续验收
 
-- [下载单文件 EXE 安装包](windows-preview-5-installer.zh.md)：包含应用与驱动测试材料。
+- [下载 Preview 6 单文件 EXE 安装包](windows-preview-6-validation.zh.md)：包含应用与驱动测试材料。
 - [Windows 使用与测试指南](../windows/WINDOWS-TEST-GUIDE.md)。
 - [自研驱动测试环境及验收步骤](../windows/driver/WINDOWS-DRIVER-TEST.md)。
 - [功能对齐与兼容性检查表](../windows/parity.md)：早期记录中的“待测”应结合本页最新反馈阅读；未有逐项证据的检查仍保留待验收状态。
 
-本次分支提交更新发布说明，不改变现有 Preview 5 安装包及其中应用、驱动的构建身份。安装包的源码提交、哈希与签名状态以安装包说明为准。
+Preview 6 将安装器与自研 WaveRT 0.5.0.0 的最低系统同步调整为 Windows 10 22H2 x64（build 19045），加入实际取音探测、设备管理服务和正式签名包构建检查。Windows Server CI 不替代 Win10 与 Win11 实机验收；当前仍是测试签名驱动。工程范围和正式发布所需材料见 [正式版推进说明](windows-release-readiness.zh.md)。
+
+应用、驱动、安装器各自的源码提交与哈希见 Preview 6 交付记录；旧 Preview 5 安装包不会因分支更新而自动变更。
