@@ -50,7 +50,7 @@ begin
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) then
       RaiseException('Unable to start audio installation: ' + SysErrorMessage(Code));
     if (Code <> 0) and (Code <> 3010) then
-      RaiseException('Audio installation failed. Retry setup to repair; see %ProgramData%\Sonicanvas\install.log');
+      RaiseException('Audio installation failed. Retry setup to repair. Log: ' + ExpandConstant('{app}\installer\install.log'));
     DriverReady := True; RebootNeeded := Code = 3010;
   end;
 end;

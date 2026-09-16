@@ -33,17 +33,32 @@ try {
     $password=ConvertTo-SecureString ('Sc!'+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
     New-LocalUser -Name $testUser -Password $password -AccountNeverExpires | Out-Null
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $testUser
-    $credential=[Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser",$password)
     $clientDir=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('SonicanvasClientTest-'+[Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $clientDir | Out-Null
     $acl=Get-Acl $clientDir;$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'),'Modify','ContainerInherit,ObjectInherit','None','Allow'));Set-Acl $clientDir $acl
-    $inputFile=Join-Path $clientDir 'request.json';Set-Content $inputFile '{"action":"list"}' -Encoding ASCII
-    $client=Start-Process $installed -ArgumentList 'broker' -Credential $credential -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput (Join-Path $clientDir 'out.json') -RedirectStandardError (Join-Path $clientDir 'err.txt')
-    if(!$client.WaitForExit(15000)){$client.Kill();throw 'Standard-user RPC timed out'}
-    if($client.ExitCode -ne 0){throw ('Standard-user RPC failed: '+(Get-Content (Join-Path $clientDir 'err.txt') -Raw))}
-    $null=Get-Content (Join-Path $clientDir 'out.json') -Raw | ConvertFrom-Json
-    $denied=Start-Process $installed -ArgumentList 'service-remove' -Credential $credential -PassThru -Wait -RedirectStandardError (Join-Path $clientDir 'denied.txt')
-    if($denied.ExitCode -eq 0){throw 'Standard user removed the privileged service'}
+    function Invoke-StandardUser([string]$Arguments,[string]$InputText='') {
+        # Keep the Process handle through exit. Start-Process -Credential can
+        # return a detached Process whose ExitCode is null on PowerShell 5.
+        $start=[Diagnostics.ProcessStartInfo]::new($installed,$Arguments)
+        $start.UseShellExecute=$false;$start.WorkingDirectory=$clientDir
+        $start.UserName=$testUser;$start.Domain=$env:COMPUTERNAME;$start.Password=$password
+        $start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+        $process=[Diagnostics.Process]::new();$process.StartInfo=$start
+        try {
+            if(!$process.Start()){throw 'Standard-user process did not start'}
+            $null=$process.Handle
+            $output=$process.StandardOutput.ReadToEndAsync();$errorOutput=$process.StandardError.ReadToEndAsync()
+            $process.StandardInput.Write($InputText);$process.StandardInput.Close()
+            if(!$process.WaitForExit(15000)){$process.Kill();throw 'Standard-user operation timed out'}
+            return @{exitCode=$process.ExitCode;stdout=$output.Result;stderr=$errorOutput.Result}
+        } finally {$process.Dispose()}
+    }
+    $client=Invoke-StandardUser 'broker' '{"action":"list"}'
+    if($client.exitCode -ne 0){throw ('Standard-user RPC failed: '+($client | ConvertTo-Json -Compress))}
+    $null=$client.stdout | ConvertFrom-Json
+    $denied=Invoke-StandardUser 'service-remove'
+    if($denied.exitCode -eq 0){throw 'Standard user removed the privileged service'}
+    'PASS standard user can list devices but cannot remove the system service'
     $null=& $installed service-remove
     if($LASTEXITCODE -ne 0){throw 'Service cleanup failed'}
     $absent=& $installed service-status | ConvertFrom-Json

@@ -41,6 +41,8 @@ python .\tests\compatibility_acceptance.py --native .\sc-audio-win.exe --endpoin
 
 `.NET 10` 的厂商支持范围跟随 Windows 生命周期；Win10 普通桌面版兼容需由本项目实测承担，不能仅凭运行时可启动或其他 Win10 LTSC 版本受支持就宣称验证完成。
 
-正式构建入口为 `packaging/windows/build.ps1 -Channel Release`，要求 `-SourceFile` 固定归档哈希、`-SignTool`、`-PublisherThumbprint`、`-Evidence`。验收记录格式与必需项见 [发布检查脚本](../packaging/windows/assert-release.ps1)。缺少材料时构建拒绝生成正式安装包。
+微软返回驱动后，使用 `packaging/windows/prepare-release.ps1` 组装候选包：核对 INF 和驱动代码身份、验证微软签名、签署应用并重新生成逐文件哈希。它需要证书存储中的发布证书，不把私钥复制到输出。生成候选包不等于硬件验收通过。
+
+正式构建入口为 `packaging/windows/build.ps1 -Channel Release`，要求 `-SourceFile` 固定候选归档哈希、`-SignTool`、`-PublisherThumbprint`、`-Evidence`。验收记录格式与必需项见 [发布检查脚本](../packaging/windows/assert-release.ps1)。缺少材料时构建拒绝生成正式安装包。
 
 参考：[微软签名要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)、[HLK/签名路径](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)、[Inf2Cat 系统目标](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/inf2cat)、[.NET 10 系统支持](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)。

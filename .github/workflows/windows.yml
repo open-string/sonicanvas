@@ -89,6 +89,7 @@ jobs:
         shell: powershell
         run: windows/tests/installer_tests.ps1
       - name: Real device manager service and privileged RPC boundary
+        timeout-minutes: 2
         shell: powershell
         run: windows/tests/device_manager_tests.ps1 -Helper (Resolve-Path build/windows-x64/Release/sc-driver-setup.exe).Path
       - name: Release signature and artifact integrity rejection

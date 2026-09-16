@@ -52,6 +52,11 @@ var builder=WebApplication.CreateBuilder();
 builder.Logging.AddFilter("Microsoft.AspNetCore",LogLevel.Warning);
 builder.WebHost.ConfigureKestrel(k=> { k.Listen(IPAddress.Loopback,port);k.Limits.MaxRequestBodySize=16*1024*1024; });
 var app=builder.Build();
+string appVersion="1.1.0-windows-preview.6";
+try {
+    string buildInfo=Path.Combine(AppContext.BaseDirectory,"BUILD-INFO.json");
+    if(File.Exists(buildInfo) && JsonNode.Parse(File.ReadAllText(buildInfo))?["version"].Text() is {Length:>0} packagedVersion)appVersion=packagedVersion;
+} catch(Exception e) when(e is IOException or JsonException) {app.Logger.LogWarning("Build metadata could not be read: {Message}",e.Message);}
 string instanceId=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.GetEnvironmentVariable("SONICANVAS_SHUTDOWN_TOKEN") ?? Guid.NewGuid().ToString())));
 string endpointFile=Path.Combine(home,"endpoint.json");
 app.Lifetime.ApplicationStarted.Register(()=> {
@@ -100,7 +105,7 @@ app.MapPost("/api/shell/power",async (HttpContext c)=>
     if(action is not ("suspend" or "resume"))throw new ModelException("power action must be suspend or resume");
     return Ok(await audio.Power(action=="suspend"));
 });
-app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=instanceId,["processId"]=Environment.ProcessId,["version"]=3,["appVersion"]="1.1.0-windows-preview.6",["platform"]="windows",["dataDirectory"]=home,["logDirectory"]=Path.Combine(home,"logs"),["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
+app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=instanceId,["processId"]=Environment.ProcessId,["version"]=3,["appVersion"]=appVersion,["platform"]="windows",["dataDirectory"]=home,["logDirectory"]=Path.Combine(home,"logs"),["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
 app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=virtualCards.CanManage,["pluginFormats"]=new JsonArray("clap","vst3","lv2") }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
 app.MapPost("/api/profiles",async (HttpRequest r)=>Ok(routing.AddProfile(await Body(r)),201));
