@@ -9,7 +9,13 @@
 
 [中文文档 →](README.zh.md)
 
-**Windows migration:** a Windows 11 x64 preview is maintained in this repository on `codex/windows-migration`. It shares the canvas and uses our own WaveRT audio driver. See the [single-file EXE installer](docs/windows-preview-5-installer.zh.md), [Preview 5 delivery and validation](docs/windows-preview-5-validation.zh.md), [Windows test guide](windows/WINDOWS-TEST-GUIDE.md) and [parity checklist](windows/parity.md). Physical-device and driver acceptance is still required.
+## Windows preview
+
+The Windows 11 x64 preview is available on [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5), branched from `codex/windows-migration`. **User testing reported on September 16, 2026 confirms working per-app audio capture and most application features.** See the [current branch status](docs/windows-branch-status.zh.md) for the scope of this feedback and the remaining validation.
+
+Virtual sound cards use our **own WaveRT driver**, with no VB-CABLE dependency. **Testing virtual sound cards and original-audio takeover still requires a prepared driver test-signing environment.** The installer includes test-signed driver files but does not install the kernel driver or change Windows boot settings. Follow the [driver test guide](windows/driver/WINDOWS-DRIVER-TEST.md); copy-mode per-app capture and recording can be tested without the driver.
+
+Get the [single-file EXE installer](docs/windows-preview-5-installer.zh.md). See also the [Windows test guide](windows/WINDOWS-TEST-GUIDE.md), [Preview 5 automated validation record](docs/windows-preview-5-validation.zh.md), and [parity checklist](windows/parity.md). The feature overview below describes the macOS version.
 
 ![Canvas](docs/canvas-en-light.png)
 *Solid green wires carry live audio; every node has its own volume and real-time meters*

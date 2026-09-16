@@ -1,5 +1,7 @@
 # Windows Preview 5 单文件安装包
 
+**2026-09-16 状态更新：** 用户反馈已跑通应用声音获取和绝大部分应用层功能；虚拟声卡仍需准备驱动测试签名环境。当前发布分支及验收范围见 [分支当前状态](windows-branch-status.zh.md)。以下安装包与构建记录保持不变。
+
 ## 下载
 
 [下载安装包归档](https://github.com/open-string/sonicanvas/actions/runs/34997916798/artifacts/10408771160)，取出其中的 **`Sonicanvas-Windows-Preview-5-Setup-x64.exe`** 即可安装。其余两个文件是校验值和构建来源记录，无需一同运行。GitHub Actions 下载可能要求登录，当前归档有效期到 2026-12-14（UTC）；本地保存的 EXE 不受归档有效期影响。
@@ -44,7 +46,7 @@ dbc7bc7629b2de4e449b33ad52a6df749ca76999602f83325b51485700e3afd2
 
 安装包包含自研 WaveRT 驱动材料，没有 VB-CABLE 依赖。应用向导不安装内核驱动、不修改测试签名或安全启动；动态虚拟声卡和原声接管需要按已安装版本目录下的 `driver\WINDOWS-DRIVER-TEST.txt` 单独准备并验收。
 
-普通文件播放、录音、插件和复制模式的应用捕获可以先测试。真实音频设备、内核驱动装载和多设备长时间运行的待验收范围继续以 [Preview 5 记录](windows-preview-5-validation.zh.md) 为准。
+普通文件播放、录音、插件和复制模式的应用捕获可以先测试。最新用户反馈与剩余验收见 [分支当前状态](windows-branch-status.zh.md)，历史自动化覆盖见 [Preview 5 记录](windows-preview-5-validation.zh.md)。
 
 ## 构建
 
