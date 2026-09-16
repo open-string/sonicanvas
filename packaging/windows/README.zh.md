@@ -35,3 +35,12 @@ WebView2 部署遵循 [微软官方说明](https://learn.microsoft.com/en-us/mic
 正式配方安装于 Program Files，安装运行库并提供官方 VB-CABLE 安装入口；应用以普通用户启动。
 主程序不再安装自研设备管理服务或删除共享第三方驱动。CI 编译配方不代表正式签名或实机音频验收通过。
 具体用户流程、许可边界和正式版门槛见 [VB-CABLE 集成说明](../../windows/vbcable/README.zh.md)。
+
+正式候选包使用自己的应用发布者证书；不再提交 Sonicanvas 内核驱动给微软：
+
+```powershell
+packaging/windows/prepare-release.ps1 -Application C:\build\sonicanvas-windows-x64 -SignTool C:\SDK\signtool.exe -PublisherThumbprint YOUR_CERTIFICATE_THUMBPRINT -Output C:\build\release-candidate -Version 1.1.0
+packaging/windows/build.ps1 -Channel Release -Archive C:\build\release-candidate\sonicanvas-windows-1.1.0-x64.zip -SourceFile C:\build\release-candidate\source.json -SignTool C:\SDK\signtool.exe -PublisherThumbprint YOUR_CERTIFICATE_THUMBPRINT -Evidence C:\build\acceptance.json
+```
+
+构建机需要 Windows SDK SignTool。验收文件必须对应候选包精确哈希，按 `release-evidence.example.json` 填写真实证据；模板中的未通过项目不会被绕过。VB-CABLE 原始 ZIP、厂商品牌及许可保持完整，不用我们的证书重签厂商文件。

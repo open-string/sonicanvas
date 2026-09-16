@@ -1,11 +1,11 @@
 {
-  "previewRun": 35104093717,
-  "previewArtifact": "sonicanvas-windows-preview-7-x64",
-  "archive": "sonicanvas-windows-preview.7-x64.zip",
-  "sha256": "b9b35112657c239c5b0c6fc9f630c4551d66ee2fcf27e439a99c60a702642c07",
-  "appCommit": "70d54a1e1bc99950195b663bf6e2e131b2608713",
-  "version": "1.1.0-windows-preview.7",
+  "previewRun": 35111098014,
+  "previewArtifact": "sonicanvas-windows-preview-8-x64",
+  "archive": "sonicanvas-windows-preview.8-x64.zip",
+  "sha256": "43fd842ecf0355de311ef9a62ce557a474c7658363f7a76ea1ef4729209b7b4f",
+  "appCommit": "0856ba535ba77c4dfd4ceb93cf25fa8107c4217e",
+  "version": "1.1.0-windows-preview.8",
   "innoVersion": "6.7.3",
   "innoSha256": "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732",
-  "setupBaseName": "Sonicanvas-Windows-Preview-7-Setup-x64"
+  "setupBaseName": "Sonicanvas-Windows-Preview-8-Setup-x64"
 }
