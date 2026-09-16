@@ -80,6 +80,9 @@ jobs:
       - name: Install, update, rollback and owned uninstall
         shell: powershell
         run: windows/tests/installer_tests.ps1
+      - name: Real device manager service and privileged RPC boundary
+        shell: powershell
+        run: windows/tests/device_manager_tests.ps1 -Helper (Resolve-Path build/windows-x64/Release/sc-driver-setup.exe).Path
       - name: Validate CLI before opening audio endpoints
         run: python windows/tests/cli_smoke.py build/windows-x64/Release/sc-audio-win.exe
       - name: Windows Media Foundation file playback and native recording
@@ -189,10 +192,10 @@ jobs:
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
-          name: sonicanvas-windows-preview-5-x64
+          name: sonicanvas-windows-preview-6-x64
           path: |
-            build/windows-preview/sonicanvas-windows-preview.5-x64.zip
-            build/windows-preview/sonicanvas-windows-preview.5-x64.zip.sha256
+            build/windows-preview/sonicanvas-windows-preview.6-x64.zip
+            build/windows-preview/sonicanvas-windows-preview.6-x64.zip.sha256
           if-no-files-found: error
   wdk_transport:
     if: github.event_name == 'workflow_dispatch' && inputs.build_wdk

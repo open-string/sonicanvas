@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <nlohmann/json.hpp>
 
 namespace sonicanvas::win {
 enum class CaptureKind { process, input, output_loopback };
@@ -24,6 +25,7 @@ struct CaptureResult {
 };
 std::string json_string(const std::wstring& value);
 std::string list_endpoints();
+nlohmann::json probe_process_loopback();
 CaptureResult capture(const CaptureOptions& options, const std::atomic_bool& cancelled);
 void tone(const std::wstring& endpoint, uint32_t seconds, double frequency, double gain,
           const std::atomic_bool& cancelled);

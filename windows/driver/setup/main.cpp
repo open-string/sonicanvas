@@ -14,6 +14,7 @@
 #include <map>
 #include <sonicanvas/multichannel_cable.hpp>
 #include <stdexcept>
+#include "broker.hpp"
 
 namespace {
 using Json=nlohmann::json;
@@ -24,6 +25,11 @@ std::string utf8(const std::wstring& value) {
     std::string out(static_cast<size_t>(size),0);
     WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.c_str(),-1,out.data(),size,nullptr,nullptr);
     out.pop_back();return out;
+}
+std::wstring wide(const std::string& text) {
+    const auto n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0);
+    if(!n)throw std::runtime_error("invalid UTF-8 device text");std::wstring result(static_cast<size_t>(n),L'\0');
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),result.data(),n))throw std::runtime_error("invalid UTF-8 device text");return result;
 }
 void checked(BOOL ok,const char* operation) {
     if(!ok)throw std::runtime_error(std::string(operation)+" failed: Win32 "+std::to_string(GetLastError()));
@@ -160,12 +166,27 @@ Json update(const std::wstring& id,const std::wstring& name,DWORD channels) {
 int wmain(int argc,wchar_t** argv) {
     std::wstring result_token;int code=0;Json result;
     try {
+        if(argc==2 && std::wstring(argv[1])==L"service-run")return sonicanvas::driver::service_run([](const Json& request)->Json {
+            const auto action=request.at("action").get<std::string>();
+            if(action=="list")return list();
+            wchar_t self[32768]{};if(!GetModuleFileNameW(nullptr,self,32768))throw std::runtime_error("device manager path unavailable");
+            const auto inf=std::filesystem::path(self).parent_path()/L"driver"/L"SonicanvasAudio.inf";
+            if(action=="repair")return install(inf);
+            if(action=="create")return install(inf,true,wide(request.at("name")),request.at("channels").get<DWORD>());
+            if(action=="configure")return update(wide(request.at("instance")),wide(request.at("name")),request.at("channels").get<DWORD>());
+            if(action=="remove")return remove(wide(request.at("instance")));
+            throw std::runtime_error("invalid device manager action");
+        });
         if(argc==2 && std::wstring(argv[1])==L"--help") {std::cout<<"sc-driver-setup list\nsc-driver-setup install --inf <absolute SonicanvasAudio.inf>\nsc-driver-setup create --inf <INF> --name <name> --channels <2|4|8|16|32|64>\nsc-driver-setup configure --instance <exact id> --name <name> --channels <count>\nsc-driver-setup remove --instance <exact instance id>\n";return 0;}
         if(argc<2)throw std::runtime_error("command required");const std::wstring command=argv[1];std::map<std::wstring,std::wstring> options;
         for(int i=2;i<argc;i+=2){if(i+1>=argc || !options.emplace(argv[i],argv[i+1]).second)throw std::runtime_error("invalid or duplicate option");}
         if(options.contains(L"--result-token")){result_token=options.at(L"--result-token");options.erase(L"--result-token");if(result_token.size()!=32 || result_token.find_first_not_of(L"0123456789abcdef")!=std::wstring::npos)throw std::runtime_error("invalid result token");}
         auto channels=[&]{const auto& text=options.at(L"--channels");if(text.empty() || text.find_first_not_of(L"0123456789")!=std::wstring::npos)throw std::runtime_error("invalid channel count");return static_cast<DWORD>(std::stoul(text));};
-        if(command==L"list" && options.empty())result=list();
+        if(command==L"service-status" && options.empty())result=sonicanvas::driver::service_status();
+        else if(command==L"service-install" && options.empty()){require_admin();result=sonicanvas::driver::service_install();}
+        else if(command==L"service-remove" && options.empty()){require_admin();result=sonicanvas::driver::service_remove();}
+        else if(command==L"broker" && options.empty()){std::string input;std::getline(std::cin,input);if(input.size()>4096)throw std::runtime_error("device manager request too large");result=sonicanvas::driver::broker_request(Json::parse(input));}
+        else if(command==L"list" && options.empty())result=list();
         else if(command==L"install" && options.size()==1 && options.contains(L"--inf"))result=install(options.at(L"--inf"));
         else if(command==L"create" && options.size()==3 && options.contains(L"--inf") && options.contains(L"--name") && options.contains(L"--channels"))result=install(options.at(L"--inf"),true,options.at(L"--name"),channels());
         else if(command==L"configure" && options.size()==3 && options.contains(L"--instance") && options.contains(L"--name") && options.contains(L"--channels"))result=update(options.at(L"--instance"),options.at(L"--name"),channels());

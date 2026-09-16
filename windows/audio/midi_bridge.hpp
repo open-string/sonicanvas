@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "platform.hpp"
 #include "discovery.hpp"
 #include "win_support.hpp"
 #include <chrono>
@@ -151,6 +152,7 @@ private:
   Json info_ = Json::object();
 };
 inline Json midi_service_capability() {
+  if(platform_info().value("build",0u)<26100u)return {{"available",false},{"reason","Windows MIDI Services requires Windows 11 24H2 or later; WinMM hardware MIDI remains available"}};
   static Json cached = {{"available", false}};
   static auto next = std::chrono::steady_clock::time_point{};
   if (std::chrono::steady_clock::now() >= next) {

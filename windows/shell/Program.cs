@@ -28,7 +28,7 @@ internal sealed partial class StudioWindow : Form
 {
     private readonly WebView2 browser=new() { Dock=DockStyle.Fill };
     private readonly Label loading=new() { Dock=DockStyle.Fill,Text="正在启动 Sonicanvas…",TextAlign=ContentAlignment.MiddleCenter };
-    private readonly HttpClient http=new() { Timeout=TimeSpan.FromSeconds(5) };
+    private readonly HttpClient http=new() { Timeout=TimeSpan.FromSeconds(30) };
     private readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sonicanvas.WindowsPreview");
     private readonly string? smokeOutput;
     private readonly string token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -50,6 +50,8 @@ internal sealed partial class StudioWindow : Form
         var edit=new ToolStripMenuItem("编辑(&E)");Add(edit,"撤销","undo",Keys.Control|Keys.Z);Add(edit,"重做","redo",Keys.Control|Keys.Shift|Keys.Z);
         var view=new ToolStripMenuItem("视图(&V)");Add(view,"适配窗口","zoom-fit",Keys.Control|Keys.D1);Add(view,"快捷键","shortcuts");Add(view,"设置","settings");
         var help=new ToolStripMenuItem("帮助(&H)");help.DropDownItems.Add("保存诊断报告…",null,async(_,_)=>await SaveDiagnostics());
+        help.DropDownItems.Add("检查 Windows 音频兼容性…",null,async(_,_)=>await CheckCompatibility());
+        help.DropDownItems.Add("修复虚拟声卡…",null,async(_,_)=>await RepairDriver());
         help.DropDownItems.Add("测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"WINDOWS-TEST-GUIDE.txt")));
         help.DropDownItems.Add("自研声卡测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"driver","WINDOWS-DRIVER-TEST.txt")));
         menu.Items.AddRange([file,edit,view,help]);MainMenuStrip=menu;Controls.Add(menu);
@@ -200,8 +202,33 @@ internal sealed partial class StudioWindow : Form
         if(origin is null)return;
         using var dialog=new SaveFileDialog { FileName=$"sonicanvas-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.json",Filter="JSON|*.json" };
         if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-        try { await File.WriteAllTextAsync(dialog.FileName,await http.GetStringAsync(new Uri(origin,"/api/diagnostics")),new UTF8Encoding(false)); }
+        try {
+            var report=JsonNode.Parse(await http.GetStringAsync(new Uri(origin,"/api/diagnostics")))!.AsObject();
+            report["driverStatus"]=JsonNode.Parse(await http.GetStringAsync(new Uri(origin,"/api/driver/status")));
+            using var probe=await http.PostAsync(new Uri(origin,"/api/compatibility/probe"),new StringContent("{}",Encoding.UTF8,"application/json"));
+            report["compatibilityProbe"]=JsonNode.Parse(await probe.Content.ReadAsStringAsync());
+            await File.WriteAllTextAsync(dialog.FileName,report.ToJsonString(new JsonSerializerOptions {WriteIndented=true}),new UTF8Encoding(false));
+        }
         catch(Exception e) when(e is IOException or HttpRequestException or TaskCanceledException) { MessageBox.Show(this,e.Message,"无法保存诊断报告"); }
+    }
+    private async Task CheckCompatibility()
+    {
+        if(origin is null)return;
+        try {
+            using var response=await http.PostAsync(new Uri(origin,"/api/compatibility/probe"),new StringContent("{}",Encoding.UTF8,"application/json"));
+            var body=JsonNode.Parse(await response.Content.ReadAsStringAsync());var data=body?["data"] ?? body;
+            MessageBox.Show(this,$"系统 build：{data?["build"]}\n单应用取音接口：{data?["state"]}\n{data?["error"]}\n\n此检查验证接口启动，不会录音。实际取音还需播放声音后检查电平。", "Windows 音频兼容性");
+        } catch(Exception e) when(e is HttpRequestException or TaskCanceledException or JsonException) {MessageBox.Show(this,e.Message,"检查失败");}
+    }
+    private async Task RepairDriver()
+    {
+        if(origin is null || MessageBox.Show(this,"修复会暂时停止当前音频路由。请先停止录音，并关闭正在使用虚拟声卡的其他软件。继续？","修复虚拟声卡",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        try {
+            using var response=await http.PostAsync(new Uri(origin,"/api/driver/repair"),new StringContent("{}",Encoding.UTF8,"application/json"));
+            var reply=JsonNode.Parse(await response.Content.ReadAsStringAsync());
+            string message=response.IsSuccessStatusCode ? (reply?["data"]?["rebootRequired"]?.GetValue<bool>()==true ? "请重启 Windows 以完成声卡修复。" : "虚拟声卡修复完成，可以重新连接音频。") : reply?["error"]?.ToString() ?? "修复失败，请保存诊断报告。";
+            MessageBox.Show(this,message,"虚拟声卡修复");
+        } catch(Exception e) when(e is HttpRequestException or TaskCanceledException or JsonException) {MessageBox.Show(this,e.Message,"修复失败");}
     }
     private static void OpenLocal(string path) { if(File.Exists(path))Process.Start(new ProcessStartInfo(path) { UseShellExecute=true })?.Dispose(); }
     private async Task Stop()

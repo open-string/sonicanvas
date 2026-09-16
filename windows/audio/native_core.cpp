@@ -3,6 +3,7 @@
 #include "core_protocol.hpp"
 #include "discovery.hpp"
 #include "plugin_host.hpp"
+#include "platform.hpp"
 #include <cstdio>
 #include <io.h>
 #include <windows.h>
@@ -122,10 +123,11 @@ int run_native_core() {
   return core_protocol(
       runtime,
       [](const std::string &method, const Json &params) -> Json {
+        if(method=="core.compatibility")return probe_process_loopback();
         if (method == "core.hello")
           return {{"name", "sc-audio-win"},  {"protocol", 1},
                   {"platform", "windows"},   {"audioGraph", true},
-                  {"processLoopback", true}, {"ownedCableSupport", true},
+                  {"processLoopback", true}, {"ownedCableSupport", true},{"operatingSystem",platform_info()},
                   {"rate", 48000},           {"quantum", 480}};
         if (method.starts_with("app.route."))
           return app_route(method, params);

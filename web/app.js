@@ -4063,7 +4063,7 @@ function addBodyHtml() {
           </select>
           <button class="btn sm" data-action="vdev-create">${ICON.plus} ${t('sc.create')}</button>
         </div>
-        <div class="pop-hint">${t('sc.createHint')}</div>
+        <div class="pop-hint">${t(vd.managementMode === 'service' ? 'sc.serviceManaged' : 'sc.createHint')}</div>
       </div>`);
     } else if (!q && !vd.driver) {
       items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);

@@ -100,7 +100,7 @@ app.MapPost("/api/shell/power",async (HttpContext c)=>
     if(action is not ("suspend" or "resume"))throw new ModelException("power action must be suspend or resume");
     return Ok(await audio.Power(action=="suspend"));
 });
-app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=instanceId,["processId"]=Environment.ProcessId,["version"]=3,["appVersion"]="1.1.0-windows-preview.5",["platform"]="windows",["dataDirectory"]=home,["logDirectory"]=Path.Combine(home,"logs"),["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
+app.MapGet("/api/health",()=>Ok(new JsonObject { ["ok"]=true,["app"]="sonicanvas",["instanceId"]=instanceId,["processId"]=Environment.ProcessId,["version"]=3,["appVersion"]="1.1.0-windows-preview.6",["platform"]="windows",["dataDirectory"]=home,["logDirectory"]=Path.Combine(home,"logs"),["hardware"]=audio.Hardware["ready"].Flag(),["profiles"]=routing.Snapshot()["profiles"].Array().Count,["activeProfileId"]=routing.Snapshot()["meta"]?["activeProfileId"].Copy() }));
 app.MapGet("/api/capabilities",()=>Ok(new JsonObject { ["platform"]="windows",["configVersion"]=4,["graphEditing"]=true,["profileExchange"]=true,["blockExchange"]=true,["audioGraph"]=audio.Hardware["ready"].Flag(),["virtualDeviceCreate"]=virtualCards.CanManage,["pluginFormats"]=new JsonArray("clap","vst3","lv2") }));
 app.MapGet("/api/profiles",()=>Ok(routing.Snapshot()));
 app.MapPost("/api/profiles",async (HttpRequest r)=>Ok(routing.AddProfile(await Body(r)),201));
@@ -149,6 +149,9 @@ app.MapGet("/api/apps/icon",async (HttpRequest r)=> { var image=await audio.Comm
 app.MapGet("/api/apps",()=>Ok(audio.Apps));
 app.MapGet("/api/hardware",()=>Ok(audio.Hardware));
 app.MapGet("/api/diagnostics",()=>Ok(audio.Diagnostics));
+app.MapPost("/api/compatibility/probe",async ()=>Ok(await audio.Command("core.compatibility")));
+app.MapGet("/api/driver/status",async ()=>Ok(await virtualCards.Status()));
+app.MapPost("/api/driver/repair",async ()=>Ok(await virtualCards.Repair()));
 app.MapGet("/api/system-audio",()=>Ok(new JsonObject { ["active"]=routing.ActiveProfile()?["nodes"].Array().Any(n=>n?["kind"].Text()=="system") ?? false }));
 app.MapPost("/api/system-audio",async (HttpRequest request)=>
 {
@@ -172,7 +175,7 @@ app.MapPost("/api/permissions/open-settings",()=>
     return Ok(new JsonObject { ["opened"]=true });
 });
 app.MapGet("/api/permissions",()=>Ok(new JsonObject { ["available"]=false,["platform"]="windows",["mic"]="unknown",["audioCapture"]="notRequired" }));
-app.MapGet("/api/vdevices",()=>Ok(virtualCards.List()));
+app.MapGet("/api/vdevices",async ()=>Ok(await virtualCards.Status()));
 app.MapPost("/api/vdevices",async (HttpRequest r)=>Ok(await virtualCards.Change("create",null,await Body(r)),201));
 app.MapPatch("/api/vdevices/{uid}",async (string uid,HttpRequest r)=>Ok(await virtualCards.Change("configure",uid,await Body(r))));
 app.MapDelete("/api/vdevices/{uid}",async (string uid)=>Ok(await virtualCards.Change("remove",uid,new())));

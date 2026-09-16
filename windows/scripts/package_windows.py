@@ -54,6 +54,7 @@ if a.driver_package:
 test_dir = folder / 'tests'
 test_dir.mkdir()
 shutil.copy2(root / 'windows/tests/validate_cable.py', test_dir / 'validate_cable.py')
+shutil.copy2(root / 'windows/tests/compatibility_acceptance.py', test_dir / 'compatibility_acceptance.py')
 shutil.copytree(root / 'web', folder / 'web')
 shutil.copytree(root / 'windows/installer', folder / 'installer')
 shutil.copy2(root / 'windows/WINDOWS-TEST-GUIDE.md', folder / 'WINDOWS-TEST-GUIDE.md')
@@ -81,7 +82,7 @@ for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.win
     if not found:
         raise SystemExit(f'Missing distribution license: {directory}')
 info = {
-    'version': '1.1.0-windows-preview.5', 'architecture': 'x64',
+    'version': '1.1.0-windows-preview.6', 'architecture': 'x64', 'minimumWindowsBuild': 19045,
     'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
     'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
@@ -105,7 +106,7 @@ for file in sorted(folder.rglob('*')):
     if file.is_file():
         manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
 (folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
-archive = base / 'sonicanvas-windows-preview.5-x64.zip'
+archive = base / 'sonicanvas-windows-preview.6-x64.zip'
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for file in sorted(folder.rglob('*')):
         if file.is_file():

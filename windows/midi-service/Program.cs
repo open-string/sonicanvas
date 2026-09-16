@@ -19,7 +19,10 @@ internal static class Program
     }
     static void Reply(object value){Console.WriteLine("SONICANVAS_MIDI_RESULT "+JsonSerializer.Serialize(value));Console.Out.Flush();}
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static bool Available()=>MidiApi.EnsureServiceAvailable() && MidiVirtualDeviceManager.IsTransportAvailable;
+    static bool Available()=>OperatingSystem.IsWindowsVersionAtLeast(10,0,26100) && ServiceAvailable();
+    // Keep WinRT activation/JIT outside the Win10 path. WinMM MIDI remains available.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool ServiceAvailable()=>MidiApi.EnsureServiceAvailable() && MidiVirtualDeviceManager.IsTransportAvailable;
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Run(string name)
     {

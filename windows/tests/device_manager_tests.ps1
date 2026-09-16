@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+# Exercises the real SCM service and pipe, without loading a kernel driver.
+param([Parameter(Mandatory=$true)][string]$Helper)
+$ErrorActionPreference='Stop'
+$parent=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Sonicanvas'
+$root=Join-Path $parent 'DeviceManager'
+if(Test-Path -LiteralPath $parent){throw 'Isolated device manager test requires an unused Program Files\Sonicanvas directory'}
+$admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+function Secure-Directory([string]$path) {
+    $acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetAccessRuleProtection($true,$false);$acl.SetOwner($admins)
+    foreach($sid in @('S-1-5-18','S-1-5-32-544')){$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'),'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
+    [IO.Directory]::CreateDirectory($path,$acl) | Out-Null
+}
+try {
+    & $Helper service-install 2>$null
+    if($LASTEXITCODE -eq 0){throw 'Unprotected service installation was accepted'}
+    Secure-Directory $parent;Secure-Directory $root;Secure-Directory (Join-Path $root 'driver')
+    Copy-Item -LiteralPath $Helper -Destination $root
+    # Empty files are only path/ACL fixtures. No install/create/repair command is
+    # issued: a service-control test is not evidence of kernel driver acceptance.
+    foreach($name in @('SonicanvasAudio.sys','SonicanvasAudio.cat','SonicanvasAudio.inf')){Set-Content -LiteralPath (Join-Path $root ('driver\'+$name)) 'not a driver; never installed'}
+    foreach($file in Get-ChildItem -LiteralPath $root -Recurse -File){$acl=Get-Acl $file.FullName;$acl.SetOwner($admins);Set-Acl $file.FullName $acl}
+    $installed=Join-Path $root 'sc-driver-setup.exe'
+    $service=& $installed service-install | ConvertFrom-Json
+    if($LASTEXITCODE -ne 0 -or !$service.running){throw 'Service startup failed'}
+    python (Join-Path $PSScriptRoot 'device_manager_pipe.py') $installed
+    if($LASTEXITCODE -ne 0){throw 'Pipe protocol test failed'}
+    $null=& $installed service-remove
+    if($LASTEXITCODE -ne 0){throw 'Service cleanup failed'}
+    $absent=& $installed service-status | ConvertFrom-Json
+    if($absent.installed){throw 'Service registration survived removal'}
+    # Release installation must reject this unsigned payload before any staging.
+    @{signing='Self-signed TEST ONLY'} | ConvertTo-Json | Set-Content (Join-Path $root 'driver\DRIVER-BUILD-INFO.json')
+    $rejected=$false
+    try {& (Join-Path $PSScriptRoot '..\installer\Install-DeviceManager.ps1') -Source $root} catch {$rejected=$true}
+    if(!$rejected){throw 'Automatic release driver install accepted unsigned test payload'}
+    'PASS SCM service lifecycle, RPC boundary, client identity, recovery and unsigned release rejection; no kernel driver installed'
+} finally {
+    if(Test-Path (Join-Path $root 'sc-driver-setup.exe')){& (Join-Path $root 'sc-driver-setup.exe') service-remove | Out-Null}
+    if(Test-Path -LiteralPath $parent){Remove-Item -LiteralPath $parent -Recurse -Force}
+}

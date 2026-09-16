@@ -9,12 +9,17 @@
 #include <utility>
 
 namespace sonicanvas::win {
+class HResultError final : public std::runtime_error {
+public:
+    HResultError(HRESULT value,const std::string& message):std::runtime_error(message),status(value) {}
+    HRESULT status;
+};
 inline void check(HRESULT status, const char* operation) {
     if (FAILED(status)) {
         std::ostringstream message;
         message << operation << " failed (HRESULT 0x" << std::hex << std::uppercase
                 << static_cast<unsigned long>(status) << ')';
-        throw std::runtime_error(message.str());
+        throw HResultError(status,message.str());
     }
 }
 inline void check_win(BOOL result, const char* operation) {

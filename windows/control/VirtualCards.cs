@@ -9,6 +9,39 @@ public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string 
     private readonly string inf=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(native))!,"driver","SonicanvasAudio.inf");
     public bool CanManage=>OperatingSystem.IsWindows() && File.Exists(helper) && File.Exists(inf);
     public JsonObject List()=>new() { ["driver"]=audio.Physical["cards"].Array().Count>0,["canCreate"]=CanManage,["minChannels"]=1,["maxChannels"]=64,["devices"]=audio.Physical["cards"].Copy() };
+    private async Task<JsonNode> Run(string command,JsonObject? request=null)
+    {
+        var info=new ProcessStartInfo(helper) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true};info.ArgumentList.Add(command);
+        using var child=Process.Start(info) ?? throw new IOException("cannot start device manager client");
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(command=="broker" ? 70 : 10));
+        try {
+            var stdout=child.StandardOutput.ReadToEndAsync(timeout.Token);var stderr=child.StandardError.ReadToEndAsync(timeout.Token);
+            if(request is not null)await child.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(),timeout.Token);
+            child.StandardInput.Close();await child.WaitForExitAsync(timeout.Token);
+            string output=await stdout,error=await stderr;
+            if(child.ExitCode!=0)throw new ModelException(error.Trim().Length>0 ? error.Trim() : $"device manager failed (exit {child.ExitCode})");
+            return JsonNode.Parse(output) ?? throw new IOException("empty device manager response");
+        } catch(OperationCanceledException) {try {child.Kill(entireProcessTree:true);}catch(InvalidOperationException){}throw new ModelException("Device operation timed out; check device status before retrying because Windows may still complete the change.");}
+    }
+    public async Task<JsonObject> Status()
+    {
+        var result=List();result["packaged"]=CanManage;
+        if(!CanManage){result["managementMode"]="unavailable";return result;}
+        result["service"]=await Run("service-status");result["pnpDevices"]=await Run("list");
+        result["managementMode"]=result["service"]?["running"].Flag()==true ? "service" : "administrator";
+        return result;
+    }
+    public async Task<JsonObject> Repair()
+    {
+        await changes.WaitAsync();
+        try {
+            if(!CanManage)throw new ModelException("Reinstall Sonicanvas to restore the packaged driver tools");
+            var manager=await Run("service-status");
+            if(!manager["running"].Flag())throw new ModelException("Run the Sonicanvas installer to repair the device management service. Preview drivers require the documented test environment.");
+            JsonNode? result=null;await audio.WithGraphSuspended(async ()=>result=await Run("broker",new() {["action"]="repair"}));
+            return result.Object();
+        } finally {changes.Release();}
+    }
     public async Task EnsureIngress()
     {
         await changes.WaitAsync();
@@ -32,6 +65,16 @@ public sealed class VirtualCards(NativeAudio audio,RoutingEngine routing,string 
         var previous=audio.Physical["cards"].Array().Select(x=>x?["uid"].Text()).ToHashSet();
         await audio.WithGraphSuspended(async ()=>
         {
+            var manager=await Run("service-status");
+            if(manager["installed"].Flag()) {
+                if(!manager["running"].Flag())throw new ModelException("Sonicanvas device management service is stopped; repair the installation before changing cards");
+                var request=new JsonObject {["action"]=action};
+                if(action!="create")request["instance"]=uid;
+                if(action!="remove"){request["name"]=name;request["channels"]=channels;}
+                var reply=await Run("broker",request);
+                if(reply["rebootRequired"].Flag())throw new ModelException("Windows requires a restart to finish the device change. Restart before retrying; the device may already exist.");
+                return;
+            }
             string token=Guid.NewGuid().ToString("N"),resultPath=Path.Combine(Path.GetTempPath(),$"sonicanvas-driver-{token}.json");
             var info=new ProcessStartInfo(helper) {UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden};
             info.ArgumentList.Add(action);if(action=="create"){info.ArgumentList.Add("--inf");info.ArgumentList.Add(inf);}else{info.ArgumentList.Add("--instance");info.ArgumentList.Add(uid!);}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "wasapi.hpp"
 #include "plugin_host.hpp"
+#include "platform.hpp"
 #include <windows.h>
 #include <atomic>
 #include <cerrno>
@@ -47,6 +48,7 @@ void help() {
         "Sonicanvas Windows audio core\n"
         "  sc-audio-win core  (JSON-line graph protocol on stdin/stdout)\n"
         "  sc-audio-win list\n"
+        "  sc-audio-win diagnose  (OS and real process-loopback capability probe)\n"
         "  sc-audio-win capture-process --pid PID --out FILE [--seconds 10] [--exclude-tree]\n"
         "  sc-audio-win capture-input --out FILE [--endpoint ID] [--seconds 10]\n"
         "  sc-audio-win capture-output --out FILE [--endpoint ID] [--seconds 10]\n"
@@ -63,6 +65,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 1 || (argc == 2 && std::wstring(argv[1]) == L"--help")) { help(); return 0; }
         const std::wstring command(argv[1]);
+        if(command==L"diagnose") {if(argc!=2)throw std::runtime_error("diagnose accepts no options");std::cout<<probe_process_loopback().dump()<<'\n';return 0;}
         if(command==L"plugin-worker") {if(argc!=5)throw std::runtime_error("invalid plugin worker handles");return plugin_worker(std::stoull(argv[2]),std::stoull(argv[3]),std::stoull(argv[4]));}
         if(command==L"route-guardian") {if(argc!=4)throw std::runtime_error("route-guardian requires parent PID and journal");return route_guardian(integer(argv[2],std::numeric_limits<uint32_t>::max(),"parent PID"),argv[3]);}
         if(command==L"plugin-probe") {if(argc!=3)throw std::runtime_error("plugin-probe requires a bundle path");const auto result=probe_plugin(argv[2]);std::cout<<"SONICANVAS_PLUGIN_RESULT "<<result.dump()<<std::endl;return 0;}

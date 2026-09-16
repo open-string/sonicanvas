@@ -4,6 +4,7 @@
 #include "win_support.hpp"
 #include "capture_sink.hpp"
 #include "audio_stream.hpp"
+#include "platform.hpp"
 #include <sonicanvas/pcm_ring.hpp>
 #include <sonicanvas/clock_bridge.hpp>
 #include <audioclient.h>
@@ -167,6 +168,33 @@ std::string json_string(const std::wstring& value) {
     }
     out << '"';
     return out.str();
+}
+
+nlohmann::json probe_process_loopback() {
+    auto result=platform_info();
+    result["feature"]="processLoopback";result["audioObserved"]=false;
+    // Exercise activation and the same float32/event format as the graph. Do
+    // not record anyone's audio and do not interpret silence as lack of support.
+    try {
+        Apartment apartment;
+        auto client=process_client(GetCurrentProcessId(),false);
+        WAVEFORMATEX format{};format.wFormatTag=WAVE_FORMAT_IEEE_FLOAT;format.nChannels=2;
+        format.nSamplesPerSec=48000;format.wBitsPerSample=32;format.nBlockAlign=8;format.nAvgBytesPerSec=384000;
+        check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_EVENTCALLBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,0,0,&format,nullptr),"initialize process loopback probe");
+        Handle event(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+        check(client->SetEventHandle(event.get()),"set process loopback probe event");
+        ComPtr<IAudioCaptureClient> reader;
+        check(client->GetService(__uuidof(IAudioCaptureClient),reinterpret_cast<void**>(reader.put())),"get process loopback probe service");
+        check(client->Start(),"start process loopback probe");check(client->Stop(),"stop process loopback probe");
+        result["state"]="supported";result["hresult"]="0x00000000";
+    } catch(const HResultError& e) {
+        // Only definitive API absence is unavailable. Device/service/permission
+        // errors remain retryable failures, not a blanket OS-version rejection.
+        result["state"]=(e.status==E_NOTIMPL || e.status==E_NOINTERFACE || e.status==HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) ? "unavailable" : "failed";
+        std::ostringstream code;code<<"0x"<<std::hex<<std::uppercase<<std::setw(8)<<std::setfill('0')<<static_cast<uint32_t>(e.status);
+        result["hresult"]=code.str();result["error"]=e.what();
+    } catch(const std::exception& e) {result["state"]="failed";result["error"]=e.what();result["hresult"]=nullptr;}
+    return result;
 }
 
 std::string list_endpoints() {

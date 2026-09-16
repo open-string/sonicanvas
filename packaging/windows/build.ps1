@@ -1,14 +1,27 @@
 # SPDX-License-Identifier: MIT
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$Archive,[string]$Output='build/windows-installer')
+param([Parameter(Mandatory=$true)][string]$Archive,[string]$Output='build/windows-installer',
+    [string]$SourceFile,[ValidateSet('Preview','Release')][string]$Channel='Preview',
+    [string]$SignTool,[string]$Evidence,[string]$PublisherThumbprint,
+    [string]$TimestampUrl='http://timestamp.digicert.com')
 $ErrorActionPreference='Stop'
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$source=Get-Content (Join-Path $PSScriptRoot 'source.json') -Raw | ConvertFrom-Json
+if(!$SourceFile){$SourceFile=Join-Path $PSScriptRoot 'source.json'}
+$source=Get-Content -LiteralPath $SourceFile -Raw | ConvertFrom-Json
 $Archive=[IO.Path]::GetFullPath($Archive)
-if((Get-FileHash -LiteralPath $Archive).Hash -ne $source.sha256) {throw 'Input must be the verified Preview 5 archive'}
+if((Get-FileHash -LiteralPath $Archive).Hash -ne $source.sha256) {throw 'Application archive differs from the pinned source manifest'}
 $Output=[IO.Path]::GetFullPath($Output)
 $work=Join-Path $Output 'source';$dependencies=Join-Path $Output 'dependencies';$toolsDir=Join-Path $Output 'tools'
 foreach($dir in @($Output,$work,$dependencies,$toolsDir)) {New-Item -ItemType Directory -Force -Path $dir | Out-Null}
+$releasePayload=''
+if($Channel -eq 'Release') {
+    if(!$SignTool -or !$Evidence -or !$PublisherThumbprint){throw 'Release requires SignTool, exact-package acceptance evidence and publisher certificate identity'}
+    $releaseRoot=Join-Path $Output ('release-payload-'+[Guid]::NewGuid().ToString('N'))
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($Archive,$releaseRoot)
+    $releasePayload=Join-Path $releaseRoot 'sonicanvas-windows-x64'
+    & (Join-Path $PSScriptRoot 'assert-release.ps1') -Directory $releasePayload -SignTool $SignTool -Evidence $Evidence -PublisherThumbprint $PublisherThumbprint
+}
 function Download([string]$Url,[string]$Path) {
     if(!(Test-Path -LiteralPath $Path)) {
         Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile ($Path+'.download') -TimeoutSec 240
@@ -37,12 +50,14 @@ foreach($name in $urls.Keys) {
     if($name -eq 'vc_redist.x64.exe') {$metadata[$name].minimumDllVersion=('{0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart)}
 }
 $metadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dependencies 'prerequisites.json') -Encoding UTF8
-foreach($name in @('setup.iss','install.ps1','manage.ps1','ChineseSimplified.isl','Inno-Setup-LICENSE.txt')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $work -Force}
+foreach($name in @('setup.iss','release.iss','release-install.ps1','install.ps1','manage.ps1','ChineseSimplified.isl','Inno-Setup-LICENSE.txt')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $work -Force}
 # PowerShell 5 and Inno Setup must both decode Chinese strings as UTF-8.
 $utf8=[Text.UTF8Encoding]::new($true)
-foreach($name in @('setup.iss','install.ps1','manage.ps1','ChineseSimplified.isl')) {
+foreach($name in @('setup.iss','release.iss','release-install.ps1','install.ps1','manage.ps1','ChineseSimplified.isl')) {
     $file=Join-Path $work $name;[IO.File]::WriteAllText($file,[IO.File]::ReadAllText($file),$utf8)
 }
+$setupBaseName=if($Channel -eq 'Release'){'Sonicanvas-Setup-x64'}elseif($source.setupBaseName){$source.setupBaseName}else{'Sonicanvas-Windows-Preview-5-Setup-x64'}
+if($setupBaseName -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid installer filename'}
 @"
 #define AppVersion "$($source.version)"
 #define InstallVersion "$($source.version)-$($source.appCommit.Substring(0,12))"
@@ -51,12 +66,21 @@ foreach($name in @('setup.iss','install.ps1','manage.ps1','ChineseSimplified.isl
 #define PrerequisitePath "$dependencies"
 #define OutputPath "$Output"
 #define LicensePath "$(Join-Path $repo 'LICENSE')"
+#define SetupBaseName "$setupBaseName"
+#define ReleasePayload "$releasePayload"
 "@ | Set-Content -LiteralPath (Join-Path $work 'generated.iss') -Encoding UTF8
-& $compiler (Join-Path $work 'setup.iss')
+$recipe=if($Channel -eq 'Release'){'release.iss'}else{'setup.iss'}
+& $compiler (Join-Path $work $recipe)
 if($LASTEXITCODE -ne 0) {throw "Installer compilation failed: $LASTEXITCODE"}
-$exe=Join-Path $Output 'Sonicanvas-Windows-Preview-5-Setup-x64.exe'
+$exe=Join-Path $Output ($setupBaseName+'.exe')
+if($Channel -eq 'Release') {
+    & $SignTool sign /fd SHA256 /s My /sha1 $PublisherThumbprint /tr $TimestampUrl /td SHA256 $exe
+    if($LASTEXITCODE -ne 0){throw 'Release installer signing failed'}
+    $sig=Get-AuthenticodeSignature -LiteralPath $exe
+    if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $PublisherThumbprint -or !$sig.TimeStamperCertificate){throw 'Release installer signature verification failed'}
+}
 $hash=(Get-FileHash $exe).Hash.ToLower()
 ($hash+'  '+[IO.Path]::GetFileName($exe)) | Set-Content ($exe+'.sha256') -Encoding ASCII
-@{installer=[IO.Path]::GetFileName($exe);bytes=(Get-Item $exe).Length;sha256=$hash;installerSourceCommit=(& git -C $repo rev-parse HEAD);payload=$source;dependencies=$metadata;codeSigned=$false;driverAutomaticallyInstalled=$false} |
+@{installer=[IO.Path]::GetFileName($exe);bytes=(Get-Item $exe).Length;sha256=$hash;installerSourceCommit=(& git -C $repo rev-parse HEAD);payload=$source;dependencies=$metadata;minimumBuild=19045;channel=$Channel;codeSigned=($Channel -eq 'Release');driverAutomaticallyInstalled=($Channel -eq 'Release')} |
     ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Output 'SETUP-BUILD-INFO.json') -Encoding UTF8
 Get-Content -LiteralPath (Join-Path $Output 'SETUP-BUILD-INFO.json')

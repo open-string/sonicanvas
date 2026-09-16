@@ -26,14 +26,14 @@ $cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Sonicanvas Dr
 try {
     & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint "$package\SonicanvasAudio.sys"
     if($LASTEXITCODE -ne 0) { throw 'Driver image test signing failed' }
-    & $inf2cat "/driver:$package" /os:10_NI_X64,10_GE_X64 /uselocaltime
+    & $inf2cat "/driver:$package" /os:10_VB_X64,10_CO_X64,10_NI_X64,10_GE_X64 /uselocaltime
     if($LASTEXITCODE -ne 0) { throw 'INF/catalog validation failed' }
     & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint "$package\SonicanvasAudio.cat"
     if($LASTEXITCODE -ne 0) { throw 'Catalog test signing failed' }
     Export-Certificate -Cert $cert -FilePath "$package\SonicanvasDriverTest.cer" | Out-Null
     $info=[ordered]@{
         sourceCommit=(& git -C $root rev-parse HEAD)
-        version='0.4.0.0';minChannels=1;maxChannels=64;maxCards=16;signing='Self-signed TEST ONLY';certificateThumbprint=$cert.Thumbprint
+        version='0.5.0.0';minimumBuild=19045;minChannels=1;maxChannels=64;maxCards=16;signing='Self-signed TEST ONLY';certificateThumbprint=$cert.Thumbprint
         certificateExpires=$cert.NotAfter.ToUniversalTime().ToString('o')
         wdk='10.0.26100.6584';sdk='10.0.26100.6584'
         hardwareValidated=$false;driverVerifierValidated=$false;hvciValidated=$false
