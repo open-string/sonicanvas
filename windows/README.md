@@ -1,10 +1,12 @@
 # Windows 开发入口
 
-状态日期：2026-09-15；开发分支：`codex/windows-migration`。
+状态日期：2026-09-16；开发分支：`codex/windows-preview-5`。
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。Windows 使用 **Sonicanvas 自有虚拟声卡驱动**。完整路线、排期和验收标准见 [迁移方案](../docs/windows-migration-plan.zh.md)。
 
-## Windows Preview 5
+## Windows Preview 6
+
+本轮新增 Win10 目标、实际取音能力探测、受保护的设备管理服务和正式签名构建入口；详见 [正式版推进说明](../docs/windows-release-readiness.zh.md)。
 
 当前功能和验收步骤见 [测试指南](WINDOWS-TEST-GUIDE.md)；[Preview 4 验证记录](../docs/windows-preview-4-validation.zh.md)仅保留历史构建证据。Preview 5 增加 SysEx、系统服务虚拟 MIDI、插件进程隔离、LV2 资源状态、AU 替换、设备管理、长录音、休眠、托盘、完整 CLI 和安装更新。
 
@@ -33,7 +35,7 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe --driver-package build/windows-driver-test/driver
 ```
 
-输出 `build/windows-preview/sonicanvas-windows-preview.5-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
+输出 `build/windows-preview/sonicanvas-windows-preview.6-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 
@@ -66,7 +68,7 @@ windows/
 
 ## 在 Windows 编译用户态程序
 
-首个产品目标是 Windows 11 x64。安装 Visual Studio 2022 的“使用 C++ 的桌面开发”、Windows SDK、CMake 3.24+；测试脚本另需 Python 3。在仓库根目录的 Developer PowerShell 执行：
+当前目标为 Windows 10 22H2 x64（19045）与 Windows 11 x64。安装 Visual Studio 2022 的“使用 C++ 的桌面开发”、Windows SDK、CMake 3.24+；测试脚本另需 Python 3。在仓库根目录的 Developer PowerShell 执行：
 
 ```powershell
 cmake -S windows -B build/windows-x64 -A x64
@@ -77,7 +79,7 @@ python windows/tests/cli_smoke.py build/windows-x64/Release/sc-audio-win.exe
 
 每一步成功后再执行下一步。用户态程序不需要 WDK，也不会安装驱动。MSVC 原生目标使用静态 CRT；桌面预览包附带 .NET 运行时，WebView2 Evergreen Runtime 由系统提供。
 
-进程捕获依赖 [微软 Application Loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)，官方示例要求系统 build 20348 或更高。此处选择 Windows 11 作为验证基线，暂不承诺 Windows 10 常见桌面版本。
+进程捕获依赖 [微软 Application Loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)，官方示例要求系统 build 20348 或更高。Preview 6 使用实际 activation、初始化和启动探测，并将安装与驱动目标降至 Win10 22H2。Win10 与 Win11 仍需分别运行真实双应用隔离验收，不能仅用示例 build 数字判定支持。
 
 ## 手工音频验证
 
@@ -139,4 +141,4 @@ cmake --build build/windows-x64-cross
 
 多实例与 1–64 声道端点、统一时钟、DMA/通知、INF 与显式安装工具已写入项目。请按 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)在独立 Windows x64 测试环境验证真实 Render → Capture 转送、多客户端、停止重启、睡眠、Verifier 和 HVCI；并继续推进正式签名。
 
-MIDI 硬件/热插拔、实际第三方插件、原声接管、多声卡传音及长时间漂移需实机覆盖；虚拟 MIDI 输出、系统默认设备管理、长录音分段与安装升级仍待完成。测试包交付不代表完整目标已经完成。
+MIDI 硬件/热插拔、实际第三方插件、原声接管、多声卡传音及长时间漂移需实机覆盖；虚拟 MIDI 输出、系统默认设备管理、长录音分段与安装升级已实现，其中 Windows MIDI Services 虚拟输出需要受支持的 Win11 系统；普通 Win10 可使用硬件 MIDI、软件键盘、音序器和插件。测试包交付不代表完整目标已经完成。

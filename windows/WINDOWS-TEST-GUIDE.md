@@ -1,14 +1,26 @@
-# Sonicanvas Windows Preview 5 测试说明
+# Sonicanvas Windows Preview 6 测试说明
 
 ## 启动
 
-1. 使用 **Windows 11 x64**，将 ZIP 完整解压到一个普通文件夹。
+1. 使用 **Windows 10 22H2 x64（build 19045）或 Windows 11 x64**，将 ZIP 完整解压到一个普通文件夹。
 2. 双击 `Sonicanvas.exe`。包内包含 .NET 运行时，不需要安装开发工具。
 3. 如窗口提示缺少 WebView2，请安装 [微软 WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，然后重新启动。
 
 这是 Windows 音频预览构建，包含可独立测试的用户态应用和可选的内核驱动实验包。请按下面的步骤验证你的设备；编译与离线信号测试不代表已经验证你的声卡、权限或驱动环境。构建来源和验证环境记录在 `BUILD-INFO.json`。
 
 配置、录音与日志保存在 `%LOCALAPPDATA%\Sonicanvas.WindowsPreview`。关闭窗口会隐藏到托盘，音频继续运行。双击托盘图标恢复窗口；从托盘菜单或“文件 → 退出”结束应用，完成 WAV 文件头并恢复接管路由。再次打开会恢复配置。普通运行无需管理员权限。
+
+## Win10 兼容性和设备管理服务
+
+本版将安装器和驱动目标同步调整为 build 19045。先在“帮助 → Windows 兼容性检查”中查看实际进程音频接口探测结果；`supported` 表示接口启动成功，仍需下面的双应用录音测试确认真实声音与隔离。错误会保留 HRESULT，可从“保存诊断报告”导出。
+
+设备管理服务用于正式版的一次安装授权、日常普通用户操作。预览包需要先按驱动指南准备测试环境，然后在退出 Sonicanvas 后以管理员运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\Install-DeviceManager.ps1 -Source "$PWD" -AllowTestSignedDriver
+```
+
+成功后重新打开应用，虚拟声卡由服务管理。“帮助 → 修复虚拟声卡”会暂停当前路由并尝试修复自有设备；请先停止录音。服务安装脚本不会自动配置测试签名或安全启动。正式安装包接入微软签名驱动后统一安装该服务，具体发布条件见 [正式版推进说明](../docs/windows-release-readiness.zh.md)。Windows Server CI 不替代 Win10/Win11 的实际声卡验收。
 
 ## 建议按顺序测试
 
@@ -66,9 +78,9 @@ CLAP 和 VST3 使用原生 Windows 编辑器；LV2 仅支持 Windows UI，GTK/X1
 
 ### 7. 动态自研虚拟声卡（独立测试环境）
 
-按 `driver/WINDOWS-DRIVER-TEST.txt` 准备并安装本包 **0.4.0.0** 驱动。旧 0.3 固定双声道驱动需要更新。
+按 `driver/WINDOWS-DRIVER-TEST.txt` 准备并安装本包 **0.5.0.0** 驱动。旧版本驱动需要更新。
 
-- 在“添加 → 虚拟声卡”创建一张 2 声道卡，再创建一张 8 声道卡；每次创建应出现系统 UAC。上限为 16 张卡，每卡 1–64 声道，48 kHz PCM16。
+- 在“添加 → 虚拟声卡”创建一张 2 声道卡，再创建一张 8 声道卡；已安装设备管理服务时无需再次 UAC；仅安装旧式驱动而未安装服务时仍会请求 UAC。上限为 16 张卡，每卡 1–64 声道，48 kHz PCM16。
 - 将混音连接声卡左侧播放端，在 OBS/其他录音软件选择对应的 Sonicanvas Microphone。右侧是该卡的采集端；没有新数据时应静音。
 - 分别向两张卡发送不同素材，检查它们是否串音。再用两个录音客户端同时读取同一卡，检查内容完整。
 - 修改卡名和声道数，确认系统真实设备以及画布端口都更新。修改会暂停当前图、重启设备，再恢复图；正在使用该设备的外部软件可能需要重新选择设备。
@@ -79,7 +91,7 @@ CLAP 和 VST3 使用原生 Windows 编辑器；LV2 仅支持 Windows UI，GTK/X1
 ### 8. 原声接管与恢复
 
 1. 先完成复制模式的应用录音测试，并确认驱动正常加载。
-2. 在应用卡片关闭“原声”。首次使用会创建专用的 **Sonicanvas App Capture** 自有虚拟声卡并请求 UAC。
+2. 在应用卡片关闭“原声”。首次使用会创建专用的 **Sonicanvas App Capture** 自有虚拟声卡；已安装设备管理服务时无需再次 UAC。
 3. 应用的输出改到专用入口，Sonicanvas 仍按进程树采集它。将应用节点经过明显的增益/滤波接到物理耳机；应只听到处理后的结果，不能同时听到未经处理的原声。
 4. 同时运行另一个应用，确认它的默认输出未变化。不要将专用 App Capture 卡放进该图作为输出，以免反馈。
 5. 重新打开“原声”、停用/切换配置或正常退出 Sonicanvas，检查应用回到原来的输出。

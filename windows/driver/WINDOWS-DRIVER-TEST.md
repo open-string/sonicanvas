@@ -1,6 +1,6 @@
 # Sonicanvas 自研 Windows 驱动：测试机验收
 
-这是一份内核驱动实验包，包含 Sonicanvas 自有 WaveRT 实现和 PCM 转送代码。它不是 VB-CABLE，也不是播放测试正弦波的 SysVAD 示例。每张卡的端点为 **Sonicanvas Send**（播放）和 **Sonicanvas Microphone**（录音），格式为 48 kHz、1–64 声道、PCM16。0.4.0.0 支持最多 16 个独立实例，默认创建双声道卡。
+这是一份内核驱动实验包，包含 Sonicanvas 自有 WaveRT 实现和 PCM 转送代码。它不是 VB-CABLE，也不是播放测试正弦波的 SysVAD 示例。每张卡的端点为 **Sonicanvas Send**（播放）和 **Sonicanvas Microphone**（录音），格式为 48 kHz、1–64 声道、PCM16。0.5.0.0 支持最多 16 个独立实例，默认创建双声道卡。
 
 ## 使用条件与证据边界
 
