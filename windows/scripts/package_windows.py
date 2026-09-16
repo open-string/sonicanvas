@@ -12,6 +12,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--dotnet', default='dotnet')
 p.add_argument('--native', required=True)
 p.add_argument('--driver-package', help='Matching test-signed driver folder from the same source commit')
+p.add_argument('--without-midi-service', action='store_true', help='Skip the virtual MIDI system service (needs the Windows SDK for CsWinRT projections)')
 p.add_argument('--out', default='build/windows-preview')
 a = p.parse_args()
 root = Path(__file__).resolve().parents[2]
@@ -31,15 +32,23 @@ marker.write_text('generated preview build\n')
 for project in ['control', 'shell', 'cli']:
     subprocess.run([a.dotnet, 'publish', str(root / 'windows' / project), '-c', 'Release', '-r', 'win-x64',
                     '--self-contained', 'true', '-o', str(folder), '-p:DebugType=None', '-v:q'], check=True)
-subprocess.run(['python', str(root / 'windows/scripts/prepare-midi-sdk.py')], check=True)
-subprocess.run([a.dotnet, 'publish', str(root / 'windows/midi-service'), '-c', 'Release', '-r', 'win-x64',
-                '--self-contained', 'true', '-o', str(folder / 'midi-service'), '-p:DebugType=None', '-v:q'], check=True)
+if not a.without_midi_service:
+    subprocess.run(['python', str(root / 'windows/scripts/prepare-midi-sdk.py')], check=True)
+    subprocess.run([a.dotnet, 'publish', str(root / 'windows/midi-service'), '-c', 'Release', '-r', 'win-x64',
+                    '--self-contained', 'true', '-o', str(folder / 'midi-service'), '-p:DebugType=None', '-v:q'], check=True)
 # SDK debug symbols are build-only, not a runtime dependency.
-for pdb in (folder / 'midi-service').rglob('*.pdb'): pdb.unlink()
+for pdb in (folder / 'midi-service').rglob('*.pdb') if (folder / 'midi-service').is_dir() else []: pdb.unlink()
 shutil.copy2(native, folder / 'sc-audio-win.exe')
 setup = native.with_name('sc-driver-setup.exe')
 assert setup.is_file(), setup
 shutil.copy2(setup, folder / setup.name)
+# MinGW/GCC static binaries ship with a full symbol table; stripping the
+# packaged copies roughly halves them without affecting crash diagnostics,
+# which go through Windows Error Reporting rather than embedded symbols.
+strip = shutil.which('strip')
+if strip:
+    for exe in ['sc-audio-win.exe', setup.name]:
+        subprocess.run([strip, str(folder / exe)], check=True)
 driver_info = None
 if a.driver_package:
     driver = Path(a.driver_package).resolve()
