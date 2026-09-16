@@ -87,6 +87,6 @@ if($Channel -eq 'Release') {
 }
 $hash=(Get-FileHash $exe).Hash.ToLower()
 ($hash+'  '+[IO.Path]::GetFileName($exe)) | Set-Content ($exe+'.sha256') -Encoding ASCII
-@{installer=[IO.Path]::GetFileName($exe);bytes=(Get-Item $exe).Length;sha256=$hash;installerSourceCommit=(& git -C $repo rev-parse HEAD);payload=$source;dependencies=$metadata;minimumBuild=19045;channel=$Channel;codeSigned=($Channel -eq 'Release');driverAutomaticallyInstalled=($Channel -eq 'Release')} |
+@{installer=[IO.Path]::GetFileName($exe);bytes=(Get-Item $exe).Length;sha256=$hash;installerSourceCommit=(& git -C $repo rev-parse HEAD);payload=$source;dependencies=$metadata;minimumBuild=19045;channel=$Channel;codeSigned=($Channel -eq 'Release');driverAutomaticallyInstalled=$false;officialVBCableInstallerOffered=$true} |
     ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Output 'SETUP-BUILD-INFO.json') -Encoding UTF8
 Get-Content -LiteralPath (Join-Path $Output 'SETUP-BUILD-INFO.json')

@@ -88,7 +88,7 @@ internal sealed partial class StudioWindow
         await SmokeWait(async()=>await browser.ExecuteScriptAsync("!document.querySelector('[data-action=\"seq-play\"]')?.classList.contains('toggled')")=="true","Sequencer stop failed");
         await SmokeClick("[data-action='open-add']");
         await SmokeClick("[data-action='add-tab'][data-tab='vcard']");
-        await SmokeWait(async()=>await browser.ExecuteScriptAsync("document.querySelectorAll('.vd-create .vd-ch option').length === 64")=="true","First virtual card creation and 1..64 channel choices are not available");
+        await SmokeWait(async()=>await browser.ExecuteScriptAsync("Boolean(document.querySelector('.vd-vbcable')) && !document.querySelector('.vd-create') && document.querySelectorAll('.vd-vbcable a').length === 2")=="true","VB-CABLE provider panel or licensing links missing; dynamic device controls must be absent");
         await using(var picture=File.Create(Path.Combine(smokeOutput!,"virtual-card-create.png")))
             await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,picture);
         // Inspect the creation form only. The CI never presses Create or installs a driver.

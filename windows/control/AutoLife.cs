@@ -6,7 +6,7 @@ public sealed partial class RoutingEngine
 {
     // Reconcile one discovery snapshot as a single durable mutation. Never
     // auto-connect streams; pins, wiring and recent manual deletion win.
-    public JsonNode ReconcileActivity(JsonObject physical,JsonArray apps,long? timestamp=null)=>Mutate(s=>
+    public JsonNode ReconcileActivity(JsonObject physical,JsonArray apps,long? timestamp=null,string? reservedCardUid=null)=>Mutate(s=>
     {
         long now=timestamp ?? J.Now();
         var desired=new Dictionary<string,JsonObject>();
@@ -15,6 +15,7 @@ public sealed partial class RoutingEngine
         void Offer(JsonObject spec) {var node=Model.Node(spec);desired.TryAdd(Model.NodeKey(node),spec);}
         void Endpoint(string id,bool input)
         {
+            if(reservedCardUid is not null && physical[input ? "inputs" : "outputs"].Array().OfType<JsonObject>().Any(d=>d["id"].Text()==id && d["cardUid"].Text()==reservedCardUid))return;
             var card=cards.FirstOrDefault(c=>c[input ? "captureEndpointId" : "renderEndpointId"].Text()==id);
             if(card is not null) {Offer(new() { ["kind"]="soundcard",["device"]=card.Copy(),["channels"]=card["channels"].Copy(),["x"]=780 });return;}
             var device=physical[input ? "inputs" : "outputs"].Array().OfType<JsonObject>().FirstOrDefault(d=>d["id"].Text()==id);

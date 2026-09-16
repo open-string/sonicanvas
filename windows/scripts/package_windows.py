@@ -10,11 +10,11 @@ import sys
 import tempfile
 import zipfile
 from package_layout import merge_runtime, remove_api_docs
+from package_vbcable import package_vbcable
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--dotnet', default='dotnet')
 p.add_argument('--native', required=True)
-p.add_argument('--driver-package', help='Matching test-signed driver folder from the same source commit')
 p.add_argument('--out', default='build/windows-preview')
 a = p.parse_args()
 root = Path(__file__).resolve().parents[2]
@@ -45,20 +45,7 @@ with tempfile.TemporaryDirectory(prefix='midi-publish-', dir=base) as staging:
 layout['removedApiDocumentation'] = remove_api_docs(folder)
 (folder / 'PACKAGING-REPORT.json').write_text(json.dumps(layout, indent=2) + '\n')
 shutil.copy2(native, folder / 'sc-audio-win.exe')
-setup = native.with_name('sc-driver-setup.exe')
-assert setup.is_file(), setup
-shutil.copy2(setup, folder / setup.name)
-driver_info = None
-if a.driver_package:
-    driver = Path(a.driver_package).resolve()
-    driver_info = json.loads((driver / 'DRIVER-BUILD-INFO.json').read_text(encoding='utf-8-sig'))
-    assert driver_info['sourceCommit'] == subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(), 'Driver and app source commits differ'
-    for name in ['SonicanvasAudio.sys', 'SonicanvasAudio.inf', 'SonicanvasAudio.cat', 'SonicanvasDriverTest.cer']:
-        assert (driver / name).is_file(), name
-    hashes = json.loads((driver / 'SHA256SUMS.json').read_text(encoding='utf-8-sig'))
-    for name, digest in hashes.items():
-        assert Path(name).name == name and hashlib.sha256((driver / name).read_bytes()).hexdigest() == digest, name
-    shutil.copytree(driver, folder / 'driver')
+cable_info = package_vbcable(root, folder / 'vbcable')
 test_dir = folder / 'tests'
 test_dir.mkdir()
 shutil.copy2(root / 'windows/tests/validate_cable.py', test_dir / 'validate_cable.py')
@@ -90,20 +77,21 @@ for name, version in [('microsoft.web.webview2', '1.0.4191.47'), ('microsoft.win
     if not found:
         raise SystemExit(f'Missing distribution license: {directory}')
 info = {
-    'version': '1.1.0-windows-preview.7', 'architecture': 'x64', 'minimumWindowsBuild': 19045,
+    'version': '1.1.0-windows-preview.8', 'architecture': 'x64', 'minimumWindowsBuild': 19045,
     'runtimeLayout': layout['layout'],
     'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
     'sourceDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=root, text=True).strip()),
     'buildHost': platform.system(), 'dotnetSdk': subprocess.check_output([a.dotnet, '--version'], text=True).strip(),
     'nativeBuild': 'Windows host build' if platform.system() == 'Windows' else 'LLVM-MinGW cross build',
-    'windowsHardwareValidated': False, 'installableVirtualDriverIncluded': bool(driver_info),
-    'driverSigning': driver_info['signing'] if driver_info else None,
+    'windowsHardwareValidated': False, 'installableVirtualDriverIncluded': True,
+    'driverSigning': 'VB-Audio official distribution (Microsoft-signed Windows 10 driver)',
+    'virtualAudioProvider': 'vb-cable', 'vbCablePackage': cable_info,
     'driverAutomaticallyInstalled': False,
-    'externalCableDependency': False,
+    'externalCableDependency': True,
     'validationNote': 'See CI logs and WINDOWS-TEST-GUIDE.md; compilation and offline tests do not verify WASAPI devices or the desktop UI.',
 }
 (folder / 'BUILD-INFO.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
-required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe', 'sc-driver-setup.exe', 'sonicanvas-cli.exe',
+required = ['Sonicanvas.exe', 'Sonicanvas.dll', 'sonicanvasd.exe', 'sonicanvasd.dll', 'sc-audio-win.exe', 'sonicanvas-cli.exe',
             'coreclr.dll', 'hostfxr.dll', 'System.Windows.Forms.dll', 'Microsoft.AspNetCore.dll', 'WebView2Loader.dll', 'web/index.html',
             'sc-midi-service.exe', 'sc-midi-service.dll', 'Microsoft.Windows.SDK.NET.dll', 'Windows.Devices.Midi2.dll']
 for relative in required:
@@ -116,7 +104,7 @@ for file in sorted(folder.rglob('*')):
     if file.is_file():
         manifest[file.relative_to(folder).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
 (folder / 'SHA256SUMS.json').write_text(json.dumps(manifest, indent=2) + '\n')
-archive = base / 'sonicanvas-windows-preview.7-x64.zip'
+archive = base / 'sonicanvas-windows-preview.8-x64.zip'
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     for file in sorted(folder.rglob('*')):
         if file.is_file():

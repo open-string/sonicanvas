@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const { setLang, t } = await import('../web/i18n.js');
+const { setLang, setPlatform, t } = await import('../web/i18n.js');
 
 test('i18n: zh/en 词典键集合相等（对称性守住 —— 缺翻即在界面漏字）', async () => {
   const src = readFileSync(join(HERE, '..', 'web', 'i18n.js'), 'utf8');
@@ -37,9 +37,13 @@ test('i18n: app.js 用到的每个键在两语言都可解析（t 不回退到 k
   // 动态拼接（t('settings.' + th)）静态提取只能拿到前缀 —— 忽略以 '.' 结尾的片段
   const used = [...app.matchAll(/\bt\('([a-zA-Z][\w.]*)'/g)].map((m) => m[1]).filter((k) => !k.endsWith('.'));
   const missing = [];
-  for (const lang of ['zh', 'en']) {
-    setLang(lang);
-    for (const k of new Set(used)) if (t(k) === k) missing.push(`${lang}:${k}`);
+  for (const platform of ['macos', 'windows']) for (const lang of ['zh', 'en']) {
+    setPlatform(platform); setLang(lang);
+    for (const k of new Set(used)) {
+      if (platform === 'macos' && k.startsWith('windows.')) continue;
+      if (t(k) === k) missing.push(`${platform}:${lang}:${k}`);
+    }
   }
+  setPlatform('macos');
   assert.deepEqual(missing, []);
 });

@@ -37,7 +37,5 @@ try {
         elseif($process.ExitCode -ne 0 -and !($name -eq 'vc_redist.x64.exe' -and $process.ExitCode -eq 1638)){throw "Runtime installation failed: $name ($($process.ExitCode))"}
     }
     if(!$reboot -and (!(Has-WebView) -or !(Has-VC ([version]$metadata.'vc_redist.x64.exe'.minimumDllVersion)))){throw 'Required runtime is still missing after installation'}
-    $result=& (Join-Path $Source 'installer\Install-DeviceManager.ps1') -Source $Source | Out-String | ConvertFrom-Json
-    if(!$result.installed -or !$result.service.running){throw 'Device manager did not start'}
-    if($result.rebootRequired -or $reboot){exit 3010}
+    if($reboot){exit 3010}
 } catch {Write-Host ($_ | Out-String);exit 1} finally {Stop-Transcript | Out-Null}

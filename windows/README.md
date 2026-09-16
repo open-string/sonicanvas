@@ -27,17 +27,17 @@ Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语
 | 时钟与接管 | 每流自适应重采样；专用自有声卡接管应用、持久化恢复日志与退出守护 | ±750 ppm 模拟与恢复事务测试；实际设备/应用待测 |
 | 自有驱动 | 统一时钟、WaveRT 多实例、1–64 声道、DMA 转送、界面创建/改名/改声道/删除、测试签名包 | 核心算法通过；驱动装载与真实音频待独立 Windows 测试 |
 
-**已实现自有 WaveRT 驱动并加入独立测试签名包的构建流程**，实际可用性仍以 Windows 装载和传音验收为准。完整 CI 包的 `driver/` 目录提供内核实验材料，普通启动不安装驱动；详见 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)。没有 VB-CABLE 依赖。Preview 4 新增 WinMM MIDI 输入/输出、键盘/音序器、CLAP/VST3/LV2 宿主、动态声卡、应用输出接管和自适应设备时钟桥接。范围和使用步骤见测试指南；硬件相关能力仍需 Windows 实机验收。
+Windows 虚拟音频现已切换为 VB-CABLE，原自研驱动保留到独立项目。详见 [用户流程、许可和能力边界](vbcable/README.zh.md)。无需驱动测试签名环境。VB-CABLE 不支持由 Sonicanvas 动态创建系统声卡。
 
-### 生成测试包
+## 打包
 
-先编译用户态和 [自有驱动测试包](driver/README.md)，再执行（省略 `--driver-package` 可只打包用户态）：
+先编译 Windows 用户态核心，再在 Windows 执行：
 
 ```powershell
-python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe --driver-package build/windows-driver-test/driver
+python windows/scripts/package_windows.py --native build/windows-x64/Release/sc-audio-win.exe
 ```
 
-输出 `build/windows-preview/sonicanvas-windows-preview.7-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
+输出 `build/windows-preview/sonicanvas-windows-preview.8-x64.zip`。脚本编译并打包自包含 .NET 应用，收集许可文件，逐文件校验 ZIP；已有输出必须带有脚本生成的标记才允许重建。不会打包用户配置、日志或录音。`BUILD-INFO.json` 明确记录构建机器，交叉编译不能作为 Windows 真机证据。
 
 ### 编译和检查控制面
 
@@ -60,9 +60,8 @@ dotnet windows/control/bin/Debug/net10.0/sonicanvasd.dll --home build/windows-co
 windows/
   audio/                 WASAPI CLI、COM 资源管理、写盘队列、WAV
   include/sonicanvas/     用户态公共头文件
-  driver/include/         自有、可脱离操作系统测试的 PCM 转送核心
-  driver/wdk/             自有 WaveRT miniport、流、INF 及 WDK 工程
-  driver/reference.lock.json  微软参考文件的提交与 SHA-256
+  vbcable/                官方基础版锁定来源、许可和安装入口
+  include/sonicanvas/      用户态通用音频算法与虚拟端点识别
   tests/                 传输、WAV、CLI 参数验证
   scripts/               驱动参考下载与 WDK 构建入口
   cmake/                 可选的交叉编译工具链配置
@@ -139,8 +138,9 @@ cmake --build build/windows-x64-cross
 
 对应归档 `llvm-mingw-20260908-ucrt-macos-universal.tar.xz` 的 SHA-256 为 `d1dc5d1ecf3a3ced5ed5544c72f1acd0c8e84eb3024d520ecc6b143eec62a149`。交叉编译只检查 Windows API 声明、目标代码和链接，不会运行 EXE 或编译 WDK 项目。SDK 未带进程回环参数头时，使用单独文件中的公开 ABI 声明，并检查结构大小和偏移。
 
-## 自有驱动的下一步
+## 独立自研驱动
 
-多实例与 1–64 声道端点、统一时钟、DMA/通知、INF 与显式安装工具已写入项目。请按 [驱动测试说明](driver/WINDOWS-DRIVER-TEST.md)在独立 Windows x64 测试环境验证真实 Render → Capture 转送、多客户端、停止重启、睡眠、Verifier 和 HVCI；并继续推进正式签名。
+`sonicanvas-windows-driver` 项目保留了原实现、WDK 与测试签名工具和独立 CI。
+主应用发布不再等待自研驱动签名。其研发、真实装载和多实例验收在独立项目推进。
 
 MIDI 硬件/热插拔、实际第三方插件、原声接管、多声卡传音及长时间漂移需实机覆盖；虚拟 MIDI 输出、系统默认设备管理、长录音分段与安装升级已实现，其中 Windows MIDI Services 虚拟输出需要受支持的 Win11 系统；普通 Win10 可使用硬件 MIDI、软件键盘、音序器和插件。测试包交付不代表完整目标已经完成。

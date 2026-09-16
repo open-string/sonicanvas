@@ -52,7 +52,7 @@ var builder=WebApplication.CreateBuilder();
 builder.Logging.AddFilter("Microsoft.AspNetCore",LogLevel.Warning);
 builder.WebHost.ConfigureKestrel(k=> { k.Listen(IPAddress.Loopback,port);k.Limits.MaxRequestBodySize=16*1024*1024; });
 var app=builder.Build();
-string appVersion="1.1.0-windows-preview.7";
+string appVersion="1.1.0-windows-preview.8";
 try {
     string buildInfo=Path.Combine(AppContext.BaseDirectory,"BUILD-INFO.json");
     if(File.Exists(buildInfo) && JsonNode.Parse(File.ReadAllText(buildInfo))?["version"].Text() is {Length:>0} packagedVersion)appVersion=packagedVersion;

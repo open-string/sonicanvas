@@ -48,24 +48,26 @@ public sealed class AppTakeover : IDisposable
     {
         var desired=profile?["nodes"].Array().OfType<JsonObject>().Where(n=>n["kind"].Text()=="application" && n["ref"]?["muteOriginal"].Flag()==true).ToArray() ?? [];
         var card=physical["cards"].Array().OfType<JsonObject>().FirstOrDefault(c=>c["uid"].Text()==CardUid);
+        bool conflict=card is not null && CablePolicy.Conflict(card,profile is null ? [] : [profile],physical);
         string? owned=card?["renderEndpointId"].Text() is {} endpoint ? @"\\?\SWD#MMDEVAPI#"+endpoint+"#{e6327cad-dcec-4949-ae8a-991e976a79d2}" : null;
         foreach(var lease in journal["leases"].Array().OfType<JsonObject>().ToArray())
         {
-            bool keep=lease["profileId"].Text()==profile?["id"].Text() && desired.Any(n=>n["id"].Text()==lease["nodeId"].Text() && n["ref"]?["executablePath"].Text()==lease["identity"]?["executablePath"].Text()) && lease["ownedEndpoint"].Text()==owned;
+            bool keep=!conflict && lease["profileId"].Text()==profile?["id"].Text() && desired.Any(n=>n["id"].Text()==lease["nodeId"].Text() && n["ref"]?["executablePath"].Text()==lease["identity"]?["executablePath"].Text()) && lease["ownedEndpoint"].Text()==owned;
             if(!keep && await Restore(lease)){journal["leases"].Array().Remove(lease);Save();}
         }
         foreach(var node in desired)
         {
             var reference=node["ref"].Object();reference["takeoverReady"]=false;
-            if(owned is null){reference["takeoverError"]="Create the dedicated Sonicanvas app capture card by switching original sound off in the application card";continue;}
-            if(profile!["nodes"].Array().OfType<JsonObject>().Any(n=>n["kind"].Text()=="device" && n["ref"]?["id"].Text()==card!["renderEndpointId"].Text() || n["kind"].Text()=="soundcard" && n["ref"]?["uid"].Text()==CardUid)) {reference["takeoverError"]="The dedicated app capture card cannot also be a graph output";continue;}
+            if(owned is null){reference["takeoverError"]="Install VB-CABLE, restart Windows, then switch original sound off to reserve an unused cable";continue;}
+            if(conflict){reference["takeoverError"]="The takeover cable is now used by the canvas or Windows defaults. Original routes were restored. Use a separate cable, then switch original sound on and off.";continue;}
+            reference.Remove("takeoverError");
             try
             {
                 var current=(await call("app.route.get",new() { ["identity"]=reference.Copy() })).Object();
-                var lease=journal["leases"].Array().OfType<JsonObject>().FirstOrDefault(x=>x["profileId"].Text()==profile["id"].Text() && x["nodeId"].Text()==node["id"].Text());
+                var lease=journal["leases"].Array().OfType<JsonObject>().FirstOrDefault(x=>x["profileId"].Text()==profile!["id"].Text() && x["nodeId"].Text()==node["id"].Text());
                 if(lease is null)
                 {
-                    lease=new() { ["profileId"]=profile["id"].Copy(),["nodeId"]=node["id"].Copy(),["identity"]=current["identity"].Copy(),["ownedEndpoint"]=owned,["previous"]=current["endpoints"].Copy() };
+                    lease=new() { ["profileId"]=profile!["id"].Copy(),["nodeId"]=node["id"].Copy(),["identity"]=current["identity"].Copy(),["ownedEndpoint"]=owned,["previous"]=current["endpoints"].Copy() };
                     journal["leases"].Array().Add(lease);Save();
                     await call("app.route.set",new() { ["identity"]=current["identity"].Copy(),["expected"]=current["endpoints"].Copy(),["endpoints"]=new JsonArray(owned,owned,owned) });
                 }

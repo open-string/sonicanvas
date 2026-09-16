@@ -1,5 +1,7 @@
 # Windows 正式版推进与 Win10 兼容
 
+> 2026-09-16 更新：Windows 主应用已切换 VB-CABLE，自研驱动和下述 WHCP 研发材料独立保留。现行主应用发布条件见 [VB-CABLE 集成说明](../windows/vbcable/README.zh.md)。以下记录描述切换前方案。
+
 更新：2026-09-16。目标为 Windows 10 22H2 x64（19045）和 Windows 11 x64；当前交付为 [Preview 7 精简包](windows-preview-7-validation.zh.md)，不是已取得微软签名的正式版。
 
 ## 本轮工程范围

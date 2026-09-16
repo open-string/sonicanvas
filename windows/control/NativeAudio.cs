@@ -154,7 +154,7 @@ public sealed class NativeAudio : IAsyncDisposable
                 var card=devices["cards"].Array().OfType<JsonObject>().FirstOrDefault(d=>d["uid"].Text()==n["ref"]?["uid"].Text() || d["id"].Text()==n["ref"]?["id"].Text());
                 if(card is not null)
                 {
-                    n["channels"]=card["channels"].Copy();n["inChannels"]=card["channels"].Copy();
+                    n["channels"]=card["channels"].Copy();n["inChannels"]=(card["inChannels"] ?? card["channels"]).Copy();
                     var reference=n["ref"].Object();
                     foreach(string key in new[] { "renderEndpointId","captureEndpointId","platform" })reference[key]=card[key].Copy();
                 }
@@ -190,7 +190,7 @@ public sealed class NativeAudio : IAsyncDisposable
         var devices=(await Call("core.devices")).Object();var processes=(await Call("core.processes")).Array();
         string deviceKey=devices.ToJsonString(),appKey=processes.ToJsonString();
         lock(stateLock) { physical=devices;apps=processes; }
-        routing.ReconcileActivity(devices,processes);
+        routing.ReconcileActivity(devices,processes,reservedCardUid:takeover.CardUid);
         if(deviceKey!=lastPhysical) { lastPhysical=deviceKey;events.Publish("ambient",new JsonObject { ["kind"]="devices" }); }
         if(appKey!=lastApps) { lastApps=appKey;events.Publish("apps",processes); }
     }

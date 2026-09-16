@@ -1,9 +1,0 @@
-<Project>
-  <PropertyGroup>
-    <SonicanvasKitVersion>10.0.26100.6584</SonicanvasKitVersion>
-    <SonicanvasPackages>$(MSBuildThisFileDirectory)packages</SonicanvasPackages>
-  </PropertyGroup>
-  <Import Project="$(SonicanvasPackages)\Microsoft.Windows.WDK.x64.$(SonicanvasKitVersion)\build\native\Microsoft.Windows.WDK.x64.props" Condition="Exists('$(SonicanvasPackages)\Microsoft.Windows.WDK.x64.$(SonicanvasKitVersion)\build\native\Microsoft.Windows.WDK.x64.props')" />
-  <Import Project="$(SonicanvasPackages)\Microsoft.Windows.SDK.CPP.x64.$(SonicanvasKitVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props" Condition="Exists('$(SonicanvasPackages)\Microsoft.Windows.SDK.CPP.x64.$(SonicanvasKitVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props')" />
-  <Import Project="$(SonicanvasPackages)\Microsoft.Windows.SDK.CPP.$(SonicanvasKitVersion)\build\native\Microsoft.Windows.SDK.cpp.props" Condition="Exists('$(SonicanvasPackages)\Microsoft.Windows.SDK.CPP.$(SonicanvasKitVersion)\build\native\Microsoft.Windows.SDK.cpp.props')" />
-</Project>

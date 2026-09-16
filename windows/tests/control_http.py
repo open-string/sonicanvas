@@ -59,6 +59,11 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-http-') as folder:
             assert b'<html' in request('GET', '/')[1]
             for endpoint in ['physical', 'apps', 'hardware', 'permissions', 'plugins', 'vdevices', 'preferences', 'record/status']:
                 ok('GET', '/api/' + endpoint)
+            cable = ok('GET', '/api/vdevices')
+            assert cable['provider'] == 'vb-cable' and cable['canCreate'] is False
+            assert cable['canRemove'] is False and cable['canConfigure'] is False
+            assert request('POST', '/api/vdevices', {'name': 'Unsafe', 'channels': 2})[0] == 400
+            assert request('DELETE', '/api/vdevices/vendor-device')[0] == 400
             assert request('POST', '/api/profiles', {'name': 'attacker'}, {'Origin': 'https://evil.example'})[0] == 403
             assert request('GET', '/api/profiles', headers={'Host': f'evil.example:{port}'})[0] == 403
             assert request('GET', '/%2e%2e/.git/config')[0] == 404

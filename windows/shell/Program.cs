@@ -51,9 +51,9 @@ internal sealed partial class StudioWindow : Form
         var view=new ToolStripMenuItem("视图(&V)");Add(view,"适配窗口","zoom-fit",Keys.Control|Keys.D1);Add(view,"快捷键","shortcuts");Add(view,"设置","settings");
         var help=new ToolStripMenuItem("帮助(&H)");help.DropDownItems.Add("保存诊断报告…",null,async(_,_)=>await SaveDiagnostics());
         help.DropDownItems.Add("检查 Windows 音频兼容性…",null,async(_,_)=>await CheckCompatibility());
-        help.DropDownItems.Add("修复虚拟声卡…",null,async(_,_)=>await RepairDriver());
+        help.DropDownItems.Add("VB-CABLE 安装与维护…",null,async(_,_)=>await RepairDriver());
         help.DropDownItems.Add("测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"WINDOWS-TEST-GUIDE.txt")));
-        help.DropDownItems.Add("自研声卡测试说明",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"driver","WINDOWS-DRIVER-TEST.txt")));
+        help.DropDownItems.Add("VB-CABLE 来源与许可",null,(_,_)=>OpenLocal(Path.Combine(AppContext.BaseDirectory,"vbcable","NOTICE.txt")));
         menu.Items.AddRange([file,edit,view,help]);MainMenuStrip=menu;Controls.Add(menu);
         InitializeDesktopLifecycle();
         Shown+=async(_,_)=>await Start();
@@ -100,7 +100,7 @@ internal sealed partial class StudioWindow : Form
             browser.CoreWebView2.Settings.AreDefaultContextMenusEnabled=false;
             browser.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled=false;
             browser.CoreWebView2.NavigationStarting+=(_,e)=> { if(!Trusted(e.Uri))e.Cancel=true; };
-            browser.CoreWebView2.NewWindowRequested+=(_,e)=> { e.Handled=true; /* External content cannot access the local shell bridge. */ };
+            browser.CoreWebView2.NewWindowRequested+=(_,e)=> { e.Handled=true; if(e.Uri is "https://vb-audio.com/Cable/" or "https://vb-audio.com/Services/licensing.htm")Process.Start(new ProcessStartInfo(e.Uri){UseShellExecute=true})?.Dispose(); };
             browser.CoreWebView2.WebMessageReceived+=(_,e)=>Receive(e);
             browser.CoreWebView2.DownloadStarting+=(_,e)=>
             {
@@ -155,7 +155,7 @@ internal sealed partial class StudioWindow : Form
         smokeResult=new JsonObject {
             ["passed"]=true,["nativeWindowCreated"]=true,["canvasRendered"]=true,["nativeSettingsMenu"]=true,
             ["nativeNewProfileMenu"]=true,["canvasAddNodes"]=true,["canvasStereoAutoWire"]=true,
-            ["canvasPlayRecordStop"]=true,["nativeAudioFileDialog"]=smokeAudioFileAccepted,["nativeApplicationFileDialog"]=smokeApplicationFileAccepted,["canvasMidiKeyboard"]=true,["canvasKeyboardEvents"]=true,["canvasPluginReplacement"]=true,["canvasPluginRetry"]=true,["trayHideRestore"]=true,["canvasSequencerStartStop"]=true,["firstVirtualCardForm"]=true,["channelChoices"]=64,["recording"]=recording,
+            ["canvasPlayRecordStop"]=true,["nativeAudioFileDialog"]=smokeAudioFileAccepted,["nativeApplicationFileDialog"]=smokeApplicationFileAccepted,["canvasMidiKeyboard"]=true,["canvasKeyboardEvents"]=true,["canvasPluginReplacement"]=true,["canvasPluginRetry"]=true,["trayHideRestore"]=true,["canvasSequencerStartStop"]=true,["vbCablePanel"]=true,["vbCableLicenseLinks"]=true,["virtualDeviceCreate"]=false,["recording"]=recording,
             ["webView2"]=browser.CoreWebView2.Environment.BrowserVersionString,["driverInstalledByTest"]=false,
             ["hardwareAudioValidated"]=false,["operatingSystem"]=Environment.OSVersion.VersionString
         };
@@ -223,15 +223,15 @@ internal sealed partial class StudioWindow : Form
     }
     private async Task RepairDriver()
     {
-        if(driverRepairing || origin is null || MessageBox.Show(this,"修复会暂时停止当前音频路由。请先停止录音，并关闭正在使用虚拟声卡的其他软件。继续？","修复虚拟声卡",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        if(driverRepairing || origin is null || MessageBox.Show(this,"将暂停音频路由并打开 VB-Audio 官方安装器，需要管理员权限。VB-CABLE 是捐赠软件，来源与许可见帮助菜单。请先停止录音；安装或卸载后重启 Windows。继续？","修复虚拟声卡",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
         driverRepairing=true;
         try {
             // Driver setup and graph restoration may exceed ordinary API calls.
-            using var repairHttp=new HttpClient {Timeout=TimeSpan.FromMinutes(3)};
+            using var repairHttp=new HttpClient {Timeout=TimeSpan.FromMinutes(20)};
             using var content=new StringContent("{}",Encoding.UTF8,"application/json");
             using var response=await repairHttp.PostAsync(new Uri(origin,"/api/driver/repair"),content);
             var reply=JsonNode.Parse(await response.Content.ReadAsStringAsync());
-            string message=response.IsSuccessStatusCode ? (reply?["data"]?["rebootRequired"]?.GetValue<bool>()==true ? "请重启 Windows 以完成声卡修复。" : "虚拟声卡修复完成，可以重新连接音频。") : reply?["error"]?.ToString() ?? "修复失败，请保存诊断报告。";
+            string message=response.IsSuccessStatusCode ? (reply?["data"]?["rebootRequired"]?.GetValue<bool>()==true ? "请重启 Windows 以完成声卡修复。" : "官方安装器已关闭，请根据其结果确认设备状态；安装或卸载后请重启。") : reply?["error"]?.ToString() ?? "修复失败，请保存诊断报告。";
             MessageBox.Show(this,message,"虚拟声卡修复");
         } catch(TaskCanceledException) {MessageBox.Show(this,"修复请求超时。Windows 可能仍在完成设备更改，请检查设备状态后再重试。","虚拟声卡修复");}
         catch(Exception e) when(e is HttpRequestException or JsonException) {MessageBox.Show(this,e.Message,"修复失败");}

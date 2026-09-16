@@ -14,6 +14,7 @@ ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.19045
 WizardStyle=modern
 LicenseFile={#LicensePath}
+InfoBeforeFile={#ReleasePayload}\vbcable\NOTICE.txt
 OutputDir={#OutputPath}
 OutputBaseFilename=Sonicanvas-Setup-x64
 Compression=lzma2/fast
@@ -30,9 +31,13 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Source: "{#ReleasePayload}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "release-install.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "{#PrerequisitePath}\*"; DestDir: "{app}\installer\prerequisites"; Flags: ignoreversion
+[CustomMessages]
+english.VBCable=Open the official VB-CABLE installer (VB-Audio donationware; restart Windows after installation)
+chinesesimplified.VBCable=打开 VB-CABLE 官方安装器（VB-Audio 捐赠软件；安装后请重启 Windows）
 [Icons]
 Name: "{commonprograms}\Sonicanvas"; Filename: "{app}\Sonicanvas.exe"
 [Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\vbcable\Install-VBCable.ps1"" -Action Install"; Description: "{cm:VBCable}"; Flags: postinstall skipifsilent runhidden runasoriginaluser
 Filename: "{app}\Sonicanvas.exe"; Description: "Launch Sonicanvas"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: AudioReady
 [Code]
 var
@@ -53,12 +58,4 @@ begin
       RaiseException('Audio installation failed. Retry setup to repair. Log: ' + ExpandConstant('{app}\installer\install.log'));
     DriverReady := True; RebootNeeded := Code = 3010;
   end;
-end;
-function InitializeUninstall: Boolean;
-var Code: Integer; Args: String;
-begin
-  Args := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + AddQuotes(ExpandConstant('{app}\installer\Install-DeviceManager.ps1')) + ' -Action Remove';
-  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Result := Result and (Code = 0);
-  if not Result then MsgBox('Close audio applications and retry uninstall. Device cleanup did not finish; application files were kept.', mbError, MB_OK);
 end;

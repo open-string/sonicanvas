@@ -4049,6 +4049,13 @@ function addBodyHtml() {
     };
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
+    if (vd.provider === 'vb-cable' && !q) {
+      items.push(`<div class="vd-vbcable pop-hint"><strong>VB-CABLE · VB-Audio</strong><p>${t('sc.vbNotice')}</p>
+        <p>${t(vd.driver ? 'sc.vbReady' : 'sc.vbMissing')}</p>
+        <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">${t('sc.vbWebsite')}</a> ·
+        <a href="https://vb-audio.com/Services/licensing.htm" target="_blank" rel="noopener noreferrer">${t('sc.vbLicense')}</a>
+        ${vd.packaged ? `<p><button class="btn sm" data-action="vbcable-install">${t('sc.vbInstall')}</button></p>` : ''}</div>`);
+    }
     // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
     if ((vd.canCreate === true || (vd.driver && vd.canCreate !== false)) && !q) {
       // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
@@ -4065,7 +4072,7 @@ function addBodyHtml() {
         </div>
         <div class="pop-hint">${t(vd.managementMode === 'service' ? 'sc.serviceManaged' : 'sc.createHint')}</div>
       </div>`);
-    } else if (!q && !vd.driver) {
+    } else if (!q && !vd.driver && vd.provider !== 'vb-cable') {
       items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);
     }
     for (const c of cards) {
@@ -4362,6 +4369,15 @@ const ACTIONS = {
       toast(t('toast.addCard', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       markPopoverAdded();
+    });
+  },
+  'vbcable-install': async () => {
+    if (!await confirmModal({ title: t('sc.vbInstall'), body: t('sc.vbConfirm'), confirmText: t('common.ok') })) return;
+    closePopover();
+    await doAction(async () => {
+      const result = await api('POST', '/api/driver/repair', {});
+      toast(t(result.rebootRequired ? 'sc.vbRestart' : 'sc.vbCheck'));
+      await onAmbientChange();
     });
   },
   'vdev-create': async (el) => {

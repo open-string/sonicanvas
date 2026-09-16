@@ -4,6 +4,17 @@
  * 服务端返回的错误文案仍是中文 —— 不在本层翻译。 */
 
 const zh = {
+  'player.pickTimeout': '文件选择已超时，请重新打开',
+  'sc.vbNotice': 'VB-CABLE 是 VB-Audio 的捐赠软件，欢迎捐赠或购买许可证。基础版提供一根音频线；原声接管与处理后输出需使用不同的线。',
+  'sc.vbReady': '已检测到 VB-CABLE。声道和格式由 Windows 声音设置管理，额外音频线请向 VB-Audio 另行购买。',
+  'sc.vbMissing': '安装 VB-CABLE 并重启 Windows 后，设备会自动出现。应用声音采集本身无需这根线。',
+  'sc.vbWebsite': '官网与捐赠',
+  'sc.vbLicense': '许可说明',
+  'sc.vbInstall': '打开 VB-CABLE 安装器',
+  'sc.vbConfirm': '将暂停音频路由并打开 VB-Audio 官方安装器，需要管理员权限。请先停止录音，按官方界面操作；安装或卸载后重启 Windows。已有设备不需要重复安装。',
+  'sc.vbRestart': '请重启 Windows，并确认 VB-CABLE 设备状态。',
+  'sc.vbCheck': '官方安装器已关闭，请按其结果检查设备；安装或卸载后请重启。',
+
   'app.title': 'sonicanvas — 音频路由工作室',
 
   'common.cancel': '取消',
@@ -613,6 +624,17 @@ const zh = {
 };
 
 const en = {
+  'player.pickTimeout': 'File selection timed out; open it again',
+  'sc.vbNotice': 'VB-CABLE is donationware by VB-Audio. Contributions and license purchases are welcome. The basic edition provides one cable; original-sound takeover and processed output need separate cables.',
+  'sc.vbReady': 'VB-CABLE detected. Manage format and channels in Windows Sound settings. Obtain additional cables separately from VB-Audio.',
+  'sc.vbMissing': 'Install VB-CABLE and restart Windows to discover its endpoints. App audio capture itself does not require a cable.',
+  'sc.vbWebsite': 'Website and donation',
+  'sc.vbLicense': 'Licensing',
+  'sc.vbInstall': 'Open VB-CABLE installer',
+  'sc.vbConfirm': 'Audio routing will pause while the official VB-Audio installer opens with administrator permission. Stop recording first and follow its prompts. Restart Windows after installation or removal. Existing working devices need no reinstall.',
+  'sc.vbRestart': 'Restart Windows and check the VB-CABLE endpoints.',
+  'sc.vbCheck': 'The vendor installer closed. Follow its result and restart after installation or removal.',
+
   'app.title': 'sonicanvas — Audio Routing Studio',
 
   'common.cancel': 'Cancel',

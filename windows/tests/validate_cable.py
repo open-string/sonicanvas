@@ -1,4 +1,4 @@
-"""Windows hardware acceptance of the installed Sonicanvas WaveRT cable.
+"""Windows hardware acceptance of the installed VB-CABLE endpoints.
 
 Two separate native processes capture the real microphone endpoint. A player
 sends distinct per-channel tones to the real render endpoint. No simulated device,
@@ -60,7 +60,7 @@ def frequencies(channels):
     return [431, 997][:channels] + [1531+47*i for i in range(max(0,channels-2))]
 
 def graph(card, source=False):
-    channels=card["channels"]
+    channels=min(card["channels"],card.get("inChannels",card["channels"]))
     nodes = [
         {'id': 'input', 'kind': 'input', 'channels': channels, 'ref': {'id': card['captureEndpointId']}, 'params': {}},
         {'id': 'record', 'kind': 'recorder', 'channels': channels, 'inChannels': channels, 'params': {}}
@@ -118,7 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native', required=True)
     parser.add_argument('--out', required=True)
-    parser.add_argument('--card-uid', help='Exact owned card uid from core.devices; required when more than one card exists')
+    parser.add_argument('--card-uid', help='Exact card uid from core.devices; required when more than one card exists')
     args = parser.parse_args()
     if os.name != 'nt':
         raise SystemExit('This test requires actual Windows endpoints; it cannot run on macOS/Linux.')
@@ -131,8 +131,8 @@ def main():
         first = Core(native, out/'producer-reader.log'); cores.append(first)
         cards = first.call('core.devices')['cards']
         if args.card_uid:cards=[card for card in cards if card.get('uid')==args.card_uid]
-        assert len(cards)==1, 'Select exactly one installed owned cable with --card-uid when multiple cards exist'
-        card=cards[0];assert 1<=card['channels']<=64,card
+        assert len(cards)==1, 'Select exactly one installed cable with --card-uid when multiple cards exist'
+        card=cards[0];card=dict(card,channels=min(card['channels'],card.get('inChannels',card['channels'])));assert 1<=card['channels']<=64,card
         report['card']=card
         second = Core(native, out/'independent-reader.log'); cores.append(second)
         graphs = [graph(card, True), graph(card)]
@@ -156,7 +156,7 @@ def main():
             core.call('graph.set', {'profile': None})
         report['readers'] = [inspect(out/f'reader-{i+1}.wav', marks[i], card['channels']) for i in range(2)]
         report['passed'] = True
-        print(f"PASS real Sonicanvas cable: {card['channels']} channels, two capture processes, pause silence and restart")
+        print(f"PASS real virtual cable: {card['channels']} channels, two capture processes, pause silence and restart")
     except Exception as error:
         report['error'] = str(error)
         raise

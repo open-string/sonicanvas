@@ -103,6 +103,16 @@ try
         takeover.SetCard("owned-card");await takeover.Prepare(profile,physical);
         Check(profile["nodes"]![0]!["ref"]!["takeoverReady"].Flag(),"app route takeover ready");Check(routes.All(x=>x.Text()!.Contains("endpoint-1")),"all three roles routed to ingress");
         routes[1]="user-new-speaker";await takeover.RestoreAll();Check(routes[0].Text()=="speaker-console" && routes[1].Text()=="user-new-speaker" && routes[2].Text()=="headset-chat","recovery preserves external per-role changes");
+        await takeover.Prepare(profile,physical);
+        var cable=physical["cards"]![0]!.Object();cable["provider"]="vb-cable";cable["captureEndpointId"]="capture-1";cable["endpointIds"]=new JsonArray("endpoint-1","render-16","capture-1");
+        profile["nodes"].Array().Add(Obj("{\"id\":\"conflict\",\"kind\":\"device\",\"ref\":{\"id\":\"render-16\"}}"));
+        await takeover.Prepare(profile,physical);
+        Check(!profile["nodes"]![0]!["ref"]!["takeoverReady"].Flag(),"secondary cable render endpoint cannot be reused for takeover");
+        Check(routes[0].Text()=="speaker-console" && takeover.Status["leases"].Array().Count==0,"a new cable conflict restores original routes immediately");
+        profile["nodes"].Array().RemoveAt(1);
+        cable["default"]=true;Check(CablePolicy.Conflict(cable,[profile],physical),"system default cable is never reserved");cable["default"]=false;
+        profile["nodes"].Array().Add(Obj("{\"id\":\"conflict\",\"kind\":\"input\",\"ref\":{\"id\":\"capture-1\"}}"));
+        Check(CablePolicy.Conflict(cable,[profile],physical),"capture input conflicts with reserved cable");profile["nodes"].Array().RemoveAt(1);
         await takeover.Prepare(profile,physical); // Simulate process loss before restoration.
     }
     using(var recovered=new AppTakeover(recoveryHome,Route))
@@ -144,6 +154,16 @@ using(var engine=new RoutingEngine())
     long rev=engine.Snapshot()["revision"].Rounded()!.Value;engine.ReconcileActivity(devices,[]);
     Check(engine.Snapshot()["revision"].Rounded()==rev,"unchanged discovery does not write config or publish graph changes");
     Console.WriteLine("PASS automatic lifecycle: activity, input/output attribution, manual suppression, pins, wiring and idempotence");
+}
+
+using(var engine=new RoutingEngine())
+{
+    var physical=Obj("""{"inputs":[],"outputs":[{"id":"reserved-render","channels":2,"cardUid":"reserved"}],"cards":[{"uid":"reserved","id":"reserved","name":"VB-CABLE","channels":2,"renderEndpointId":"reserved-render"}]}""");
+    var apps=JsonNode.Parse("""[{"name":"Player","playing":true,"audioActive":true,"outputDevices":["reserved-render"]}]""").Array();
+    engine.ReconcileActivity(physical,apps,reservedCardUid:"reserved");
+    var nodes=engine.Snapshot()["profiles"]![0]!["nodes"].Array();
+    Check(nodes.Count==1 && nodes[0]!["kind"].Text()=="application","discovery does not auto-add the reserved cable and cancel takeover");
+    Console.WriteLine("PASS reserved VB-CABLE stays out of automatic canvas lifecycle");
 }
 
 using(var engine=new RoutingEngine())

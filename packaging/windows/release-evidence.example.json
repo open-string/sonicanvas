@@ -52,12 +52,17 @@
       "evidenceUrl": "",
       "evidenceSha256": ""
     },
-    "standard_user_device_management": {
+    "existing_vbcable_reuse": {
       "passed": false,
       "evidenceUrl": "",
       "evidenceSha256": ""
     },
-    "driver_verifier": {
+    "vbcable_cancel_and_reboot": {
+      "passed": false,
+      "evidenceUrl": "",
+      "evidenceSha256": ""
+    },
+    "takeover_cable_conflict": {
       "passed": false,
       "evidenceUrl": "",
       "evidenceSha256": ""

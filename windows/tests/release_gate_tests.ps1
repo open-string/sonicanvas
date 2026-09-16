@@ -3,7 +3,7 @@ param([Parameter(Mandatory=$true)][string]$Helper)
 $ErrorActionPreference='Stop'
 $gate=Join-Path $PSScriptRoot '..\..\packaging\windows\assert-release.ps1'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('sonicanvas-release-gate-'+[Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path (Join-Path $root 'driver') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $root 'vbcable') -Force | Out-Null
 function Reject([string]$Expected) {
     $message=''
     try {& $gate -Directory $root -SignTool 'not-invoked.exe' -Evidence 'not-invoked.json' -PublisherThumbprint ('A'*40)} catch {$message=$_.Exception.Message}
@@ -15,10 +15,11 @@ function Manifest {
     $hashes | ConvertTo-Json | Set-Content (Join-Path $root 'SHA256SUMS.json')
 }
 try {
-    @{sourceCommit=('a'*40);sourceDirty=$false;architecture='x64'} | ConvertTo-Json | Set-Content (Join-Path $root 'BUILD-INFO.json')
-    @{sourceCommit=('a'*40);signing='Self-signed TEST ONLY'} | ConvertTo-Json | Set-Content (Join-Path $root 'driver\DRIVER-BUILD-INFO.json')
-    Reject 'Matching Microsoft WHCP driver required'
-    @{sourceCommit=('a'*40);signing='Microsoft WHCP';submissionId='fixture-not-a-real-submission'} | ConvertTo-Json | Set-Content (Join-Path $root 'driver\DRIVER-BUILD-INFO.json')
+    $info=@{sourceCommit=('a'*40);sourceDirty=$false;architecture='x64';virtualAudioProvider='sonicanvas-legacy'}
+    $info | ConvertTo-Json | Set-Content (Join-Path $root 'BUILD-INFO.json')
+    Reject 'Pinned official VB-CABLE distribution required'
+    $info.virtualAudioProvider='vb-cable';$info.vbCablePackage=@{sha256='b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb'}
+    $info | ConvertTo-Json | Set-Content (Join-Path $root 'BUILD-INFO.json')
     Copy-Item -LiteralPath $Helper -Destination (Join-Path $root 'Sonicanvas.exe')
     Manifest
     Set-Content (Join-Path $root 'unmanifested.txt') 'not in manifest';Reject 'Unmanifested release file';Remove-Item (Join-Path $root 'unmanifested.txt')
@@ -26,5 +27,5 @@ try {
     Add-Content (Join-Path $root 'Sonicanvas.exe') 'tampered';Reject 'Release checksum mismatch'
     Copy-Item -LiteralPath $Helper -Destination (Join-Path $root 'Sonicanvas.exe') -Force;Manifest
     Reject 'Timestamped publisher signature required'
-    'PASS release gate: test driver, extra files, development certificate, changed bytes and unsigned app all rejected'
+    'PASS release gate: wrong provider, extra files, development certificate, changed bytes and unsigned app all rejected'
 } finally {Remove-Item -LiteralPath $root -Recurse -Force}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "discovery.hpp"
+#include <sonicanvas/virtual_cables.hpp>
 #include "win_support.hpp"
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -34,23 +35,23 @@ ComPtr<IMMDeviceEnumerator> enumerator() {
 std::string device_id(IMMDevice* device) {
     LPWSTR id=nullptr;check(device->GetId(&id),"read device identity");const std::wstring copy(id);CoTaskMemFree(id);return utf8(copy);
 }
-std::string cable_instance(IPropertyStore* props) {
-    PROPVARIANT value{};
-    std::wstring id;
+struct CableIdentity {std::string instance,provider;};
+CableIdentity cable_instance(IPropertyStore* props) {
+    PROPVARIANT value{};std::wstring id;
     if(SUCCEEDED(props->GetValue(PKEY_Device_InstanceId,&value)) && value.vt==VT_LPWSTR && value.pwszVal)id=value.pwszVal;
-    PropVariantClear(&value);
-    if(id.empty())return {};
-    DEVINST node=0;
-    if(CM_Locate_DevNodeW(&node,id.data(),CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS)return {};
+    PropVariantClear(&value);if(id.empty())return {};
+    DEVINST node=0;if(CM_Locate_DevNodeW(&node,id.data(),CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS)return {};
     for(unsigned depth=0;depth<16;++depth) {
-        wchar_t service[256]{};ULONG bytes=sizeof(service),type=0;
-        if(CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_SERVICE,&type,service,&bytes,0)==CR_SUCCESS &&
-           type==REG_SZ && _wcsicmp(service,L"SonicanvasAudio")==0) {
-            wchar_t hardware[2048]{};bytes=sizeof(hardware);
+        wchar_t service[256]{},manufacturer[256]{},hardware[2048]{};ULONG bytes=sizeof(service),type=0;
+        if(CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_SERVICE,&type,service,&bytes,0)==CR_SUCCESS && type==REG_SZ && bytes<sizeof(service)) {
+            bytes=sizeof(manufacturer);
+            if(CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_MFG,&type,manufacturer,&bytes,0)!=CR_SUCCESS || type!=REG_SZ || bytes>=sizeof(manufacturer))manufacturer[0]=0;
+            bytes=sizeof(hardware);
             if(CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_HARDWAREID,&type,hardware,&bytes,0)==CR_SUCCESS && type==REG_MULTI_SZ && bytes<=sizeof(hardware)-sizeof(wchar_t)) {
-                for(const wchar_t* entry=hardware;*entry;entry+=wcslen(entry)+1)if(_wcsicmp(entry,L"Root\\SonicanvasAudio")==0) {
-                    wchar_t instance[MAX_DEVICE_ID_LEN]{};
-                    if(CM_Get_Device_IDW(node,instance,MAX_DEVICE_ID_LEN,0)==CR_SUCCESS)return utf8(instance);
+                for(const wchar_t* entry=hardware;*entry;entry+=wcslen(entry)+1) {
+                    auto provider=cable_provider(utf8(service),utf8(entry),utf8(manufacturer));
+                    if(!provider.empty()) {wchar_t instance[MAX_DEVICE_ID_LEN]{};
+                        if(CM_Get_Device_IDW(node,instance,MAX_DEVICE_ID_LEN,0)==CR_SUCCESS)return {utf8(instance),provider};}
                 }
             }
         }
@@ -61,7 +62,7 @@ std::string cable_instance(IPropertyStore* props) {
 std::string card_name(const std::string& id) {
     auto text=wide(id);DEVINST node=0;wchar_t name[256]{};ULONG bytes=sizeof(name),type=0;
     if(CM_Locate_DevNodeW(&node,text.data(),CM_LOCATE_DEVNODE_NORMAL)==CR_SUCCESS && CM_Get_DevNode_Registry_PropertyW(node,CM_DRP_FRIENDLYNAME,&type,name,&bytes,0)==CR_SUCCESS && type==REG_SZ)return utf8(name);
-    return "Sonicanvas Virtual Audio";
+    return "Virtual Audio Cable";
 }
 
 }
@@ -70,36 +71,30 @@ Json physical_devices() {
     const bool can_default=default_selection_available();
     Json result={{"inputs",Json::array()},{"outputs",Json::array()},{"cards",Json::array()},{"errors",Json::array()}};
     for(auto flow:{eCapture,eRender}) {
-        ComPtr<IMMDevice> default_device;std::string default_id;
+        ComPtr<IMMDevice> default_device;std::string default_id;std::set<std::string> default_roles;
+        for(auto role:{eConsole,eMultimedia,eCommunications}) {ComPtr<IMMDevice> d;if(SUCCEEDED(enumerator->GetDefaultAudioEndpoint(flow,role,d.put())))default_roles.insert(device_id(d.get()));}
         if(SUCCEEDED(enumerator->GetDefaultAudioEndpoint(flow,eConsole,default_device.put())))default_id=device_id(default_device.get());
         ComPtr<IMMDeviceCollection> devices;check(enumerator->EnumAudioEndpoints(flow,DEVICE_STATE_ACTIVE,devices.put()),"enumerate active endpoints");
         UINT count=0;check(devices->GetCount(&count),"count audio endpoints");
         for(UINT i=0;i<count;++i)try {
             ComPtr<IMMDevice> device;check(devices->Item(i,device.put()),"get audio endpoint");
-            const std::string id=device_id(device.get());std::string name=id,owned;
+            const std::string id=device_id(device.get());std::string name=id;CableIdentity cable;bool secondary=false;
             ComPtr<IPropertyStore> props;
             if(SUCCEEDED(device->OpenPropertyStore(STGM_READ,props.put()))) {
                 PROPVARIANT v{};if(SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName,&v)) && v.vt==VT_LPWSTR && v.pwszVal)name=utf8(v.pwszVal);PropVariantClear(&v);
-                owned=cable_instance(props.get());
+                cable=cable_instance(props.get());
+                if(SUCCEEDED(props->GetValue(PKEY_Device_DeviceDesc,&v)) && v.vt==VT_LPWSTR && v.pwszVal) {secondary=utf8(v.pwszVal).find("16 Ch")!=std::string::npos;}
+                PropVariantClear(&v);
             }
             ComPtr<IAudioClient> client;check(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,reinterpret_cast<void**>(client.put())),"inspect endpoint format");
             WAVEFORMATEX* format=nullptr;check(client->GetMixFormat(&format),"read endpoint mix format");
             const auto channels=format->nChannels;const auto rate=format->nSamplesPerSec;CoTaskMemFree(format);
             auto control=endpoint_control(device.get());
-            result[flow==eCapture ? "inputs" : "outputs"].push_back({{"id",id},{"hwId",id},{"endpointId",id},{"uid",id},{"platform","windows"},{"name",name},{"channels",channels},{"rate",rate},{"default",id==default_id},{"virtual",!owned.empty()},{"cardUid",owned},{"canSetDefault",can_default},
+            result[flow==eCapture ? "inputs" : "outputs"].push_back({{"id",id},{"hwId",id},{"endpointId",id},{"uid",id},{"platform","windows"},{"name",name},{"channels",channels},{"rate",rate},{"default",id==default_id},{"defaultForAnyRole",default_roles.contains(id)},{"virtual",!cable.instance.empty()},{"cardUid",cable.instance},{"provider",cable.provider},{"cardName",cable.instance.empty() ? name : card_name(cable.instance)},{"secondaryCableEndpoint",secondary},{"canSetDefault",can_default},
                 {flow==eCapture ? "inVolume" : "outVolume",control["volume"]},{flow==eCapture ? "inputMuted" : "outMuted",control["mute"]},{"canControl",control["canControl"]}});
         } catch(const std::exception& e) { result["errors"].push_back(e.what()); }
     }
-    // Pair by the verified PnP adapter identity, never by a friendly name.
-    for(const auto& output:result["outputs"])if(!output["cardUid"].get<std::string>().empty()) {
-        for(const auto& input:result["inputs"])if(input["cardUid"]==output["cardUid"]) {
-            result["cards"].push_back({{"id",output["cardUid"]},{"uid",output["cardUid"]},{"instanceId",output["cardUid"]},
-                {"name",card_name(output["cardUid"])},{"platform","windows"},{"virtual",true},{"owned",true},{"managed",true},
-                {"channels",output["channels"]},{"rate",48000},{"renderEndpointId",output["id"]},{"captureEndpointId",input["id"]},
-                {"hwId",output["id"]},{"captureHwId",input["id"]},{"default",output["default"]},{"defaultInput",input["default"]},{"canSetDefault",can_default},
-                {"inVolume",input["inVolume"]},{"inputMuted",input["inputMuted"]},{"outVolume",output["outVolume"]},{"outMuted",output["outMuted"]}});
-        }
-    }
+    result["cards"]=pair_virtual_cables(result);
     return result;
 }
 Json process_identity(uint32_t pid) {
