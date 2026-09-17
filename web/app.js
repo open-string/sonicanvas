@@ -136,6 +136,10 @@ function applyLang() {
   const fitBtn = $('#zoom-fit'), arrBtn = $('#arrange-btn');
   if (fitBtn) { fitBtn.innerHTML = tiny(ICON.fit, 13); fitBtn.title = t('canvas.fit'); fitBtn.setAttribute('aria-label', t('canvas.fit')); }
   if (arrBtn) { arrBtn.innerHTML = tiny(ICON.layout, 13); arrBtn.title = t('canvas.arrange'); arrBtn.setAttribute('aria-label', t('canvas.arrange')); }
+  // 缩放组（已融合进顶栏）：工具组 aria-label + 窄窗折叠钮
+  $('#zoom-widget .zoom-tools')?.setAttribute('aria-label', t('canvas.zoomAria'));
+  const zt = $('#zoom-toggle');
+  if (zt) { zt.title = t('canvas.zoomAria'); zt.setAttribute('aria-label', t('canvas.zoomAria')); }
   const kb = $('#shortcuts-btn');
   if (kb) { kb.innerHTML = ICON.keyboard; kb.title = t('shortcuts.title'); kb.setAttribute('aria-label', t('shortcuts.title')); }
 }
@@ -5984,7 +5988,7 @@ async function boot() {
   if (shell) {
     document.documentElement.classList.add('app-shell');
     window.__SONICANVAS_APP_SHELL__ = true;
-    const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action]');
+    const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action], [role="toolbar"]');
     $('#topbar')?.addEventListener('pointerdown', (e) => {
       if (e.isPrimary && e.button === 0 && blank(e)) shell.postMessage({ cmd: 'windowDrag' });
     });
@@ -6005,7 +6009,7 @@ async function boot() {
   render();
   connectSSE();
   startMeters();
-  // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
+  // 画布缩放控件（顶栏内嵌，窄窗折叠为单钮）；重绘回调注入（zoom 模块不反向依赖画布）
   setZoomRedraw(() => { drawFlows(); updateMinimap(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
   $('#undo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }));
@@ -6015,6 +6019,27 @@ async function boot() {
   $('#zoom-level')?.addEventListener('click', () => setZoom(1));
   $('#zoom-fit')?.addEventListener('click', () => zoomToFit());
   $('#arrange-btn')?.addEventListener('click', () => autoArrange());
+  // 窄窗收纳（<900px，CSS 切换显示）：缩放组折叠为 #zoom-toggle 单钮，点开弹出胶囊菜单；
+  // Esc / 点击组外关闭。宽窗折叠钮 display:none，监听器闲置无害。
+  const zoomWidget = $('#zoom-widget'), zoomToggle = $('#zoom-toggle');
+  if (zoomWidget && zoomToggle) {
+    const closeZoomMenu = (refocus) => {
+      zoomWidget.classList.remove('open');
+      zoomToggle.setAttribute('aria-expanded', 'false');
+      if (refocus) zoomToggle.focus();
+    };
+    zoomToggle.addEventListener('click', () => {
+      const open = zoomWidget.classList.toggle('open');
+      zoomToggle.setAttribute('aria-expanded', String(open));
+      if (open) $('#zoom-out')?.focus();
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (zoomWidget.classList.contains('open') && !e.target.closest?.('#zoom-widget')) closeZoomMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && zoomWidget.classList.contains('open')) closeZoomMenu(true);
+    });
+  }
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）。
   // 用户点过「Later」的会话内不再自动弹（sessionStorage 记忆）—— 手动入口（齿轮红点）保留。

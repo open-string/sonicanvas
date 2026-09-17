@@ -277,6 +277,7 @@ const zh = {
   'rec.reveal': '在 Finder 中显示',
   'rec.empty': '还没有录音',
 
+  'canvas.zoomAria': '画布缩放',
   'canvas.zoomOut': '缩小画布（⌘−）',
   'canvas.zoomIn': '放大画布（⌘+）',
   'canvas.zoomReset': '重置缩放（⌘0）',
@@ -886,6 +887,7 @@ const en = {
   'rec.reveal': 'Reveal in Finder',
   'rec.empty': 'No recordings yet',
 
+  'canvas.zoomAria': 'Canvas zoom',
   'canvas.zoomOut': 'Zoom out (⌘−)',
   'canvas.zoomIn': 'Zoom in (⌘+)',
   'canvas.zoomReset': 'Reset zoom (⌘0)',
