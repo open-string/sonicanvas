@@ -1,0 +1,1151 @@
+// SPDX-License-Identifier: MIT
+// sonicanvasd-rs：Sonicanvas Windows 控制面守护进程（Rust 版）。
+// 行为契约见 windows/control-rs/API-CONTRACT.md；路由对齐 windows/control/Program.cs。
+mod hub;
+mod j;
+mod logger;
+mod model;
+mod native;
+mod patch;
+mod plugins;
+mod routing;
+mod store;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, delete, get, patch, post};
+use axum::{Json, Router};
+use hub::EventHub;
+use j::*;
+use logger::Logger;
+use model::ModelError;
+use native::NativeCore;
+use plugins::PluginCatalog;
+use routing::RoutingEngine;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Notify, watch};
+
+const APP_VERSION: &str = "1.1.0-windows-preview.6";
+
+pub struct App {
+    home: PathBuf,
+    web: PathBuf,
+    port: u16,
+    instance_id: String,
+    routing: Arc<RoutingEngine>,
+    hub: Arc<EventHub>,
+    native: Arc<NativeCore>,
+    plugins: Arc<PluginCatalog>,
+    logger: Arc<Logger>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl IntoResponse for ModelError {
+    fn into_response(self) -> Response {
+        let status = if self.0.contains("not found") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        (status, Json(json!({"ok": false, "error": self.0}))).into_response()
+    }
+}
+
+fn core_err(e: String) -> ModelError {
+    ModelError(e)
+}
+
+fn envelope(data: Value, status: StatusCode) -> Response {
+    (status, Json(json!({"ok": true, "data": data}))).into_response()
+}
+
+fn ok(data: Value) -> Response {
+    envelope(data, StatusCode::OK)
+}
+
+fn created(data: Value) -> Response {
+    envelope(data, StatusCode::CREATED)
+}
+
+fn unavailable(path: &str) -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "ok": false,
+            "error": format!("Windows {} is not implemented in this build", path),
+            "code": "CAPABILITY_UNAVAILABLE"
+        })),
+    )
+        .into_response()
+}
+
+fn parse_body(bytes: &[u8]) -> Result<Map<String, Value>, ModelError> {
+    if bytes.is_empty() {
+        return Ok(Map::new());
+    }
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|e| ModelError(format!("invalid JSON body: {}", e)))?;
+    match value {
+        Value::Object(m) => Ok(m),
+        _ => Err(ModelError("expected JSON object".into())),
+    }
+}
+
+fn obj(body: &Bytes) -> Result<Map<String, Value>, ModelError> {
+    parse_body(body)
+}
+
+// ---- 全局中间件：Host/Origin 校验 + 安全头 ----
+
+async fn guard(req: Request, next: Next, port: u16) -> Response {
+    let host_header = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_string());
+    let host_header = match host_header {
+        Some(h) => h,
+        None => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"ok": false, "error": "invalid Host"})),
+            )
+                .into_response()
+        }
+    };
+    let (host_part, port_part) = match host_header.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host_header.as_str(), None),
+    };
+    let valid_host = (host_part == "127.0.0.1" || host_part == "localhost")
+        && port_part == Some(port.to_string().as_str());
+    if !valid_host {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "invalid Host"})),
+        )
+            .into_response();
+    }
+    if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if origin != format!("http://{}", host_header) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"ok": false, "error": "invalid Origin"})),
+            )
+                .into_response();
+        }
+    }
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    response
+}
+
+// ---- 处理器 ----
+
+async fn health(State(app): State<Arc<App>>) -> Response {
+    let snapshot = app.routing.snapshot();
+    ok(json!({
+        "ok": true,
+        "app": "sonicanvas",
+        "instanceId": app.instance_id,
+        "processId": std::process::id(),
+        "version": 3,
+        "appVersion": APP_VERSION,
+        "platform": "windows",
+        "dataDirectory": app.home.to_string_lossy(),
+        "logDirectory": app.home.join("logs").to_string_lossy(),
+        "hardware": app.native.ready(),
+        "profiles": snapshot["profiles"].as_array().map(|a| a.len()).unwrap_or(0),
+        "activeProfileId": snapshot["meta"]["activeProfileId"].clone()
+    }))
+}
+
+async fn capabilities(State(app): State<Arc<App>>) -> Response {
+    ok(json!({
+        "platform": "windows",
+        "configVersion": 4,
+        "graphEditing": true,
+        "profileExchange": true,
+        "blockExchange": true,
+        "audioGraph": app.native.ready(),
+        "virtualDeviceCreate": false,
+        "pluginFormats": ["clap", "vst3", "lv2"]
+    }))
+}
+
+async fn profiles_get(State(app): State<Arc<App>>) -> Response {
+    ok(app.routing.snapshot())
+}
+
+async fn profiles_post(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let spec = obj(&body)?;
+    Ok(created(app.routing.add_profile(&spec)?))
+}
+
+async fn profile_get(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.get_profile(&id)?))
+}
+
+async fn profile_patch(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.update_profile(&id, &obj(&body)?)?))
+}
+
+async fn profile_delete(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.remove_profile(&id)?))
+}
+
+async fn profile_activate(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Response, ModelError> {
+    Ok(ok(
+        app.routing
+            .update_profile(&id, &json!({"active": true}).as_object().unwrap())?,
+    ))
+}
+
+async fn profile_export(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Response, ModelError> {
+    let p = app.routing.get_profile(&id)?;
+    let payload = json!({
+        "app": "sonicanvas",
+        "exportedAt": iso_now(),
+        "profile": {"name": p["name"], "nodes": p["nodes"], "edges": p["edges"]}
+    });
+    Ok((StatusCode::OK, Json(payload)).into_response())
+}
+
+async fn profiles_import(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let spec = if b.get("profile").and_then(|v| v.as_object()).is_some() {
+        b.get("profile").and_then(|v| v.as_object()).cloned().unwrap()
+    } else {
+        b
+    };
+    Ok(created(app.routing.import_profile(&spec)?))
+}
+
+async fn node_add(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    let mut spec = obj(&body)?;
+    app.native.bind_node(&mut spec)?;
+    Ok(created(app.routing.add_node(&id, spec)?))
+}
+
+async fn node_patch(
+    State(app): State<Arc<App>>,
+    Path((id, node)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.update_node(&id, &node, &obj(&body)?)?))
+}
+
+async fn node_delete(
+    State(app): State<Arc<App>>,
+    Path((id, node)): Path<(String, String)>,
+) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.remove_node(&id, &node)?))
+}
+
+async fn node_dissolve(
+    State(app): State<Arc<App>>,
+    Path((id, node)): Path<(String, String)>,
+) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.dissolve_block(&id, &node)?))
+}
+
+async fn edge_add(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    Ok(created(app.routing.add_edge(&id, &obj(&body)?)?))
+}
+
+async fn edge_patch(
+    State(app): State<Arc<App>>,
+    Path((id, edge)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.update_edge(&id, &edge, &obj(&body)?)?))
+}
+
+async fn edge_delete(
+    State(app): State<Arc<App>>,
+    Path((id, edge)): Path<(String, String)>,
+) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.remove_edge(&id, &edge)?))
+}
+
+async fn undo(State(app): State<Arc<App>>) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.undo(false)?))
+}
+
+async fn redo(State(app): State<Arc<App>>) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.undo(true)?))
+}
+
+async fn blocks_get(State(app): State<Arc<App>>) -> Response {
+    ok(app.routing.list_blocks())
+}
+
+async fn blocks_post(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let profile_id = required(
+        b.get("profileId").unwrap_or(&Value::Null),
+        "profileId is required",
+    )?
+    .to_string();
+    let node_ids: Vec<String> = b
+        .get("nodeIds")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if node_ids.is_empty() {
+        return Err(ModelError("node id required".into()));
+    }
+    let name = j::get(&b, "name").as_str();
+    Ok(created(app.routing.save_block(&profile_id, node_ids, name)?))
+}
+
+async fn block_export(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ModelError> {
+    let b = app.routing.get_block(&id)?;
+    let payload = json!({
+        "app": "sonicanvas",
+        "kind": "block",
+        "exportedAt": iso_now(),
+        "block": {"name": b["name"], "nodes": b["nodes"], "edges": b["edges"]}
+    });
+    Ok((StatusCode::OK, Json(payload)).into_response())
+}
+
+async fn blocks_import(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let spec = if b.get("block").and_then(|v| v.as_object()).is_some() {
+        b.get("block").and_then(|v| v.as_object()).cloned().unwrap()
+    } else {
+        b
+    };
+    Ok(created(app.routing.import_block(&spec)?))
+}
+
+async fn block_delete(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ModelError> {
+    Ok(ok(app.routing.remove_block(&id)?))
+}
+
+async fn prefs_get(State(app): State<Arc<App>>) -> Response {
+    ok(app.routing.preferences())
+}
+
+async fn prefs_put(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let p = app.routing.update_preferences(&obj(&body)?)?;
+    app.hub.publish("preferences", &p);
+    Ok(ok(p))
+}
+
+async fn events(State(app): State<Arc<App>>) -> Response {
+    let hub = app.hub.clone();
+    let routing = app.routing.clone();
+    let mut rx = hub.subscribe();
+    let stream = async_stream::stream! {
+        yield Ok::<Event, Infallible>(Event::default().event("hello").data(r#"{"platform":"windows"}"#));
+        let initial = routing.snapshot();
+        let mut seen = initial.get("revision").and_then(|v| v.as_i64()).unwrap_or(0);
+        yield Ok(Event::default()
+            .event("profiles")
+            .data(serde_json::to_string(&initial).unwrap_or_else(|_| "null".into())));
+        loop {
+            match tokio::time::timeout(Duration::from_secs(15), rx.recv()).await {
+                Ok(Ok(frame)) => {
+                    if let Some(revision) = frame.revision {
+                        if revision <= seen {
+                            continue;
+                        }
+                        seen = revision;
+                    }
+                    yield Ok(Event::default().event(frame.event).data(frame.data));
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                Err(_) => continue, // 空闲 15s：KeepAlive 注释帧
+            }
+        }
+    };
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().text("keepalive").interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+async fn events_log(State(app): State<Arc<App>>) -> Response {
+    ok(json!({"events": app.native.logs()}))
+}
+
+async fn log_post(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let message = j::get(&b, "message").as_str().unwrap_or("");
+    let level = j::get(&b, "level").as_str().unwrap_or("info").to_uppercase();
+    app.logger.log(&level, &format!("GUI: {}", message));
+    Ok(ok(json!({"logged": true})))
+}
+
+async fn physical(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.physical())
+}
+
+async fn devices_control(
+    State(app): State<Arc<App>>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    Ok(ok(
+        app.native
+            .device_control("device.control", Value::Object(b))
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn system_default(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    Ok(ok(
+        app.native
+            .device_control("system.setDefault", Value::Object(b))
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn apps_icon(
+    State(app): State<Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").cloned().unwrap_or_default();
+    match app
+        .native
+        .command("app.icon", json!({"name": name}))
+        .await
+    {
+        Ok(result) => {
+            use base64::Engine as _;
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(result["png"].as_str().unwrap_or(""));
+            match decoded {
+                Ok(bytes) => (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "image/png")],
+                    bytes,
+                )
+                    .into_response(),
+                Err(_) => ModelError("app icon payload is not valid base64".into()).into_response(),
+            }
+        }
+        Err(e) => core_err(e).into_response(),
+    }
+}
+
+async fn apps(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.apps())
+}
+
+async fn hardware(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.hardware())
+}
+
+async fn diagnostics(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.diagnostics())
+}
+
+async fn compat_probe(State(app): State<Arc<App>>) -> Result<Response, ModelError> {
+    Ok(ok(
+        app.native
+            .command("core.compatibility", json!({}))
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn system_audio_get(State(app): State<Arc<App>>) -> Response {
+    let active = app.routing.snapshot()["meta"]["activeProfileId"]
+        .as_str()
+        .map(|id| app.routing.get_profile(id).ok())
+        .flatten();
+    let active_system = active
+        .and_then(|p| {
+            p["nodes"].as_array().map(|nodes| {
+                nodes
+                    .iter()
+                    .any(|n| n["kind"].as_str() == Some("system"))
+            })
+        })
+        .unwrap_or(false);
+    ok(json!({"active": active_system}))
+}
+
+async fn system_audio_post(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let id = match j::get(&b, "profileId").as_str() {
+        Some(v) => v.to_string(),
+        None => app
+            .routing
+            .active_profile()
+            .and_then(|p| p["id"].as_str().map(|v| v.to_string()))
+            .unwrap_or_default(),
+    };
+    let id = required(&Value::String(id), "profileId is required")?.to_string();
+    let action = j::get(&b, "action").as_str().unwrap_or("");
+    if action == "off" {
+        return Ok(ok(
+            app.routing
+                .update_profile(&id, &json!({"active": false}).as_object().unwrap())?,
+        ));
+    }
+    if action != "on" {
+        return Err(ModelError("action must be on or off".into()));
+    }
+    let profile = app.routing.get_profile(&id)?;
+    let has_system = profile["nodes"]
+        .as_array()
+        .map(|nodes| nodes.iter().any(|n| n["kind"].as_str() == Some("system")))
+        .unwrap_or(false);
+    if !has_system {
+        let source = app.routing.add_node(
+            &id,
+            json!({"kind": "system", "name": "系统声音", "pinned": true, "x": 36, "y": 36})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )?;
+        let recorder = app.routing.add_node(
+            &id,
+            json!({"kind": "recorder", "name": "系统录音", "inChannels": 2, "pinned": true, "x": 390, "y": 36})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )?;
+        let source_id = source["id"].as_str().unwrap_or("").to_string();
+        let recorder_id = recorder["id"].as_str().unwrap_or("").to_string();
+        for channel in 0..2 {
+            app.routing.add_edge(
+                &id,
+                json!({
+                    "from": {"node": source_id, "ch": channel},
+                    "to": {"node": recorder_id, "ch": channel}
+                })
+                .as_object()
+                .unwrap(),
+            )?;
+        }
+    }
+    app.routing
+        .update_profile(&id, &json!({"active": true}).as_object().unwrap())?;
+    Ok(ok(json!({"active": true, "mode": "process-loopback-exclude-self"})))
+}
+
+async fn permissions_get() -> Response {
+    ok(json!({
+        "available": false,
+        "platform": "windows",
+        "mic": "unknown",
+        "audioCapture": "notRequired"
+    }))
+}
+
+async fn permissions_open() -> Result<Response, ModelError> {
+    let mut cmd = std::process::Command::new("explorer.exe");
+    cmd.arg("ms-settings:privacy-microphone");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map_err(|e| ModelError(format!("cannot open privacy settings: {}", e)))?;
+    Ok(ok(json!({"opened": true})))
+}
+
+async fn vdevices_get(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.vdevices())
+}
+
+async fn vdevices_mutation() -> Result<Response, ModelError> {
+    Err(ModelError(
+        "外部线材模式：虚拟声卡由 VB-CABLE/Voicemeeter 等外部驱动提供，请使用其自带安装器管理".into(),
+    ))
+}
+
+async fn record_status(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.recordings())
+}
+
+async fn record_start(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let node_id = required(
+        b.get("nodeId").unwrap_or(&Value::Null),
+        "nodeId is required",
+    )?
+    .to_string();
+    Ok(ok(
+        app.native
+            .start_recording(&node_id)
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn record_stop(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let node_id = required(
+        b.get("nodeId").unwrap_or(&Value::Null),
+        "nodeId is required",
+    )?
+    .to_string();
+    let wav = app
+        .native
+        .stop_recording(&node_id)
+        .await
+        .map_err(core_err)?;
+    Ok(ok(json!({"wav": wav})))
+}
+
+async fn record_files(State(app): State<Arc<App>>) -> Response {
+    ok(app.native.files())
+}
+
+async fn record_download(
+    State(app): State<Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ModelError> {
+    let file = q.get("file").map(|s| s.as_str()).unwrap_or("");
+    let path = app.native.own_recording(file)?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| ModelError("recording file not found".into()))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "audio/wav".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", name),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn record_reveal(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let file = required(
+        b.get("file").unwrap_or(&Value::Null),
+        "file is required",
+    )?
+    .to_string();
+    let path = app.native.own_recording(&file)?;
+    let mut cmd = std::process::Command::new("explorer.exe");
+    cmd.arg(format!("/select,{}", path.display()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map_err(|e| ModelError(format!("cannot open Explorer: {}", e)))?;
+    Ok(ok(json!({"file": path.to_string_lossy()})))
+}
+
+async fn plugins_get(
+    State(app): State<Arc<App>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let refresh = q.get("refresh").map(|v| v == "1").unwrap_or(false);
+    ok(app.plugins.scan(refresh).await)
+}
+
+async fn plugin_gui(
+    State(app): State<Arc<App>>,
+    Path((id, node)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    let active = app.routing.active_profile();
+    if active
+        .as_ref()
+        .and_then(|p| p["id"].as_str())
+        .map(|v| v != id)
+        .unwrap_or(true)
+    {
+        return Err(ModelError(
+            "plugin editor requires the active profile".into(),
+        ));
+    }
+    let mut b = obj(&body)?;
+    b.insert("nodeId".into(), Value::String(node.clone()));
+    let result = app
+        .native
+        .command("plugin.gui", Value::Object(b))
+        .await
+        .map_err(core_err)?;
+    app.hub.publish(
+        "ambient",
+        &json!({"kind": "plugin-gui", "nodeId": node, "open": result["open"].clone()}),
+    );
+    Ok(ok(result))
+}
+
+async fn plugin_retry(
+    State(app): State<Arc<App>>,
+    Path((id, node)): Path<(String, String)>,
+) -> Result<Response, ModelError> {
+    let profile = app.routing.get_profile(&id)?;
+    let found = profile["nodes"].as_array().and_then(|nodes| {
+        nodes.iter().find(|n| {
+            n["id"].as_str() == Some(node.as_str()) && n["kind"].as_str() == Some("plugin")
+        })
+    });
+    let n = found.ok_or_else(|| ModelError("plugin not found".into()))?;
+    Ok(ok(
+        app.native
+            .command(
+                "plugin.retry",
+                json!({"nodeId": node, "parameters": n["params"].clone()}),
+            )
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn plugin_state(
+    State(app): State<Arc<App>>,
+    Path((id, node)): Path<(String, String)>,
+) -> Result<Response, ModelError> {
+    let active = app.routing.active_profile();
+    if active
+        .as_ref()
+        .and_then(|p| p["id"].as_str())
+        .map(|v| v != id)
+        .unwrap_or(true)
+    {
+        return Err(ModelError("plugin state requires the active profile".into()));
+    }
+    Ok(ok(
+        app.native
+            .command("plugin.state", json!({"nodeId": node}))
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn plugin_replace_unavailable(request: Request) -> Response {
+    unavailable(request.uri().path())
+}
+
+async fn midi_get(State(app): State<Arc<App>>) -> Result<Response, ModelError> {
+    Ok(ok(
+        app.native
+            .command("midi.list", json!({}))
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn midi_keys(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let b = obj(&body).map(Value::Object).unwrap_or(Value::Null);
+    match app.native.command("midi.note", b).await {
+        Ok(result) => ok(result),
+        // 热路径：错误不上抛 GUI。
+        Err(_) => ok(json!({"ok": true})),
+    }
+}
+
+async fn midi_send(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    Ok(ok(
+        app.native
+            .command("midi.send", Value::Object(b))
+            .await
+            .map_err(core_err)?,
+    ))
+}
+
+async fn shell_shutdown(State(app): State<Arc<App>>, request: Request) -> Response {
+    let token = std::env::var("SONICANVAS_SHUTDOWN_TOKEN").ok().filter(|t| !t.is_empty());
+    let provided = request
+        .headers()
+        .get("x-sonicanvas-shell")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_string());
+    let authorized = match (token, provided) {
+        (Some(token), Some(provided)) => token == provided,
+        _ => false,
+    };
+    if !authorized {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let response = ok(json!({"stopping": true}));
+    let shutdown = app.shutdown.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = shutdown.send(true);
+    });
+    response
+}
+
+async fn api_unavailable(request: Request) -> Response {
+    unavailable(request.uri().path())
+}
+
+fn not_found() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn fallback_not_found() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn static_root(State(app): State<Arc<App>>) -> Response {
+    serve_static(&app, "").await
+}
+
+async fn static_path(State(app): State<Arc<App>>, Path(path): Path<String>) -> Response {
+    serve_static(&app, &path).await
+}
+
+async fn serve_static(app: &App, path: &str) -> Response {
+    let rel = if path.is_empty() { "index.html" } else { path };
+    if rel.split(['/']).any(|seg| seg == ".." || seg.contains('\\')) {
+        return not_found();
+    }
+    let candidate = app.web.join(rel);
+    let web_root = tokio::fs::canonicalize(&app.web).await.unwrap_or_else(|_| app.web.clone());
+    let canonical = match tokio::fs::canonicalize(&candidate).await {
+        Ok(c) => c,
+        Err(_) => return not_found(),
+    };
+    if !canonical.starts_with(&web_root) {
+        return not_found();
+    }
+    let bytes = match tokio::fs::read(&canonical).await {
+        Ok(b) => b,
+        Err(_) => return not_found(),
+    };
+    let mime = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .and_then(|e| match e.as_str() {
+            "html" => Some("text/html"),
+            "js" => Some("text/javascript"),
+            "css" => Some("text/css"),
+            "svg" => Some("image/svg+xml"),
+            "png" => Some("image/png"),
+            "json" => Some("application/json"),
+            "ico" => Some("image/x-icon"),
+            _ => None,
+        })
+        .unwrap_or("application/octet-stream");
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, mime.to_string())],
+        bytes,
+    )
+        .into_response()
+}
+
+// ---- 启动 ----
+
+fn print_usage() {
+    println!(
+        "sonicanvasd --home DIR --web DIR [--port 18439] [--native EXE]\nWindows control plane daemon (Rust)."
+    );
+}
+
+fn parse_args(args: &[String]) -> Result<HashMap<String, String>, String> {
+    let mut options = HashMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--help" {
+            print_usage();
+            std::process::exit(0);
+        }
+        if !matches!(arg.as_str(), "--home" | "--web" | "--port" | "--native") || i + 1 >= args.len()
+        {
+            return Err("unknown, duplicate or incomplete option".into());
+        }
+        if options.insert(arg.clone(), args[i + 1].clone()).is_some() {
+            return Err("unknown, duplicate or incomplete option".into());
+        }
+        i += 2;
+    }
+    Ok(options)
+}
+
+fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hasher.finalize().iter().map(|b| format!("{:02X}", b)).collect()
+}
+
+fn instance_id() -> String {
+    match std::env::var("SONICANVAS_SHUTDOWN_TOKEN") {
+        Ok(token) if !token.is_empty() => sha256_hex(&token),
+        _ => sha256_hex(&rand_hex(16)),
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("sonicanvasd-rs: {}", e);
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let options = parse_args(&args)?;
+    let port: u16 = match options.get("--port") {
+        Some(p) => p
+            .parse()
+            .map_err(|_| "port must be 1024..65535".to_string())?,
+        None => 18439,
+    };
+    if !(1024..=65535).contains(&port) {
+        return Err("port must be 1024..65535".into());
+    }
+    let home = match options.get("--home") {
+        Some(h) => std::path::absolute(h).map_err(|e| e.to_string())?,
+        None => std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("Sonicanvas"),
+    };
+    let web = match options.get("--web") {
+        Some(w) => std::path::absolute(w).map_err(|e| e.to_string())?,
+        None => PathBuf::from(std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .parent()
+            .unwrap_or(&PathBuf::from("."))
+            .to_path_buf())
+        .join("web"),
+    };
+    if !web.join("index.html").is_file() {
+        return Err("web directory must contain index.html".into());
+    }
+    let native = match options.get("--native") {
+        Some(n) => {
+            let p = std::path::absolute(n).map_err(|e| e.to_string())?;
+            if p.is_file() {
+                Some(p)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    std::fs::create_dir_all(&home).map_err(|e| format!("cannot create home: {}", e))?;
+    let logger = Arc::new(
+        Logger::create(&home).map_err(|e| format!("cannot open log file: {}", e))?,
+    );
+    let hub = Arc::new(EventHub::new());
+    let graph_notify = Arc::new(Notify::new());
+    let routing = Arc::new(
+        RoutingEngine::new(Some(&home), hub.clone(), graph_notify.clone())
+            .map_err(|e| e.to_string())?,
+    );
+    let native_core = native::start(
+        routing.clone(),
+        hub.clone(),
+        logger.clone(),
+        home.clone(),
+        native.clone(),
+        graph_notify.clone(),
+    );
+    let plugin_catalog = Arc::new(PluginCatalog::new(
+        native.unwrap_or_else(|| PathBuf::from("sc-audio-win.exe")),
+    ));
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let state = Arc::new(App {
+        home: home.clone(),
+        web,
+        port,
+        instance_id: instance_id(),
+        routing,
+        hub,
+        native: native_core,
+        plugins: plugin_catalog,
+        logger,
+        shutdown: shutdown_tx,
+    });
+    let port_guard = port;
+    let router = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/capabilities", get(capabilities))
+        .route("/api/profiles", get(profiles_get).post(profiles_post))
+        .route("/api/profiles/import", post(profiles_import))
+        .route(
+            "/api/profiles/{id}",
+            get(profile_get).patch(profile_patch).delete(profile_delete),
+        )
+        .route("/api/profiles/{id}/activate", post(profile_activate))
+        .route("/api/profiles/{id}/export", get(profile_export))
+        .route("/api/profiles/{id}/nodes", post(node_add))
+        .route(
+            "/api/profiles/{id}/nodes/{node}",
+            patch(node_patch).delete(node_delete),
+        )
+        .route("/api/profiles/{id}/nodes/{node}/dissolve", post(node_dissolve))
+        .route("/api/profiles/{id}/nodes/{node}/plugin-gui", post(plugin_gui))
+        .route(
+            "/api/profiles/{id}/nodes/{node}/plugin-retry",
+            post(plugin_retry),
+        )
+        .route(
+            "/api/profiles/{id}/nodes/{node}/plugin-state",
+            post(plugin_state),
+        )
+        .route(
+            "/api/profiles/{id}/nodes/{node}/plugin-replace/preview",
+            post(plugin_replace_unavailable),
+        )
+        .route(
+            "/api/profiles/{id}/nodes/{node}/plugin-replace",
+            post(plugin_replace_unavailable),
+        )
+        .route("/api/profiles/{id}/edges", post(edge_add))
+        .route(
+            "/api/profiles/{id}/edges/{edge}",
+            patch(edge_patch).delete(edge_delete),
+        )
+        .route("/api/undo", post(undo))
+        .route("/api/redo", post(redo))
+        .route("/api/blocks", get(blocks_get).post(blocks_post))
+        .route("/api/blocks/import", post(blocks_import))
+        .route("/api/blocks/{id}/export", get(block_export))
+        .route("/api/blocks/{id}", delete(block_delete))
+        .route("/api/preferences", get(prefs_get).put(prefs_put))
+        .route("/api/events", get(events))
+        .route("/api/events/log", get(events_log))
+        .route("/api/log", post(log_post))
+        .route("/api/physical", get(physical))
+        .route("/api/devices/control", post(devices_control))
+        .route("/api/system/default", post(system_default))
+        .route("/api/apps/icon", get(apps_icon))
+        .route("/api/apps", get(apps))
+        .route("/api/hardware", get(hardware))
+        .route("/api/diagnostics", get(diagnostics))
+        .route("/api/compatibility/probe", post(compat_probe))
+        .route("/api/system-audio", get(system_audio_get).post(system_audio_post))
+        .route("/api/permissions", get(permissions_get))
+        .route("/api/permissions/open-settings", post(permissions_open))
+        .route("/api/vdevices", get(vdevices_get).post(vdevices_mutation))
+        .route("/api/vdevices/{uid}", patch(vdevices_mutation).delete(vdevices_mutation))
+        .route("/api/record/status", get(record_status))
+        .route("/api/record/start", post(record_start))
+        .route("/api/record/stop", post(record_stop))
+        .route("/api/record/files", get(record_files))
+        .route("/api/record/download", get(record_download))
+        .route("/api/record/reveal", post(record_reveal))
+        .route("/api/plugins", get(plugins_get))
+        .route("/api/midi", get(midi_get))
+        .route("/api/midi/keys", post(midi_keys))
+        .route("/api/midi/send", post(midi_send))
+        .route("/api/shell/shutdown", post(shell_shutdown))
+        .route("/api/{*rest}", any(api_unavailable))
+        .route("/", get(static_root))
+        .route("/{*path}", get(static_path))
+        .fallback(fallback_not_found)
+        .layer(middleware::from_fn(move |req, next| guard(req, next, port_guard)))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("cannot bind 127.0.0.1:{}: {}", port, e))?;
+    // endpoint.json：原子写；退出时 instanceId 匹配才删。
+    let endpoint = home.join("endpoint.json");
+    let endpoint_tmp = home.join(format!("endpoint.json.{}.tmp", rand_hex(6)));
+    let endpoint_payload = json!({
+        "port": port,
+        "instanceId": state.instance_id,
+        "processId": std::process::id()
+    });
+    if std::fs::write(&endpoint_tmp, serde_json::to_vec(&endpoint_payload).unwrap_or_default())
+        .and_then(|_| std::fs::rename(&endpoint_tmp, &endpoint))
+        .is_err()
+    {
+        return Err("cannot write endpoint.json".into());
+    }
+    println!("SONICANVAS_READY http://127.0.0.1:{}", port);
+    state.logger.info(&format!(
+        "sonicanvasd-rs started on 127.0.0.1:{} home={}",
+        port,
+        state.home.display()
+    ));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    tokio::select! {
+        _ = shutdown_rx.changed() => {},
+        _ = tokio::signal::ctrl_c() => {},
+    }
+    state.logger.info("shutting down");
+    // 优雅关闭核子进程（core.shutdown + kill）。
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.native.shutdown_core(),
+    )
+    .await;
+    server.abort();
+    // endpoint.json 清理。
+    if let Ok(text) = std::fs::read_to_string(&endpoint) {
+        if serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("instanceId").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            == Some(state.instance_id.clone())
+        {
+            let _ = std::fs::remove_file(&endpoint);
+        }
+    }
+    Ok(())
+}

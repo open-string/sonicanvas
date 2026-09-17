@@ -1,0 +1,21 @@
+[package]
+name = "sonicanvasd-rs"
+version = "1.1.0"
+edition = "2021"
+description = "Sonicanvas Windows control-plane daemon (Rust rewrite of windows/control)"
+
+[[bin]]
+name = "sonicanvasd-rs"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = true }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+async-stream = "0.3"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 2

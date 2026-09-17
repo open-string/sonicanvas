@@ -1,0 +1,12 @@
+# 本机构建说明：x86_64-pc-windows-gnu 目标。
+# 链接器/ld 用 rustup 自带 self-contained 工具（PATH 中优先，勿把完整 mingw bin 放进 PATH，
+# 否则其 ld/gcc 会拦截并因缺 libgcc_eh 报错）。
+# raw-dylib（windows-sys）需要 dlltool+as；从 w64devkit 拷贝到 shim：
+#   mkdir -p ../../build/rust-shim
+#   cp ~/tools/w64devkit/bin/{as,dlltool}.exe ../../build/rust-shim/
+# 构建命令：
+#   export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained:<repo>/build/rust-shim:$PATH"
+#   cargo build --release
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+rustflags = ["-C", "dlltool=C:/Users/Yihui/lab/wavway/build/rust-shim/dlltool.exe"]
