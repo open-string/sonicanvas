@@ -1,0 +1,10 @@
+# GNU 工具链配置（免 MSVC），与 control-rs 的差异：
+# - 链接器用绝对路径锁死 rustup self-contained 的 gcc，防止 PATH 里
+#   w64devkit 的同名驱动抢链接（会因运行时库不匹配报 libgcc_eh 缺失）。
+# - PATH 尾部挂 w64devkit/bin：只为给 tauri-winres 的 windres 提供
+#   预处理器 gcc（self-contained 里没有裸名 gcc/as/windres）。
+# 构建命令见 ../control-rs/.cargo/config.toml 注释，PATH 改为：
+#   export PATH="$HOME/.cargo/bin:<self-contained>:$HOME/tools/w64devkit/bin:$PATH"
+[target.x86_64-pc-windows-gnu]
+linker = "C:/Users/Yihui/.rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe"
+rustflags = ["-C", "dlltool=C:/Users/Yihui/lab/wavway/build/rust-shim/dlltool.exe"]
