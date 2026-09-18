@@ -278,6 +278,8 @@ const zh = {
   'rec.empty': '还没有录音',
 
   'canvas.zoomAria': '画布缩放',
+  'win.min': '最小化', 'win.max': '最大化 / 还原', 'win.close': '关闭',
+  'win.controls': '窗口控制',
   'canvas.zoomOut': '缩小画布（⌘−）',
   'canvas.zoomIn': '放大画布（⌘+）',
   'canvas.zoomReset': '重置缩放（⌘0）',
@@ -888,6 +890,8 @@ const en = {
   'rec.empty': 'No recordings yet',
 
   'canvas.zoomAria': 'Canvas zoom',
+  'win.min': 'Minimize', 'win.max': 'Maximize / restore', 'win.close': 'Close',
+  'win.controls': 'Window controls',
   'canvas.zoomOut': 'Zoom out (⌘−)',
   'canvas.zoomIn': 'Zoom in (⌘+)',
   'canvas.zoomReset': 'Reset zoom (⌘0)',

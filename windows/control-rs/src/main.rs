@@ -73,7 +73,7 @@ async fn run() -> Result<(), String> {
         }
         None => None,
     };
-    let handle = start_daemon(DaemonConfig { port, home, web, native }).await?;
+    let handle = start_daemon(DaemonConfig { port, home, web, native, window: None }).await?;
     tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
     handle.shutdown().await;
     Ok(())

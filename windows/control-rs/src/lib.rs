@@ -37,6 +37,10 @@ use tokio::sync::{Notify, watch};
 
 const APP_VERSION: &str = "1.1.0-windows-preview.6";
 
+/// 桌面壳窗口控制器：GUI 经同源 HTTP 触发原生窗口动作（见 /api/shell/window）。
+/// 避开 Tauri 远程页面 IPC 限制 —— webview 加载的是 http:// 外部地址。
+pub type WindowController = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct App {
     home: PathBuf,
     web: PathBuf,
@@ -48,6 +52,7 @@ pub struct App {
     plugins: Arc<PluginCatalog>,
     logger: Arc<Logger>,
     shutdown: watch::Sender<bool>,
+    window_controller: std::sync::RwLock<Option<WindowController>>,
 }
 
 impl IntoResponse for ModelError {
@@ -177,6 +182,7 @@ async fn health(State(app): State<Arc<App>>) -> Response {
         "dataDirectory": app.home.to_string_lossy(),
         "logDirectory": app.home.join("logs").to_string_lossy(),
         "hardware": app.native.ready(),
+        "desktopShell": app.window_controller.read().map(|g| g.is_some()).unwrap_or(false),
         "profiles": snapshot["profiles"].as_array().map(|a| a.len()).unwrap_or(0),
         "activeProfileId": snapshot["meta"]["activeProfileId"].clone()
     }))
@@ -808,6 +814,58 @@ async fn midi_send(State(app): State<Arc<App>>, body: Bytes) -> Result<Response,
     ))
 }
 
+/// 桌面壳窗口动作：同源 HTTP → 壳进程原生窗口操作。
+/// 动作集合与 GUI 侧约定一致；drag 依赖调用时鼠标键仍按下（本地回环延迟 ~1ms）。
+async fn shell_window(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let controller = app
+        .window_controller
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(controller) = controller else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "no desktop shell window attached"})),
+        )
+            .into_response();
+    };
+    let action = match obj(&body) {
+        Ok(mut b) => b.remove("action").and_then(|v| v.as_str().map(|s| s.to_string())),
+        Err(_) => None,
+    };
+    let Some(action) = action else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "action is required"})),
+        )
+            .into_response();
+    };
+    match action.as_str() {
+        "minimize" | "maximize" | "restore" | "maximize-toggle" | "close" | "drag" => {
+            // 壳侧窗口操作是同步原生命调；放到阻塞线程避免卡 tokio worker。
+            let label = action.clone();
+            let result = tokio::task::spawn_blocking(move || controller(&action))
+                .await;
+            match result {
+                Ok(()) => ok(json!({"handled": true, "action": label})),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"ok": false, "error": e.to_string()})),
+                )
+                    .into_response(),
+            }
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "action must be minimize, maximize, restore, maximize-toggle, close or drag"
+            })),
+        )
+            .into_response(),
+    }
+}
+
 async fn shell_shutdown(State(app): State<Arc<App>>, request: Request) -> Response {
     let token = std::env::var("SONICANVAS_SHUTDOWN_TOKEN").ok().filter(|t| !t.is_empty());
     let provided = request
@@ -914,6 +972,8 @@ pub struct DaemonConfig {
     pub home: PathBuf,
     pub web: PathBuf,
     pub native: Option<PathBuf>,
+    /// 可选：桌面壳窗口控制器（也可启动后经 DaemonHandle 注入）。
+    pub window: Option<WindowController>,
 }
 
 /// 已启动的守护进程句柄：持有监听端口与优雅关闭通道。
@@ -931,6 +991,12 @@ impl DaemonHandle {
     }
     pub fn state(&self) -> Arc<App> {
         self.state.clone()
+    }
+    /// 注入/移除窗口控制器（壳建窗后再接线的场景）。
+    pub fn set_window_controller(&self, controller: Option<WindowController>) {
+        if let Ok(mut guard) = self.state.window_controller.write() {
+            *guard = controller;
+        }
     }
     /// 优雅关闭：core.shutdown + kill、停 HTTP、清理 endpoint.json。
     pub async fn shutdown(self) {
@@ -984,6 +1050,7 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle, String> {
         plugins: plugin_catalog,
         logger,
         shutdown: shutdown_tx.clone(),
+        window_controller: std::sync::RwLock::new(cfg.window.clone()),
     });
     // 先绑定拿实际端口（port=0 时系统分配），guard 校验用实际端口。
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
@@ -1098,6 +1165,7 @@ fn build_router(state: Arc<App>, port: u16) -> Router {
         .route("/api/midi/keys", post(midi_keys))
         .route("/api/midi/send", post(midi_send))
         .route("/api/shell/shutdown", post(shell_shutdown))
+        .route("/api/shell/window", post(shell_window))
         .route("/api/{*rest}", any(api_unavailable))
         .route("/", get(static_root))
         .route("/{*path}", get(static_path))

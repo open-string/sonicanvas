@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Sonicanvas 桌面壳（Tauri 2）：同进程内嵌 Rust 控制面守护进程，
 //! WebView2 窗口直接打开守护进程地址（复用原 Web GUI，含融合顶栏）。
-//! 无原生 menubar —— 菜单功能全部在 Web 顶栏内。
+//! 无边框窗口：标题栏与 Web 顶栏融合（窗口控制在顶栏内、拖拽经
+//! /api/shell/window 同源回调），无原生 menubar。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use sonicanvasd_rs::{start_daemon, DaemonConfig, DaemonHandle};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 struct Daemon(Mutex<Option<DaemonHandle>>);
@@ -56,25 +57,61 @@ fn main() {
                 home: home.clone(),
                 web,
                 native,
+                window: None,
             }))
             .map_err(|e| {
-                // 启动失败时给出可见信息（release 无控制台，弹系统对话框）。
                 let msg = format!("Sonicanvas 控制服务启动失败：{}", e);
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.eval(&format!("document.body.innerHTML = {:#?}", msg));
-                }
                 std::io::Error::new(std::io::ErrorKind::Other, msg)
             })?;
             let port = handle.port();
             let url: tauri::Url = format!("http://127.0.0.1:{}", port)
                 .parse()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("bad url: {}", e)))?;
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url))
-                .title("Sonicanvas")
-                .inner_size(1280.0, 800.0)
-                .min_inner_size(860.0, 560.0)
-                .build()
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            let window = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::External(url),
+            )
+            .title("Sonicanvas")
+            .inner_size(1280.0, 800.0)
+            .min_inner_size(860.0, 560.0)
+            .decorations(false)
+            .build()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            // 无边框窗口保留 DWM 阴影与系统圆角（Win11）。
+            #[cfg(target_os = "windows")]
+            let _ = window.set_shadow(true);
+            // 窗口控制器：GUI 经守护进程同源 HTTP 触发原生窗口动作。
+            let app_handle = app.handle().clone();
+            handle.set_window_controller(Some(Arc::new(move |action: &str| {
+                let win = match app_handle.get_webview_window("main") {
+                    Some(w) => w,
+                    None => return,
+                };
+                let _ = match action {
+                    "minimize" => win.minimize(),
+                    "maximize" => win.maximize(),
+                    "restore" => {
+                        // 最小化 → 还原（unminimize）；若还原前是最大化态由系统自动恢复。
+                        let _ = win.unminimize();
+                        if !win.is_maximized().unwrap_or(false) {
+                            win.unmaximize()
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    "maximize-toggle" => {
+                        if win.is_maximized().unwrap_or(false) {
+                            win.unmaximize()
+                        } else {
+                            win.maximize()
+                        }
+                    }
+                    "close" => win.close(),
+                    "drag" => win.start_dragging(),
+                    _ => Ok(()),
+                };
+            })));
             app.manage(Daemon(Mutex::new(Some(handle))));
             Ok(())
         })

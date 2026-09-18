@@ -26,6 +26,7 @@ import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } f
 
 const state = {
   pluginErrors: {}, // nodeId -> 插件加载失败原因（降级直通徽标）
+  desktopShell: false, // 桌面壳（无边框窗口）模式：顶栏承担标题栏（窗口控制 + 拖拽）
   profiles: [],
   activeId: null,
   pending: 0, // 已发出未回证的操作数（SSE profiles 到达清零）—— 胶囊同步点
@@ -372,6 +373,9 @@ async function loadAll() {
   state.platform = health?.platform;
   state.dataDirectory = health?.dataDirectory;
   state.logDirectory = health?.logDirectory;
+  state.desktopShell = health?.desktopShell === true; // 无边框壳：顶栏即标题栏
+  document.body.classList.toggle('desktop-shell', state.desktopShell);
+  renderWinControls();
   setPlatform(state.platform);
   applyLang();
   ensureSelection();
@@ -1160,6 +1164,34 @@ function renderTopbar() {
     off.hidden = state.connected !== false;
   }
   pushUiState(); // 菜单栏数据源（app 壳）：无壳时零开销直接返回
+  renderWinControls();
+}
+
+/* ---------------- 桌面壳窗口控制（desktopShell 模式）----------------
+ * 无边框窗口下顶栏即标题栏：窗口按钮走守护进程同源 HTTP
+ * （/api/shell/window → 壳进程原生调用），浏览器模式全部隐藏。 */
+let winControlsBound = false;
+function renderWinControls() {
+  const box = $('#win-controls');
+  if (!box) return;
+  box.hidden = !state.desktopShell;
+  if (!state.desktopShell || winControlsBound) return;
+  winControlsBound = true;
+  const send = (action) => api('POST', '/api/shell/window', { action }).catch(() => {});
+  $('#win-min').addEventListener('click', () => send('minimize'));
+  $('#win-max').addEventListener('click', () => send('maximize-toggle'));
+  $('#win-close').addEventListener('click', () => send('close'));
+  // 拖拽/双击最大化：命中在顶栏非交互区才生效（与画布空白守卫同思路）
+  const interactive = 'button, input, select, textarea, a, [data-action], [role="toolbar"], .pc-btn, .sync-dot, .conn-off';
+  const bar = $('#topbar');
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest(interactive)) return;
+    send('drag');
+  });
+  bar.addEventListener('dblclick', (e) => {
+    if (e.target.closest(interactive)) return;
+    send('maximize-toggle');
+  });
 }
 
 /** Profile 胶囊：当前配置（绿点 = 启用中）+ 下拉切换；新建入口在下拉底部。 */
