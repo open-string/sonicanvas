@@ -13,6 +13,26 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+
+
+class _RetryingTempDir:
+    """TemporaryDirectory 的清理重试版：刚终结的核心进程释放录音 WAV
+    句柄可能滞后几毫秒（Windows 内核/杀软扫描），立即 rmtree 会输掉竞态。"""
+
+    def __enter__(self):
+        self._path = tempfile.mkdtemp(prefix='sonicanvas-audio-')
+        return self._path
+
+    def __exit__(self, *exc):
+        import shutil, time
+        for _ in range(10):
+            try:
+                shutil.rmtree(self._path)
+                break
+            except PermissionError:
+                time.sleep(0.5)
+        return False
+
 import time
 import wave
 
@@ -53,9 +73,11 @@ def wait_for(predicate, seconds=10):
     raise AssertionError('timed out')
 
 
-with tempfile.TemporaryDirectory(prefix='sonicanvas-audio-') as home:
+with _RetryingTempDir() as home:
     with open(Path(home) / 'server.log', 'w+') as log:
-        proc = subprocess.Popen([a.dotnet, str(Path(a.control).resolve()), '--home', home,
+        control = str(Path(a.control).resolve())
+        argv = [control] if control.endswith('.exe') else [a.dotnet, control]  # Rust exe launches directly; .dll goes through dotnet
+        proc = subprocess.Popen(argv + ['--home', home,
                                  '--web', str(Path(a.web).resolve()), '--native', str(Path(a.native).resolve()),
                                  '--port', str(port)], stdout=log, stderr=log, env={**os.environ, 'SONICANVAS_SHUTDOWN_TOKEN': 'isolated-audio-test'})
         try:

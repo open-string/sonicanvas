@@ -74,7 +74,11 @@ async fn run() -> Result<(), String> {
         None => None,
     };
     let handle = start_daemon(DaemonConfig { port, home, web, native, window: None }).await?;
-    tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
+    // ctrl_c 或 /api/shell/shutdown（token 校验通过）任一先到。
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r.map_err(|e| e.to_string())?,
+        () = handle.wait_shutdown() => {}
+    }
     handle.shutdown().await;
     Ok(())
 }

@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory(prefix='sonicanvas-plugin-http-') as home:
     with open(Path(home)/'test.log','w+',encoding='utf-8') as log:
         proc=None
         def launch():
-            child=subprocess.Popen([a.dotnet,str(Path(a.control).resolve()),'--home',home,'--port',str(port),'--web',str(Path(a.web).resolve()),'--native',str(Path(a.native).resolve())],stdout=log,stderr=log,env={**os.environ,'SONICANVAS_SHUTDOWN_TOKEN':'plugin-http-test','SONICANVAS_PLUGIN_PATH':str(Path(a.fixtures).resolve())})
+            control=str(Path(a.control).resolve())
+            argv=[control] if control.endswith('.exe') else [a.dotnet,control]  # Rust exe launches directly; .dll goes through dotnet
+            child=subprocess.Popen(argv+['--home',home,'--port',str(port),'--web',str(Path(a.web).resolve()),'--native',str(Path(a.native).resolve())],stdout=log,stderr=log,env={**os.environ,'SONICANVAS_SHUTDOWN_TOKEN':'plugin-http-test','SONICANVAS_PLUGIN_PATH':str(Path(a.fixtures).resolve())})
             wait(lambda:api('GET','hardware')['ready']);return child
         try:
             proc=launch()

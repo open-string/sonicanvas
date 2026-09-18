@@ -470,11 +470,11 @@ impl Supervisor {
                 }
                 self.publish_hardware();
                 self.hub.publish("recordings", &json!([]));
-                self.kill();
+                self.kill().await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
-        self.kill();
+        self.kill().await;
     }
 
     async fn ensure_running(&mut self) -> bool {
@@ -578,7 +578,7 @@ impl Supervisor {
     }
 
     async fn launch(&mut self) -> Result<(), String> {
-        self.kill();
+        self.kill().await;
         let mut cmd = Command::new(&self.exe);
         cmd.arg("core")
             .stdin(std::process::Stdio::piped())
@@ -589,6 +589,44 @@ impl Supervisor {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start Windows audio core: {}", e))?;
+        // 孤儿根治：把核心挂进 KILL_ON_JOB_CLOSE 的 Job Object。守护进程无论
+        // 优雅退出还是被强杀（TerminateProcess 不走任何回调，管道 EOF 也
+        // 不可靠 —— 实测强杀后核心残留并占住录音 WAV），内核都会在 Job
+        // 句柄关闭时连带终结核心。句柄故意泄漏至进程退出。
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            };
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job != std::ptr::null_mut() {
+                    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    let ok = windows_sys::Win32::System::JobObjects::SetInformationJobObject(
+                        job,
+                        JobObjectExtendedLimitInformation,
+                        &info as *const _ as *const core::ffi::c_void,
+                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    );
+                    let assigned = child
+                        .raw_handle()
+                        .map(|h| AssignProcessToJobObject(job, h as _) != 0)
+                        .unwrap_or(false);
+                    if ok == 0 || !assigned {
+                        // Job 失败不阻断启动：优雅关闭路径仍会显式 kill。
+                        eprintln!(
+                            "job-object setup failed: set={} assign={} err={}",
+                            ok,
+                            assigned,
+                            windows_sys::Win32::Foundation::GetLastError()
+                        );
+                        windows_sys::Win32::Foundation::CloseHandle(job as _);
+                    }
+                }
+            }
+        }
         let pid = child.id();
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -648,9 +686,12 @@ impl Supervisor {
         Ok(())
     }
 
-    fn kill(&mut self) {
+    async fn kill(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.child.start_kill();
+            // 等待进程真正终结并释放文件句柄（录音 WAV 锁）：start_kill 是
+            // 异步终止，立即返回会让句柄清理滞后于调用方（如临时目录删除）。
+            let _ = tokio::time::timeout(Duration::from_secs(2), c.child.wait()).await;
         }
         self.applied_key = None;
         self.applied_profile = None;
@@ -710,7 +751,7 @@ impl Supervisor {
         match tokio::time::timeout(Duration::from_secs(30), work).await {
             Ok(result) => result,
             Err(_) => {
-                self.kill();
+                self.kill().await;
                 Err(CallError::Io(
                     "audio core command timed out; core was restarted to avoid stale replies"
                         .into(),

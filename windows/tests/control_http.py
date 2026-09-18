@@ -38,7 +38,9 @@ def ok(method, path, body=None):
 
 with tempfile.TemporaryDirectory(prefix='sonicanvas-http-') as folder:
     with open(Path(folder) / 'server.log', 'w+') as log:
-        process = subprocess.Popen([args.dotnet, str(Path(args.control).resolve()), '--home', folder,
+        control = str(Path(args.control).resolve())
+        argv = [control] if control.endswith('.exe') else [args.dotnet, control]  # Rust exe launches directly; .dll goes through dotnet
+        process = subprocess.Popen(argv + ['--home', folder,
                                     '--web', str(Path(args.web).resolve()), '--port', str(port)], stdout=log, stderr=log)
         try:
             for _ in range(100):

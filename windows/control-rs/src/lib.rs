@@ -998,6 +998,18 @@ impl DaemonHandle {
             *guard = controller;
         }
     }
+    /// 等待 /api/shell/shutdown 触发的退出信号（CLI 宿主与 ctrl_c 一起 select）。
+    pub async fn wait_shutdown(&self) {
+        let mut rx = self.shutdown.subscribe();
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
     /// 优雅关闭：core.shutdown + kill、停 HTTP、清理 endpoint.json。
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
