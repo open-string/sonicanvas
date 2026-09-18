@@ -682,24 +682,26 @@ impl RoutingEngine {
     }
 
     /// AutoLife 最小集：默认设备补入 / 消失设备移除（auto、未连线、未 pinned、不在 autoHidden 窗）。
-    pub fn reconcile_activity(&self, physical: &Value) -> Result<Value, ModelError> {
+    /// desired 去重插入（node 工厂校验 + NodeKey 去重）。
+    fn offer_spec(desired: &mut Vec<(String, Value)>, spec: Value) {
+        if let Some(so) = spec.as_object() {
+            if let Ok(n) = model::node(so) {
+                let key = model::node_key(&Value::Object(n));
+                if !desired.iter().any(|(k, _)| k == &key) {
+                    desired.push((key, spec));
+                }
+            }
+        }
+    }
+
+    pub fn reconcile_activity(&self, physical: &Value, apps: &Value) -> Result<Value, ModelError> {
         self.mutate(None, |s| {
             let now = now_ms();
             let mut desired: Vec<(String, Value)> = vec![];
-            let mut offer = |spec: Value| {
-                if let Some(so) = spec.as_object() {
-                    if let Ok(n) = model::node(so) {
-                        let key = model::node_key(&Value::Object(n));
-                        if !desired.iter().any(|(k, _)| k == &key) {
-                            desired.push((key, spec));
-                        }
-                    }
-                }
-            };
             if let Some(cards) = physical["cards"].as_array() {
                 for card in cards {
                     if flag(&card["default"]) || flag(&card["defaultInput"]) {
-                        offer(json!({
+                        Self::offer_spec(&mut desired, json!({
                             "kind": "soundcard",
                             "device": card,
                             "channels": card["channels"].clone(),
@@ -714,13 +716,84 @@ impl RoutingEngine {
             ] {
                 if let Some(devices) = list.as_array() {
                     for d in devices {
-                        if flag(&d["default"]) {
-                            offer(json!({
+                        // 线缆端点（已标 cardUid）以其声卡形态出现，防物理/虚拟重复
+                        if flag(&d["default"]) && d.get("cardUid").is_none() {
+                            Self::offer_spec(&mut desired, json!({
                                 "kind": kind,
                                 "device": d,
                                 "channels": d["channels"].clone(),
                                 "x": x
                             }));
+                        }
+                    }
+                }
+            }
+            // 应用 AutoLife（对齐 C# ReconcileActivity）：发声/录音应用自动上画布，
+            // 其占用端点以声卡形态加入；有应用播放时补默认输出。
+            let show_self = preferences_in(s)
+                .get("selfNode")
+                .map(|v| flag(v))
+                .unwrap_or(false);
+            let endpoint_offer = |desired: &mut Vec<(String, Value)>, id: &str, input: bool| {
+                let cards = physical["cards"].as_array().cloned().unwrap_or_default();
+                if let Some(card) = cards.iter().find(|c| {
+                    c[if input { "captureEndpointId" } else { "renderEndpointId" }]
+                        .as_str()
+                        == Some(id)
+                }) {
+                    Self::offer_spec(
+                        desired,
+                        json!({"kind": "soundcard", "device": card, "channels": card["channels"].clone(), "x": 780}),
+                    );
+                    return;
+                }
+                let list = if input { &physical["inputs"] } else { &physical["outputs"] };
+                if let Some(d) = list.as_array().and_then(|a| a.iter().find(|d| d["id"].as_str() == Some(id))) {
+                    Self::offer_spec(
+                        desired,
+                        json!({"kind": if input { "input" } else { "device" }, "device": d, "channels": d["channels"].clone(),
+                               "x": if input { 36 } else { 780 }}),
+                    );
+                }
+            };
+            let mut playing = false;
+            for app in apps.as_array().cloned().unwrap_or_default() {
+                let name = app["name"].as_str().unwrap_or("").to_string();
+                if !show_self
+                    && matches!(
+                        name.to_lowercase().as_str(),
+                        "sonicanvas" | "sonicanvasd" | "sonicanvasd-rs" | "sc-audio-win" | "sonicanvas-cli"
+                    )
+                {
+                    continue;
+                }
+                if !flag(&app["audioActive"]) && !flag(&app["recording"]) {
+                    continue;
+                }
+                let recording = flag(&app["recording"]);
+                let mut spec = json!({"kind": "application", "app": name, "x": if recording { 390 } else { 36 }});
+                for key in ["platform", "pid", "executablePath", "processCreatedAt"] {
+                    if !app[key].is_null() {
+                        spec[key] = app[key].clone();
+                    }
+                }
+                Self::offer_spec(&mut desired, spec);
+                playing |= flag(&app["playing"]);
+                for (list, is_input) in [(&app["inputDevices"], true), (&app["outputDevices"], false)] {
+                    for e in list.as_array().cloned().unwrap_or_default() {
+                        if let Some(id) = e.as_str() {
+                            endpoint_offer(&mut desired, id, is_input);
+                        }
+                    }
+                }
+            }
+            if playing {
+                if let Some(outputs) = physical["outputs"].as_array() {
+                    for d in outputs {
+                        if flag(&d["default"]) && d.get("cardUid").is_none() {
+                            if let Some(id) = d["id"].as_str() {
+                                endpoint_offer(&mut desired, id, false);
+                            }
                         }
                     }
                 }
@@ -815,13 +888,13 @@ impl RoutingEngine {
                         }
                     }
                 }
-                // 移除消失设备的 auto 节点（应用节点 AutoLife 降级不做）。
+                // 移除消失设备/应用的 auto 节点。
                 new_nodes.retain(|n| {
                     let id = n["id"].as_str().unwrap_or("").to_string();
                     let key = model::node_key(n);
                     let removable = matches!(
                         model::kind_of(n),
-                        "input" | "device" | "soundcard"
+                        "input" | "device" | "application" | "soundcard"
                     ) && n["params"]["pinned"].as_bool() != Some(true)
                         && !wired(&id)
                         && !desired.iter().any(|(k, _)| k == &key)

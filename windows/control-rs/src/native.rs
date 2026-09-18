@@ -805,7 +805,7 @@ impl Supervisor {
             state.apps = processes.clone();
         }
         let physical_snapshot = self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).physical.clone();
-        if let Err(e) = self.routing.reconcile_activity(&physical_snapshot) {
+        if let Err(e) = self.routing.reconcile_activity(&physical_snapshot, &processes) {
             self.log(&format!("AutoLife reconcile failed: {}", e.0));
         }
         if device_key != self.last_physical {
@@ -1038,46 +1038,52 @@ fn external_name(name: &str) -> bool {
         .any(|p| lower.contains(p))
 }
 
-/// 去掉 input/output 词后归一化，用于配对同一根线材的两端。
-fn normalize_cable(name: &str) -> String {
-    let mut out: Vec<&str> = vec![];
-    let lower = name.to_lowercase();
-    for word in lower.split_whitespace() {
-        if word == "input" || word == "output" {
-            continue;
-        }
-        out.push(word);
-    }
-    out.join(" ")
-}
-
-fn strip_word(name: &str, word: &str) -> String {
+/// 线材端点显示名：去掉方向词（input/output/in/out），保留通道数变体（如 "16ch"）。
+fn cable_pretty(name: &str) -> String {
     let kept: Vec<&str> = name
         .split_whitespace()
-        .filter(|w| !w.eq_ignore_ascii_case(word))
+        .filter(|w| {
+            let l = w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            !matches!(l.as_str(), "input" | "output" | "in" | "out")
+        })
         .collect();
-    kept.join(" ")
+    let joined = kept.join(" ");
+    if joined.is_empty() { name.to_string() } else { joined }
 }
 
-/// 从核 core.devices 合成外部线材卡：(cards 注入结果, ext 卡数组, ext 线数组)。
+/// 配对键：去掉方向词与 "Nch" 通道词后归一化 —— 同一根线材的播放/采集两端相等。
+fn cable_pair_key(name: &str) -> String {
+    cable_pretty(&name.to_lowercase())
+        .split_whitespace()
+        .filter(|w| !(w.len() > 2 && w.ends_with("ch") && w[..w.len()-2].chars().all(|c| c.is_ascii_digit())))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 从核 core.devices 合成外部线材卡，并把线缆两端统一标记为虚拟设备：
+/// 返回 (增强后的 devices，物理设备三列表中的线缆端点已带 virtual/external/cardUid，
+/// 物理设备与虚拟设备不再重复出现), ext 卡数组, ext 线数组。
 pub fn synthesize_external(devices: &Value) -> (Value, Value, Value) {
-    let empty: Vec<Value> = vec![];
-    let outputs = devices["outputs"].as_array().cloned().unwrap_or(empty.clone());
-    let inputs = devices["inputs"].as_array().cloned().unwrap_or(empty);
+    let outputs = devices["outputs"].as_array().cloned().unwrap_or_default();
+    let inputs = devices["inputs"].as_array().cloned().unwrap_or_default();
     let existing_cards = devices["cards"].as_array().cloned().unwrap_or_default();
     let mut cards: Vec<Value> = vec![];
     let mut cables: Vec<Value> = vec![];
+    // (render id, capture id, uid)：两端标记用。
+    let mut owned: Vec<(String, String, String)> = vec![];
     for r in &outputs {
         let r_name = r["name"].as_str().unwrap_or("");
-        if !external_name(r_name) || !r_name.to_lowercase().contains("input") {
+        if !external_name(r_name) {
             continue;
         }
         let r_id = r["id"].as_str().unwrap_or("");
+        let r_key = cable_pair_key(r_name);
+        let r_ch = rounded(&r["channels"]).unwrap_or(2);
         let c = inputs.iter().find(|c| {
             let c_name = c["name"].as_str().unwrap_or("");
             external_name(c_name)
-                && c_name.to_lowercase().contains("output")
-                && normalize_cable(c_name) == normalize_cable(r_name)
+                && cable_pair_key(c_name) == r_key
+                && rounded(&c["channels"]).unwrap_or(2) == r_ch
         });
         let c = match c {
             Some(c) => c,
@@ -1091,13 +1097,13 @@ pub fn synthesize_external(devices: &Value) -> (Value, Value, Value) {
         if already {
             continue;
         }
-        let channels = rounded(&r["channels"]).unwrap_or(2);
+        let uid = format!("ext:{}", r_id);
         let card = json!({
-            "uid": format!("ext:{}", r_id),
-            "id": format!("ext:{}", r_id),
-            "instanceId": format!("ext:{}", r_id),
-            "name": strip_word(r_name, "input"),
-            "channels": channels,
+            "uid": uid,
+            "id": uid.clone(),
+            "instanceId": uid.clone(),
+            "name": cable_pretty(r_name),
+            "channels": r_ch,
             "rate": 48000,
             "virtual": true,
             "external": true,
@@ -1112,11 +1118,12 @@ pub fn synthesize_external(devices: &Value) -> (Value, Value, Value) {
         });
         cards.push(card);
         cables.push(json!({
-            "name": c["name"],
-            "channels": channels,
+            "name": cable_pretty(r_name),
+            "channels": r_ch,
             "renderEndpointId": r_id,
             "captureEndpointId": c_id
         }));
+        owned.push((r_id.to_string(), c_id.to_string(), uid));
     }
     let mut augmented = devices.clone();
     {
@@ -1130,6 +1137,24 @@ pub fn synthesize_external(devices: &Value) -> (Value, Value, Value) {
                 arr.push(c.clone());
             }
         }
+        // 统一为虚拟设备：线缆端点（含未能配对的残端）不再以物理设备身份出现。
+        for list in ["inputs", "outputs"] {
+            if let Some(arr) = augmented.get_mut(list).and_then(|v| v.as_array_mut()) {
+                for d in arr.iter_mut() {
+                    let name = d["name"].as_str().unwrap_or("").to_string();
+                    if !external_name(&name) {
+                        continue;
+                    }
+                    let id = d["id"].as_str().unwrap_or("").to_string();
+                    let obj = d.as_object_mut().unwrap();
+                    obj.insert("virtual".into(), Value::Bool(true));
+                    obj.insert("external".into(), Value::Bool(true));
+                    if let Some((_, _, uid)) = owned.iter().find(|(r, c, _)| r == &id || c == &id) {
+                        obj.insert("cardUid".into(), Value::String(uid.clone()));
+                    }
+                }
+            }
+        }
     }
     (
         augmented,
@@ -1137,3 +1162,4 @@ pub fn synthesize_external(devices: &Value) -> (Value, Value, Value) {
         Value::Array(cables),
     )
 }
+
