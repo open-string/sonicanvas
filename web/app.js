@@ -143,6 +143,13 @@ function applyLang() {
   if (zt) { zt.title = t('canvas.zoomAria'); zt.setAttribute('aria-label', t('canvas.zoomAria')); }
   const kb = $('#shortcuts-btn');
   if (kb) { kb.innerHTML = ICON.keyboard; kb.title = t('shortcuts.title'); kb.setAttribute('aria-label', t('shortcuts.title')); }
+  // 添加节点（顶栏主按钮）：图标 + 文案随语言刷新
+  const ab = $('#add-btn');
+  if (ab) {
+    ab.innerHTML = `${ICON.plus} ${t('common.add')}`;
+    ab.title = t('add.title');
+    ab.setAttribute('aria-label', t('add.title'));
+  }
 }
 
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
@@ -749,9 +756,8 @@ async function duplicateSelection() {
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       created.push(node.id);
     }
-    await ensureActive(p, { silent: true }); // 复制是建图动作（自有 toast，静默激活）
+    await ensureActive(p, { silent: true }); // 复制是建图动作（静默激活）
     setSelection({ nodes: new Set(created), edges: new Set() });
-    toast(t('toast.duplicated', { n: created.length }));
     await refreshProfiles();
   });
 }
@@ -801,7 +807,7 @@ async function handleShellCommand(cmd) {
       if (p) await doAction(async () => { await api('PATCH', `/api/profiles/${p.id}`, { active: !isActive(p) }); });
       break;
     }
-    case 'add-node': openAddPopover('.fab'); break;
+    case 'add-node': openAddPopover('#add-btn'); break;
     case 'zoom-in': setZoom(canvasZoom + ZOOM_STEP); break;
     case 'zoom-out': setZoom(canvasZoom - ZOOM_STEP); break;
     case 'zoom-reset': setZoom(1); break;
@@ -941,7 +947,7 @@ function updateMinimap() {
   const p = selectedProfile();
   const sc = $('#canvas-scroll');
   const nodes = p ? visibleNodes(p) : [];
-  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; document.body.classList.remove('mm-visible'); return; }
+  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; return; }
   // 视口（field 坐标）
   const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
   const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
@@ -960,9 +966,8 @@ function updateMinimap() {
     && x1 <= vx + vw + MINIMAP_VIS_MARGIN && y1 <= vy + vh + MINIMAP_VIS_MARGIN;
   if (strictlyOutside) mm._show = true;
   else if (insideWithMargin) mm._show = false;
-  if (!mm._show) { mm.style.display = 'none'; document.body.classList.remove('mm-visible'); return; }
+  if (!mm._show) { mm.style.display = 'none'; return; }
   mm.style.display = 'block';
-  document.body.classList.add('mm-visible'); // FAB 避让（同角叠加，见 CSS body.mm-visible .fab）
   mm.setAttribute('width', MINIMAP_W);
   mm.setAttribute('height', MINIMAP_H);
   x0 -= MINIMAP_PAD; y0 -= MINIMAP_PAD; x1 += MINIMAP_PAD; y1 += MINIMAP_PAD;
@@ -1132,7 +1137,6 @@ async function autoArrange() {
     else { updateMinimap(); zoomToFit(); }
   };
   requestAnimationFrame(tick);
-  toast(t('toast.arranged') + ` <kbd>${keyLabel('⌘Z')}</kbd>`);
   await Promise.all(changed.map((m) =>
     api('PATCH', `/api/profiles/${p.id}/nodes/${m.id}`, { x: m.x, y: m.y }).catch(() => {})));
 }
@@ -1245,16 +1249,13 @@ function renderMain() {
         <div id="field" ${isActive(p) ? '' : 'class="profile-off"'}>
           <svg class="flow-svg" id="flow-svg" aria-hidden="true"></svg>
         </div>
-      </div>
-      <button class="fab" data-action="open-add">${ICON.plus} ${t('common.add')}</button>`;
+      </div>`;
     field = $('#field');
     nodeHtmlCache.clear();
   } else {
     field.classList.toggle('profile-off', !isActive(p));
   }
   field.classList.toggle('empty-hint', !nodes.length); // 空画布：网格居中承载启动页变体
-  const fab = main.querySelector('.fab');
-  if (fab) fab.innerHTML = `${ICON.plus} ${t('common.add')}`; // 语言切换时刷新（钮本体保留）
   const cardHtml = (n) => n.type === 'source' ? sourceCardHtml(n, p)
     : n.type === 'processor' ? procNodeHtml(n)
     : n.type === 'output' ? outputCardHtml(n)
@@ -1885,7 +1886,7 @@ async function applyTemplate(id) {
       setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
       render();
-      await openAddPopover('[data-action="open-add"]', 'app');
+      await openAddPopover('#add-btn', 'app');
       return;
     }
     if (id === 'sys') {
@@ -2029,8 +2030,14 @@ function drawFlows() {
             b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
           }))
       : t('flow.fallback')) + (edgeMuted || nodeMuted ? t('flow.mutedSuffix') : '');
+    // 悬停浮层用短名（A → B）：通道号在画布端口上本来可见，浮层只留一眼可读的脉络
+    const short = (fromNode && toNode
+      ? (isMidi
+        ? t('flow.midi', { a: nodeLabel(fromNode), b: nodeLabel(toNode) })
+        : t('flow.userShort', { a: nodeLabel(fromNode), b: nodeLabel(toNode) }))
+      : t('flow.fallback')) + (edgeMuted || nodeMuted ? t('flow.mutedSuffix') : '');
     upsertFlow(edge.id, {
-      type: 'user', variant: isMidi ? 'midi' : '', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
+      type: 'user', variant: isMidi ? 'midi' : '', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label, short,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted: edgeMuted || nodeMuted,
       stream: isMidi ? isActive(p) : !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
@@ -2083,6 +2090,7 @@ function drawFlows() {
         upsertFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
           label: t('flow.vsys', { app: n.ref.name, dev: tNode.ref.name }) + (origOn ? '' : t('flow.mutedSuffix')),
+          short: t('flow.vsysShort', { app: n.ref.name, dev: tNode.ref.name }) + (origOn ? '' : t('flow.mutedSuffix')),
           from: n.id, to: tNode.id, muted: !origOn, stream: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
         alive.add(`vsys-${n.id}-${tNode.id}-${ch}`);
@@ -2128,6 +2136,7 @@ function drawFlows() {
             app: a.name, dev: info.name,
             ch: info.channels ? t('flow.chInfo', { n: info.channels, rate: freqText(info.rate) }) : '',
           }) + (muted ? t('flow.mutedSuffix') : ''),
+          short: t('flow.liveShort', { app: a.name, dev: info.name }) + (muted ? t('flow.mutedSuffix') : ''),
           from: devNode.id, to: appNode.id, muted, hwId: info.id, stream: true,
           syncKey: `live-${a.pid}-${info.id}`,
         });
@@ -2176,7 +2185,7 @@ function centerOf(el, base) {
 const edgePool = new Map(); // key -> { g, glow, path, hit }
 let poolSvg = null; // edgePool 当前挂载的 svg（renderMain 重建 svg 后整体失效）
 
-function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
+function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, short = '', from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   if (poolSvg !== svg) { // svg 被重建（renderMain）→ 池内元素全部失效
@@ -2213,7 +2222,8 @@ function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, from,
   hit.setAttribute('d', dstr);
   g.classList.toggle('line-muted', muted);
   g.classList.toggle('no-stream', !stream);
-  g.dataset.label = label || '';
+  g.dataset.label = label || ''; // 全称：aria 与右键菜单标题用（读屏/菜单要通道细节）
+  g.dataset.short = short || label || ''; // 短名：悬停浮层用（一眼读，通道细节在画布上本来可见）
   g.dataset.muted = muted ? '1' : '';
   hit.setAttribute('aria-label', label || t('flow.conn'));
   // 圆点只在有流时存在（虚线待命无动画）
@@ -2266,7 +2276,7 @@ function markConnectedPorts() {
 
 /* hover 连线：高亮两端卡片 + 压暗无关连线（聚焦模式）+ 浮动操作条（静音；用户连线另有「断开」） */
 let hoverFlow = null; // { type, edgeId, hwId, from } —— tooltip 按钮/双击静音的目标
-function activateFlow(hitEl) {
+function activateFlow(hitEl, at = null) {
   const g = hitEl.closest('.flow-g');
   const svg = $('#flow-svg');
   if (!svg || !g) return;
@@ -2295,14 +2305,26 @@ function activateFlow(hitEl) {
   const isUser = g.dataset.flowType === 'user';
   const muted = g.dataset.muted === '1';
   hoverFlow = { type: g.dataset.flowType, edgeId: g.dataset.edgeId || null, hwId: g.dataset.hwId || '', from: g.dataset.from || '' };
-  tip.innerHTML = `<span class="tip-text">${esc(g.dataset.label)}</span>
+  tip.innerHTML = `<span class="tip-text">${esc(g.dataset.short || g.dataset.label)}</span>
     <button class="tip-act" data-tip-mute aria-label="${muted ? t('flow.unmute') : t('flow.mute')}" title="${muted ? t('flow.unmute') : t('flow.mute')}">${tiny(muted ? ICON.speaker : ICON.speakerOff, 12)}</button>
     ${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}`;
   tip.classList.add('with-action');
   tip.style.display = 'flex';
-  const r = hitEl.getBoundingClientRect();
-  tip.style.left = Math.min(window.innerWidth - 260, r.left + r.width / 2) + 'px';
-  tip.style.top = Math.max(8, r.top - 34) + 'px';
+  if (at) {
+    // 贴指针展开（先渲染后测量）：右上优先，贴边翻面/下移 —— 静音/断开就在手边，
+    // 不再固定在线条上方中点（长线中段得横穿画布才够得到按钮）
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let x = at.x + 14, y = at.y - th - 12;
+    if (y < 8) y = at.y + 18;
+    if (x + tw > window.innerWidth - 8) x = Math.max(8, at.x - tw - 14);
+    tip.style.left = x + 'px';
+    tip.style.top = y + 'px';
+  } else {
+    // 键盘聚焦（无指针坐标）：退回线条上方居中
+    const r = hitEl.getBoundingClientRect();
+    tip.style.left = Math.min(window.innerWidth - 260, r.left + r.width / 2) + 'px';
+    tip.style.top = Math.max(8, r.top - 34) + 'px';
+  }
 }
 function hideTipSoon(tip, ms = 140) {
   clearTimeout(tip._hideT);
@@ -2330,7 +2352,7 @@ function deactivateFlows({ immediate = false } = {}) {
 }
 document.addEventListener('mouseover', (e) => {
   const hit = e.target.closest?.('.flow-hit');
-  if (hit) activateFlow(hit);
+  if (hit) activateFlow(hit, { x: e.clientX, y: e.clientY }); // 指针坐标：浮层贴指针展开
 });
 document.addEventListener('mouseout', (e) => {
   if (e.target.closest?.('.flow-hit')) deactivateFlows();
@@ -2360,7 +2382,7 @@ async function toggleFlowMute(info) {
     drawFlows();
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: edge.muted });
-      toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted')); // 成功才报（失败时只报错误）
+      // 连线灰显即反馈（成功才报错的原则：失败由 doAction 统一弹错误）
     }, { rollback: () => { edge.muted = prev; drawFlows(); } });
   } else if (info.type === 'vsys') {
     const node = p.nodes.find((n) => n.id === info.from);
@@ -2372,7 +2394,6 @@ async function toggleFlowMute(info) {
     await doAction(async () => {
       const res = await api('POST', '/api/devices/control', { hwId, scope: 'input', mute: !muted });
       if (entry) entry.inputMuted = !!res.mute;
-      toast(res.mute ? t('toast.liveMuted') : t('toast.liveUnmuted'));
       drawFlows(); // 即时反馈；SSE ambient 随后校准
     });
   }
@@ -2441,15 +2462,7 @@ async function tryConnect(aEl, bEl) {
   const to = { node: toEl.dataset.node, ch: Number(toEl.dataset.ch) };
   await doAction(async () => {
     await api('POST', `/api/profiles/${p.id}/edges`, midi ? { from, to, midi: true } : { from, to });
-    await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听，toast 说明）
-    const fn = p.nodes.find((n) => n.id === from.node);
-    const tn = p.nodes.find((n) => n.id === to.node);
-    toast(midi
-      ? t('toast.midiConnected', { a: `<code>${esc(nodeLabel(fn))}</code>`, b: `<code>${esc(nodeLabel(tn))}</code>` })
-      : t('toast.connected', {
-        a: `<code>${esc(nodeLabel(fn))}·${portLabel(outPorts(fn), from.ch)}</code>`,
-        b: `<code>${esc(nodeLabel(tn))}·${portLabel(inPorts(tn), to.ch)}</code>`,
-      }));
+    await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听）
   });
 }
 
@@ -2710,7 +2723,7 @@ function marqueeHits(rect, fieldRect) {
 
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || nodeDrag || connectDrag || marquee) return;
-  if (e.target.closest('.card, .pnode, .port, .flow-hit, .fab, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, input, select, textarea, button')) return;
+  if (e.target.closest('.card, .pnode, .port, .flow-hit, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, input, select, textarea, button')) return;
   const field = $('#field');
   if (!field) return;
   const fr = field.getBoundingClientRect();
@@ -2882,7 +2895,6 @@ async function toggleSelectionMute() {
   await doAction(async () => {
     for (const n of nodes) await api('PATCH', `/api/profiles/${p.id}/nodes/${n.id}`, { muted: target });
     for (const x of edges) await api('PATCH', `/api/profiles/${p.id}/edges/${x.id}`, { muted: target });
-    toast(t(target ? 'toast.mutedSel' : 'toast.unmutedSel', { n: nodes.length + edges.length }));
   });
 }
 
@@ -3049,12 +3061,7 @@ function openFlowMenu(e, hit) {
       action: async () => {
         const p = selectedProfile();
         const edge = p?.edges.find((x) => x.id === info.edgeId);
-        if (edge && p) {
-          await doAction(async () => {
-            await api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`);
-            toast(t('toast.disconnected'));
-          });
-        }
+        if (edge && p) await doAction(() => api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`));
       },
     },
   ], g.dataset.label || t('flow.conn'));
@@ -3068,7 +3075,7 @@ function openCanvasMenu(e) {
   openContextMenu(e.clientX, e.clientY, [
     {
       icon: tiny(ICON.plus, 13), label: t('ctx.addHere'),
-      action: () => { state.addAt = at; openAddPopover('[data-action="open-add"]', undefined, { x: e.clientX, y: e.clientY }); },
+      action: () => { state.addAt = at; openAddPopover('#add-btn', undefined, { x: e.clientX, y: e.clientY }); },
     },
     'sep',
     { icon: tiny(ICON.layout, 13), label: t('ctx.arrange'), disabled: !p || visibleNodes(p).length < 2, action: () => autoArrange() },
@@ -3138,7 +3145,7 @@ function commandList() {
   if (p) {
     cmds.push({ label: t('edit.undoTitle'), icon: ICON.undo, disabled: disabled('#undo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }) });
     cmds.push({ label: t('edit.redoTitle'), icon: ICON.redo, disabled: disabled('#redo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }) });
-    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('.fab') });
+    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('#add-btn') });
     cmds.push({ label: t('ctx.arrange'), icon: ICON.layout, action: () => autoArrange() });
   }
   cmds.push({ label: t('canvas.fit'), icon: ICON.fit, action: () => zoomToFit() });
@@ -4371,7 +4378,6 @@ const ACTIONS = {
       const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, ...(res.executablePath ? { executablePath: res.executablePath, platform: 'windows' } : {}), pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
-      toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
     });
@@ -4395,7 +4401,6 @@ const ACTIONS = {
       if (el.dataset.uid) device.uid = el.dataset.uid;
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device, pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
-      toast(t('toast.addCard', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       markPopoverAdded();
     });
@@ -4446,13 +4451,11 @@ const ACTIONS = {
         const spot = placeVisible(p, LANE_X.source, laneY(LANE_X.source));
         await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         await ensureActive(p);
-        toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       } else {
         // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
         const spot = placeVisible(p, LANE_X.out, laneY(LANE_X.out));
         const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         await ensureActive(p);
-        toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
         await refreshProfiles();
         await autoWire(p.id, node);
         markPopoverAdded();
@@ -4488,7 +4491,6 @@ const ACTIONS = {
       const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
-      toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
     });
@@ -4640,7 +4642,6 @@ const ACTIONS = {
         : { kind: 'midi', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       await ensureActive(p);
-      toast(t('toast.addMidi', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midi.keyboardName') : el.dataset.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
       markPopoverAdded();
@@ -4655,7 +4656,6 @@ const ACTIONS = {
         ? { kind: 'midiout', virtual: true, x: spot.x, y: spot.y }
         : { kind: 'midiout', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
       await api('POST', `/api/profiles/${p.id}/nodes`, spec);
-      toast(t('toast.addMidiOut', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midiout.virtualName') : el.dataset.name)}</code>` }));
       await refreshProfiles();
       markPopoverAdded();
     });
@@ -4679,11 +4679,10 @@ const ACTIONS = {
     await doAction(async () => {
       const res = window.chrome?.webview ? await pickWindowsAudio() : await api('POST', '/api/player/pick', {});
       if (!res || res.canceled || !res.path) return;
-      await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path });
-      toast(t('player.picked', { name: `<code>${esc(res.name)}</code>` }));
+      await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path }); // 文件名即卡片标题
     });
   },
-  'open-add': async () => { await openAddPopover('[data-action="open-add"]'); },
+  'open-add': async () => { await openAddPopover('#add-btn'); },
   'toggle-active': async (el, p) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
@@ -4802,12 +4801,12 @@ const ACTIONS = {
         const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
         const res = await api('POST', '/api/record/stop', { nodeId, file: `sonicanvas-${stamp}.wav` });
         state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
+        if (res?.wav?.error) throw new Error(`${res.wav.error} (${res.wav.file})`);
         if (res?.wav) {
-          if (res.wav.error) throw new Error(`${res.wav.error} (${res.wav.file})`);
+          // 文件落点只有这里知道：保存成功值得一条（带文件名，可核查）
           const base = res.wav.file.split(/[\\/]/).pop();
           toast(t('rec.saved', { file: `<code title="${esc(res.wav.file)}">${esc(base)}</code>` }));
         }
-        else toast(t('rec.stopped'));
       });
       render();
     } else {
@@ -4816,7 +4815,6 @@ const ACTIONS = {
         // 按 nodeId 去重后追加：服务端先广播 SSE 再回 POST 响应 —— 权威条目可能已
         // 经 applyRecordings 进来，无脑 append 会同 nodeId 双条（状态栏「×2」假象）
         state.recordings = [...state.recordings.filter((r) => r.nodeId !== nodeId), { nodeId, ms: 0 }];
-        toast(t('rec.started'));
       });
       render();
     }
@@ -4850,12 +4848,7 @@ document.addEventListener('click', async (e) => {
     const p = selectedProfile();
     const edge = p?.edges.find((x) => x.id === hoverFlow?.edgeId);
     deactivateFlows({ immediate: true });
-    if (edge && p) {
-      await doAction(async () => {
-        await api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`);
-        toast(t('toast.disconnected'));
-      });
-    }
+    if (edge && p) await doAction(() => api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`));
     return;
   }
 
@@ -4916,7 +4909,7 @@ document.addEventListener('click', async (e) => {
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap, #inspector, #status-bar')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, #inspector, #status-bar')) {
     setSelection(null);
   }
 
@@ -5014,10 +5007,7 @@ document.addEventListener('input', (e) => {
   if (el.dataset.action === 'vdev-ch') {
     const uid = el.dataset.uid;
     const channels = Number(el.value);
-    doAction(async () => {
-      await api('PATCH', `/api/vdevices/${encodeURIComponent(uid)}`, { channels });
-      toast(t('toast.vdevChannels', { n: channels }));
-    });
+    doAction(() => api('PATCH', `/api/vdevices/${encodeURIComponent(uid)}`, { channels }));
     return;
   }
   if (el.dataset.action === 'devvol') {
@@ -6153,15 +6143,12 @@ function renderInspector() {
           ${n.params?.volume != null ? `<div class="insp-kv"><span class="k">${t('inspector.volume')}</span><span class="v">${pct(n.params.volume)}%</span></div>` : ''}
           ${n.kind === 'tone' ? `<div class="insp-kv"><span class="k">${t('inspector.toneFreq')}</span><span class="v">${freqText(n.params?.freq)} · ${n.params?.on ? t('common.on') : t('common.off')}</span></div>` : ''}
         </div>
-        <div class="insp-sec">
-          <div class="micro-label">${t('inspector.actions')}</div>
-          <div class="insp-acts">
-            <button class="btn" data-action="insp-locate" data-node="${n.id}">${ICON.crosshair} ${t('inspector.locate')}</button>
-            ${!isProc ? `<button class="btn" data-action="toggle-pin" data-node="${n.id}">${n.params?.pinned ? ICON.pinOff : ICON.pin} ${n.params?.pinned ? t('inspector.unpin') : t('inspector.pin')}</button>` : ''}
-            ${isProc ? `<button class="btn" data-action="insp-dup">${t('inspector.duplicate')}</button>` : ''}
-            <button class="btn danger" data-action="rm-node" data-node="${n.id}">${ICON.trash} ${t('inspector.delete')}</button>
-          </div>
+        <div class="insp-acts">
+          <button class="btn" data-action="insp-locate" data-node="${n.id}">${ICON.crosshair} ${t('inspector.locate')}</button>
+          ${!isProc ? `<button class="btn" data-action="toggle-pin" data-node="${n.id}">${n.params?.pinned ? ICON.pinOff : ICON.pin} ${n.params?.pinned ? t('inspector.unpin') : t('inspector.pin')}</button>` : ''}
+          ${isProc ? `<button class="btn" data-action="insp-dup">${t('inspector.duplicate')}</button>` : ''}
         </div>
+        <button class="btn danger block insp-del" data-action="rm-node" data-node="${n.id}">${ICON.trash} ${t('inspector.delete')}</button>
       </div>`;
     return;
   }
@@ -6182,16 +6169,12 @@ function renderInspector() {
       </div>
       <div class="insp-body">
         <div class="insp-route">
-          <div class="ir-row"><span class="ir-dir">${t('inspector.from')}</span><span class="ir-name">${esc(from ? nodeLabel(from) : '?')} · ${from ? portLabel(outPorts(from), e2.from.ch) : '?'}</span></div>
-          <div class="ir-row"><span class="ir-dir">${t('inspector.to')}</span><span class="ir-name">${esc(to ? nodeLabel(to) : '?')} · ${to ? portLabel(inPorts(to), e2.to.ch) : '?'}</span></div>
+          <div class="ir-row"><span class="ir-dot"></span><span class="ir-name">${esc(from ? nodeLabel(from) : '?')}${from ? `<span class="ir-port">${portLabel(outPorts(from), e2.from.ch)}</span>` : ''}</span></div>
+          <div class="ir-link"></div>
+          <div class="ir-row dst"><span class="ir-dot"></span><span class="ir-name">${esc(to ? nodeLabel(to) : '?')}${to ? `<span class="ir-port">${portLabel(inPorts(to), e2.to.ch)}</span>` : ''}</span></div>
         </div>
-        <div class="insp-sec">
-          <div class="micro-label">${t('inspector.actions')}</div>
-          <div class="insp-acts">
-            <button class="btn" data-action="insp-edge-mute">${e2.muted ? t('inspector.unmuteEdge') : t('inspector.muteEdge')}</button>
-            <button class="btn danger" data-action="insp-edge-del">${t('inspector.disconnect')}</button>
-          </div>
-        </div>
+        <button class="btn block" data-action="insp-edge-mute">${e2.muted ? ICON.speaker : ICON.speakerOff} ${e2.muted ? t('inspector.unmuteEdge') : t('inspector.muteEdge')}</button>
+        <button class="btn danger block insp-del" data-action="insp-edge-del">${t('inspector.disconnect')}</button>
       </div>`;
     return;
   }
@@ -6376,10 +6359,7 @@ Object.assign(ACTIONS, {
     const p = selectedProfile();
     const id = [...selection.edges][0];
     if (!p || !id) return;
-    await doAction(async () => {
-      await api('DELETE', `/api/profiles/${p.id}/edges/${id}`);
-      toast(t('toast.disconnected'));
-    });
+    await doAction(() => api('DELETE', `/api/profiles/${p.id}/edges/${id}`));
     setSelection(null);
   },
 });

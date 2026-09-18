@@ -154,8 +154,8 @@ const S = {
     await c.sleep(600);
     await c.page.keyboard.press('Escape'); await c.sleep(300);
     await c.shot('en-canvas');
-    const fab = await c.page.textContent('#fab, .fab');
-    c.log('FAB 文本:', fab);
+    const addLabel = await c.page.textContent('#add-btn');
+    c.log('添加按钮文本:', addLabel);
   },
 };
 

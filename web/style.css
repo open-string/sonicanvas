@@ -689,17 +689,10 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .filter-row .fr-val { width: 52px; text-align: right; color: var(--text-2); font-family: var(--mono); font-size: 10.5px; flex: none; }
 .rec-state { font-size: 11px; color: var(--text-3); }
 
-/* 悬浮添加节点按钮（分类弹出） */
-.fab {
-  position: fixed; right: 22px; bottom: calc(var(--statusbar-h) + 16px); z-index: 20;
-  border-radius: 999px; padding: 10px 16px;
-  background: var(--accent); color: var(--on-accent); border: none; font-weight: 650;
-  cursor: pointer; font-size: 13px; font-family: var(--font);
-  display: inline-flex; gap: 7px; align-items: center;
-  box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 35%, transparent);
-  transition: transform var(--t-fast), background var(--t-fast);
-}
-.fab:hover { background: var(--accent-strong); transform: translateY(-1px); }
+/* 添加节点（顶栏主按钮）：顶栏唯一的实心按钮 —— 唯一主操作一眼可辨；
+   弹层贴按钮下沿展开（positionPopover 锚定 #add-btn） */
+#add-btn { flex: none; padding: 5px 13px; }
+#add-btn svg { width: 13px; height: 13px; }
 
 /* ---------- 画布缩放控件（融合进顶栏，编辑簇右侧；⌘+滚轮 / ⌘+− / ⌘0） ----------
    原左下角浮动条迁入 #topbar：按钮视觉与 #edit-widget 同语言（27px 高、同面漆）。
@@ -1271,26 +1264,26 @@ html.app-shell #status-bar { padding-left: calc(78px + 16px); }
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
   padding: 5px 8px; border-radius: 6px; font-size: 11.5px;
 }
-.insp-kv:hover { background: var(--tile-bg); }
 .insp-kv .k { color: var(--text-3); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600; flex: none; }
 .insp-kv .v { font-family: var(--mono); font-size: 11px; color: var(--text); text-align: right; word-break: break-all; }
 .insp-kv .v .auto-tag { color: var(--text-3); }
+/* 次要操作两列并排；危险操作独占整行（刻意、与日常操作拉开） */
 .insp-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.insp-acts .btn { justify-content: center; padding: 6px 8px; font-size: 11.5px; }
+.insp-acts .btn { justify-content: center; padding: 7px 8px; font-size: 11.5px; }
+.insp-del { padding: 7px 8px; font-size: 11.5px; }
+/* 连线详情：from → to 迷你流程图（圆点 + 连接短划），方向即版式（上=源，下=目标） */
 .insp-route {
-  display: flex; flex-direction: column; gap: 6px; padding: 8px;
-  background: var(--tile-bg); border-radius: 8px; font-size: 11.5px;
+  display: flex; flex-direction: column; gap: 3px; padding: 11px 10px;
+  background: var(--tile-bg); border-radius: 8px;
 }
-.insp-route .ir-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.insp-route .ir-dir { flex: none; font: 10px var(--mono); color: var(--text-3); width: 30px; }
-.insp-route .ir-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 检查器打开时画布内浮件避让（FAB/小地图可能被面板盖住） */
-body.insp-open .fab { right: 288px; }
+.insp-route .ir-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.insp-route .ir-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.insp-route .ir-row.dst .ir-dot { background: var(--text-3); }
+.insp-route .ir-link { width: 1.5px; height: 9px; margin-left: 2.75px; background: var(--line-strong); border-radius: 1px; }
+.insp-route .ir-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text); }
+.insp-route .ir-port { font: 10px var(--mono); color: var(--text-3); margin-left: 6px; }
+/* 检查器打开时画布内浮件避让（小地图可能被面板盖住） */
 body.insp-open #minimap { right: 284px; }
-/* 小地图可见时 FAB 左移让位（两者同居右下角，重叠会互相遮盖）；
-   与检查器同时打开 → 再往左一档（小地图让位到 284） */
-body.mm-visible .fab { right: 212px; }
-body.insp-open.mm-visible .fab { right: 480px; }
 
 /* 连线语言图例（帮助面板 + 空画布微型版）：样本线复用连线同款语义色/虚实 */
 .lg-line { display: inline-block; width: 26px; height: 0; border-top: 3px solid var(--ok); border-radius: 2px; }
@@ -1374,7 +1367,6 @@ body.insp-open.mm-visible .fab { right: 480px; }
 /* F 专注模式：画布独占（隐藏界面 chrome；提示胶囊常驻右下） */
 body.focus-mode #topbar,
 body.focus-mode #status-bar,
-body.focus-mode .fab,
 body.focus-mode #minimap,
 body.focus-mode #goal-hud,
 body.focus-mode #inspector { display: none !important; }
