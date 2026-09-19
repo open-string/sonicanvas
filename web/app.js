@@ -117,11 +117,6 @@ function applyLang() {
   const de = document.documentElement;
   if (de) de.lang = settings.lang === 'zh' ? 'zh-CN' : 'en';
   document.title = t('app.title');
-  const sb = $('#settings-btn');
-  if (sb) {
-    sb.title = t('topbar.settings');
-    sb.setAttribute('aria-label', t('topbar.settings'));
-  }
   $('#profile-capsule')?.setAttribute('aria-label', t('topbar.profilesAria'));
   $('#edit-widget')?.setAttribute('aria-label', t('edit.toolbarAria'));
   const mmA = $('#minimap');
@@ -129,20 +124,13 @@ function applyLang() {
   const ub = $('#undo-btn'), rb = $('#redo-btn');
   if (ub) { ub.innerHTML = ICON.undo; ub.title = t('edit.undoTitle'); ub.setAttribute('aria-label', t('edit.undoTitle')); }
   if (rb) { rb.innerHTML = ICON.redo; rb.title = t('edit.redoTitle'); rb.setAttribute('aria-label', t('edit.redoTitle')); }
-  $('#zoom-out')?.setAttribute('aria-label', t('canvas.zoomOut'));
-  $('#zoom-out')?.setAttribute('title', t('canvas.zoomOut'));
-  $('#zoom-in')?.setAttribute('aria-label', t('canvas.zoomIn'));
-  $('#zoom-in')?.setAttribute('title', t('canvas.zoomIn'));
-  $('#zoom-level')?.setAttribute('title', t('canvas.zoomReset'));
-  const fitBtn = $('#zoom-fit'), arrBtn = $('#arrange-btn');
-  if (fitBtn) { fitBtn.innerHTML = tiny(ICON.fit, 13); fitBtn.title = t('canvas.fit'); fitBtn.setAttribute('aria-label', t('canvas.fit')); }
-  if (arrBtn) { arrBtn.innerHTML = tiny(ICON.layout, 13); arrBtn.title = t('canvas.arrange'); arrBtn.setAttribute('aria-label', t('canvas.arrange')); }
-  // 缩放组（已融合进顶栏）：工具组 aria-label + 窄窗折叠钮
-  $('#zoom-widget .zoom-tools')?.setAttribute('aria-label', t('canvas.zoomAria'));
-  const zt = $('#zoom-toggle');
-  if (zt) { zt.title = t('canvas.zoomAria'); zt.setAttribute('aria-label', t('canvas.zoomAria')); }
-  const kb = $('#shortcuts-btn');
-  if (kb) { kb.innerHTML = ICON.keyboard; kb.title = t('shortcuts.title'); kb.setAttribute('aria-label', t('shortcuts.title')); }
+  // 更多选项（顶栏 ⋮）：图标 + aria 随语言刷新（菜单内容每次打开时重建）
+  const mb = $('#topbar-menu-btn');
+  if (mb) {
+    mb.innerHTML = ICON.dots;
+    mb.title = t('topbar.menuAria');
+    mb.setAttribute('aria-label', t('topbar.menuAria'));
+  }
   // 添加节点（顶栏主按钮）：图标 + 文案随语言刷新
   const ab = $('#add-btn');
   if (ab) {
@@ -505,8 +493,8 @@ function nodeRects(p, excludeIds = []) {
 
 /** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列（web/lib/place.js）。 */
 
-/** 浮层（toast / 检查器）在画布坐标系里的矩形：新节点落位要避开 —— 此前节点落在
- *  画布顶部中央正好被 toast 盖住、落在右侧正好被检查器盖住（标题不可见，用户以为没加上）。
+/** 浮层（toast）在画布坐标系里的矩形：新节点落位要避开 —— 此前节点落在
+ *  画布顶部中央正好被 toast 盖住（标题不可见，用户以为没加上）。
  *  引导 HUD 已停靠画布左旁栏（workbench 行布局），不占画布坐标域，无需在此避让。 */
 function overlayFieldRects() {
   const sc = $('#canvas-scroll');
@@ -523,12 +511,10 @@ function overlayFieldRects() {
     });
   };
   for (const t of document.querySelectorAll('.toast')) push(t);
-  const insp = $('aside#inspector');
-  if (insp && insp.getAttribute('aria-hidden') !== 'true') push(insp);
   return out;
 }
 
-/** 落位障碍 = 既有节点 + 浮层（toast/检查器）。 */
+/** 落位障碍 = 既有节点 + 浮层（toast）。 */
 function placeObstacles(p, selfId = null) {
   const rects = nodeRects(p, selfId ? [selfId] : []);
   rects.push(...overlayFieldRects().map((r, i) => ({ id: '__overlay' + i + '__', ...r })));
@@ -675,7 +661,6 @@ function applySelection(extra) {
   $$('.card, .pnode').forEach((el) => el.classList.toggle('selected', nodes.has(el.dataset.node)));
   $$('.flow-g').forEach((g) =>
     g.classList.toggle('selected', g.dataset.flowType === 'user' && edges.has(g.dataset.edgeId)));
-  renderInspector();
 }
 
 const hasSelection = () => selection.nodes.size > 0 || selection.edges.size > 0;
@@ -1144,7 +1129,7 @@ async function autoArrange() {
 function renderTopbar() {
   renderProfileActions();
   renderProfileCapsule();
-  renderSettingsBtn();
+  renderMenuBadge();
   const cap = $('#profile-capsule');
   if (cap) {
     let dot = cap.querySelector('.sync-dot');
@@ -1211,12 +1196,12 @@ function renderProfileCapsule() {
     </button>`;
 }
 
-/** 设置按钮（header 最右）：权限未齐时叠加警示红点，点击打开设置。 */
-function renderSettingsBtn() {
-  const btn = $('#settings-btn');
+/** 顶栏 ⋮ 菜单按钮：权限未齐时叠加警示红点（设置入口在菜单里，徽标挂在 ⋮ 上）。 */
+function renderMenuBadge() {
+  const btn = $('#topbar-menu-btn');
   if (!btn) return;
   const missing = permsMissing();
-  btn.innerHTML = `${ICON.gear}<span class="perm-dot" ${missing ? '' : 'hidden'} title="${t('topbar.permDot')}"></span>`;
+  btn.innerHTML = `${ICON.dots}<span class="perm-dot" ${missing ? '' : 'hidden'} title="${t('topbar.permDot')}"></span>`;
   btn.classList.toggle('perm-missing', !!missing);
 }
 
@@ -3596,6 +3581,47 @@ async function openAddPopover(selector, tab, at) {
   if (search) search.focus();
 }
 
+/* ---------------- 顶栏 ⋮ 更多选项（Chrome 式收纳：缩放 / 适配 / 整理 / 快捷键 / 设置） ---------------- */
+
+/** 顶栏 ⋮ 菜单：低频命令收进单入口，顶栏只留 Profile / 添加 / 撤销重做 / 窗口控制。
+ *  缩放行点按不关菜单（可连续步进，% 实时刷新），其余行执行后关闭 —— 与 Chrome 一致。 */
+function openTopbarMenu() {
+  const anchor = $('#topbar-menu-btn');
+  if (!anchor) return;
+  const el = openPopoverBase({
+    anchor, selector: '#topbar-menu-btn', kind: 'topbar',
+    ariaLabel: t('topbar.menuAria'), render: renderTopbarMenu,
+  });
+  positionPopover(anchor, el, 248); // 覆盖默认 380 宽：菜单是窄栏
+}
+
+function renderTopbarMenu(el) {
+  el.innerHTML = `
+    <div class="tm-zoom" role="group" aria-label="${t('canvas.zoomAria')}">
+      <button id="menu-zoom-out" title="${t('canvas.zoomOut')}" aria-label="${t('canvas.zoomOut')}">−</button>
+      <button id="menu-zoom-level" title="${t('canvas.zoomReset')}">${Math.round(canvasZoom * 100)}%</button>
+      <button id="menu-zoom-in" title="${t('canvas.zoomIn')}" aria-label="${t('canvas.zoomIn')}">+</button>
+    </div>
+    <button class="tm-item" data-menu="fit">${tiny(ICON.fit, 14)}<span>${t('canvas.fit')}</span></button>
+    <button class="tm-item" data-menu="arrange">${tiny(ICON.layout, 14)}<span>${t('canvas.arrange')}</span></button>
+    <div class="tm-sep"></div>
+    <button class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
+    <div class="tm-sep"></div>
+    <button class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
+  const zoom = (dz) => {
+    setZoom(canvasZoom + dz);
+    $('#menu-zoom-level', el).textContent = `${Math.round(canvasZoom * 100)}%`;
+  };
+  $('#menu-zoom-out', el).addEventListener('click', () => zoom(-ZOOM_STEP));
+  $('#menu-zoom-in', el).addEventListener('click', () => zoom(ZOOM_STEP));
+  $('#menu-zoom-level', el).addEventListener('click', () => setZoom(1)); // 点击 % 复位（不关菜单）
+  const done = (fn) => async () => { closePopover(); await fn(); };
+  $('[data-menu="fit"]', el).addEventListener('click', done(zoomToFit));
+  $('[data-menu="arrange"]', el).addEventListener('click', done(autoArrange));
+  $('[data-menu="shortcuts"]', el).addEventListener('click', done(openShortcutsDialog));
+  $('[data-menu="settings"]', el).addEventListener('click', done(() => openSettings()));
+}
+
 /* ---------------- 键盘弹奏模式（键盘 = MIDI 琴键，Ableton 音乐打字布局） ---------------- */
 
 // A 排白键 / W 排黑键（e.code：物理键位，与输入法/布局无关）；Z/X 换八度，Esc 退出
@@ -3835,8 +3861,8 @@ function closePopover() {
   if (pendingRender) { pendingRender = false; render(); }
 }
 
-function positionPopover(anchor, el) {
-  const w = Math.min(380, window.innerWidth - 24); // 与 .popover CSS 同宽（弹层宽度单一事实）
+function positionPopover(anchor, el, w = 380) {
+  w = Math.min(w, window.innerWidth - 24); // 默认与 .popover CSS 同宽（弹层宽度单一事实）；窄菜单可传入更小宽度
   // 指针定位模式（右键「在这里添加节点」）：贴指针展开，锚元素只承载 aria-expanded
   if (popover?.at) {
     el.style.width = w + 'px';
@@ -4228,7 +4254,7 @@ function markPopoverAdded() {
  * EARLY_ACTIONS：弹层/设置/权限等全局交互，不参与「点击弹层外自动关弹层」与 !p 拦截
  * （与原 if 链中位于 closePopover / if (!p) 之前的分支一一对应）。 */
 const EARLY_ACTIONS = new Set([
-  'open-profiles', 'open-settings', 'close-settings', 'settings-tab', 'open-perms', 'close-perms',
+  'open-profiles', 'open-topbar-menu', 'open-settings', 'close-settings', 'settings-tab', 'open-perms', 'close-perms',
   'reload-gui', 'set-theme', 'set-lang', 'ob-req', 'ob-settings', 'prf-new', 'prf-export',
   'prf-import', 'prf-select', 'prf-rename', 'template', 'add-tab', 'app-pick', 'pin-row',
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
@@ -4240,6 +4266,10 @@ const ACTIONS = {
   'open-profiles': () => {
     if (popover?.kind === 'profile') closePopover();
     else openProfilePopover();
+  },
+  'open-topbar-menu': () => {
+    if (popover?.kind === 'topbar') closePopover();
+    else openTopbarMenu();
   },
   'open-settings': (el) => {
     const layer = $('#settings-layer');
@@ -4909,7 +4939,7 @@ document.addEventListener('click', async (e) => {
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, #inspector, #status-bar')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, #status-bar')) {
     setSelection(null);
   }
 
@@ -5640,7 +5670,7 @@ async function refreshPermsOnce({ quiet = false } = {}) {
   if (!pm || JSON.stringify(pm) === JSON.stringify(state.perms)) return;
   const wasMissing = permsMissing();
   state.perms = pm;
-  renderSettingsBtn();
+  renderMenuBadge();
   if (wasMissing && !permsMissing()) {
     if (!quiet) toast(t('toast.permsReady'));
     updatePermUI();
@@ -5653,7 +5683,7 @@ function applyPermsPayload(pm) {
   if (!pm || JSON.stringify(pm) === JSON.stringify(state.perms)) return;
   const wasMissing = permsMissing();
   state.perms = pm;
-  renderSettingsBtn();
+  renderMenuBadge();
   updatePermUI();
   if (wasMissing && !permsMissing()) toast(t('toast.permsReady'));
 }
@@ -5689,7 +5719,7 @@ function closeSettings() {
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
   layer.onkeydown = null;
-  $('#settings-btn')?.focus(); // 焦点回开启按钮（键盘流不断）
+  $('#topbar-menu-btn')?.focus(); // 焦点回 ⋮（设置入口在其中；键盘流不断）
 }
 
 /* ---------------- 权限引导弹层（首用自动弹；独立于设置，单一目的减少干扰） ---------------- */
@@ -5713,7 +5743,7 @@ function closePermsDialog() {
   layer.onkeydown = null;
   // 设置弹层还开着 → 轮询继续；否则引导收起即停
   if ($('#settings-layer').getAttribute('aria-hidden') === 'false') return;
-  $('#settings-btn')?.focus();
+  $('#topbar-menu-btn')?.focus();
 }
 
 function renderPermsDialog() {
@@ -5944,7 +5974,7 @@ async function requestPermission(kind) {
   }
   permRequesting = null;
   updatePermRows();
-  renderSettingsBtn();
+  renderMenuBadge();
 }
 
 /** 壳进程权限请求回调（WKWebView 消息桥返回）：刷新状态并提示。 */
@@ -5953,7 +5983,7 @@ window.__shellPermResult = async (granted) => {
   await refreshPerms();
   toast(granted ? t('toast.permGranted', { name: permName('audioCapture') }) : t('toast.permDenied'), { err: !granted });
   updatePermRows();
-  renderSettingsBtn();
+  renderMenuBadge();
 };
 
 async function refreshPerms() {
@@ -6036,32 +6066,6 @@ async function boot() {
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
   $('#undo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }));
   $('#redo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }));
-  $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
-  $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
-  $('#zoom-level')?.addEventListener('click', () => setZoom(1));
-  $('#zoom-fit')?.addEventListener('click', () => zoomToFit());
-  $('#arrange-btn')?.addEventListener('click', () => autoArrange());
-  // 窄窗收纳（<900px，CSS 切换显示）：缩放组折叠为 #zoom-toggle 单钮，点开弹出胶囊菜单；
-  // Esc / 点击组外关闭。宽窗折叠钮 display:none，监听器闲置无害。
-  const zoomWidget = $('#zoom-widget'), zoomToggle = $('#zoom-toggle');
-  if (zoomWidget && zoomToggle) {
-    const closeZoomMenu = (refocus) => {
-      zoomWidget.classList.remove('open');
-      zoomToggle.setAttribute('aria-expanded', 'false');
-      if (refocus) zoomToggle.focus();
-    };
-    zoomToggle.addEventListener('click', () => {
-      const open = zoomWidget.classList.toggle('open');
-      zoomToggle.setAttribute('aria-expanded', String(open));
-      if (open) $('#zoom-out')?.focus();
-    });
-    document.addEventListener('pointerdown', (e) => {
-      if (zoomWidget.classList.contains('open') && !e.target.closest?.('#zoom-widget')) closeZoomMenu();
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && zoomWidget.classList.contains('open')) closeZoomMenu(true);
-    });
-  }
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）。
   // 用户点过「Later」的会话内不再自动弹（sessionStorage 记忆）—— 手动入口（齿轮红点）保留。
@@ -6072,11 +6076,10 @@ async function boot() {
 }
 
 
-/* ================= Studio Console（方案 A）：状态栏 / 检查器 / 快捷键速查 =================
- * 设计论点：专业用户效率优先 —— 状态常驻可见（底部状态栏）、详情按需上下文呈现
- * （选中即出的检查器）、键盘操作一等公民（? 速查）。全部为增量层，不改变画布交互。 */
-
-let inspKey = ''; // 上次渲染签名（内容未变不重建，保住按钮 hover/焦点）
+/* ================= Studio Console（方案 A）：状态栏 / 快捷键速查 =================
+ * 设计论点：专业用户效率优先 —— 状态常驻可见（底部状态栏）、键盘操作一等公民
+ * （? 速查）。检查器已移除：节点/连线信息画布自明（名称/端口/虚框/音量都在卡上），
+ * 操作由节点头按钮、右键菜单与连线悬停浮层全覆盖 —— 面板只会遮挡画布。 */
 
 /** 底部状态栏：连接 · 音频核 · Profile · 图规模 · 录音 —— 状态恒可见，不用猜。 */
 function renderStatusBar() {
@@ -6098,91 +6101,6 @@ function renderStatusBar() {
     recN ? `<span class="sb-seg sb-rec" title="${t('statusbar.recTitle')}"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
     `<button class="sb-seg sb-help" data-action="open-shortcuts" title="${t('shortcuts.title')}"><kbd>?</kbd> ${t('shortcuts.title')}</button>`,
   ].join('');
-}
-
-/** 检查器：选中节点/连线的类型、通道、来源与快捷操作（选中即出，Esc/点空白收起）。 */
-function renderInspector() {
-  const el = $('#inspector');
-  if (!el) return;
-  const p = selectedProfile();
-  const nodeIds = [...selection.nodes];
-  const edgeIds = [...selection.edges];
-  const total = nodeIds.length + edgeIds.length;
-  if (total === 0) {
-    el.classList.remove('open');
-    el.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('insp-open');
-    inspKey = '';
-    return;
-  }
-  const key = `${state.selectedId}|${nodeIds.join(',')}|${edgeIds.join(',')}|${p?.updatedAt ?? ''}|${settings.lang}`;
-  if (key === inspKey && el.classList.contains('open')) return; // 内容未变：不重建
-  inspKey = key;
-  el.setAttribute('aria-hidden', 'false');
-  el.classList.add('open');
-  document.body.classList.add('insp-open');
-  const closeBtn = `<button class="btn icon ghost insp-close" data-action="insp-close" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>`;
-
-  const singleNode = nodeIds.length === 1 ? p?.nodes.find((n) => n.id === nodeIds[0]) : null;
-  if (singleNode) {
-    const n = singleNode;
-    const isProc = n.type === 'processor';
-    el.innerHTML = `
-      <div class="insp-head">
-        <span class="card-icon">${tiny(kindIcon[n.kind] || ICON.wave, 15)}</span>
-        <div style="min-width:0">
-          <div class="insp-kind">${esc(kindLabel(n.kind))}</div>
-          <div class="insp-name">${esc(nodeLabel(n))}</div>
-        </div>
-        ${closeBtn}
-      </div>
-      <div class="insp-body">
-        <div class="insp-sec">
-          <div class="insp-kv"><span class="k">${t('inspector.channels')}</span><span class="v">${t('inspector.chVal', { out: outPorts(n), inn: inPorts(n) })}</span></div>
-          ${!isProc ? `<div class="insp-kv"><span class="k">${t('inspector.status')}</span><span class="v">${n.params?.pinned ? t('inspector.statusPinned') : t('inspector.statusTransient')}</span></div>` : ''}
-          ${n.params?.volume != null ? `<div class="insp-kv"><span class="k">${t('inspector.volume')}</span><span class="v">${pct(n.params.volume)}%</span></div>` : ''}
-          ${n.kind === 'tone' ? `<div class="insp-kv"><span class="k">${t('inspector.toneFreq')}</span><span class="v">${freqText(n.params?.freq)} · ${n.params?.on ? t('common.on') : t('common.off')}</span></div>` : ''}
-        </div>
-        <div class="insp-acts">
-          <button class="btn" data-action="insp-locate" data-node="${n.id}">${ICON.crosshair} ${t('inspector.locate')}</button>
-          ${!isProc ? `<button class="btn" data-action="toggle-pin" data-node="${n.id}">${n.params?.pinned ? ICON.pinOff : ICON.pin} ${n.params?.pinned ? t('inspector.unpin') : t('inspector.pin')}</button>` : ''}
-          ${isProc ? `<button class="btn" data-action="insp-dup">${t('inspector.duplicate')}</button>` : ''}
-        </div>
-        <button class="btn danger block insp-del" data-action="rm-node" data-node="${n.id}">${ICON.trash} ${t('inspector.delete')}</button>
-      </div>`;
-    return;
-  }
-
-  const singleEdge = edgeIds.length === 1 ? p?.edges.find((e2) => e2.id === edgeIds[0]) : null;
-  if (singleEdge) {
-    const e2 = singleEdge;
-    const from = p.nodes.find((n) => n.id === e2.from.node);
-    const to = p.nodes.find((n) => n.id === e2.to.node);
-    el.innerHTML = `
-      <div class="insp-head">
-        <span class="card-icon">${tiny(ICON.flow, 15)}</span>
-        <div style="min-width:0">
-          <div class="insp-kind">${t('inspector.edge')}</div>
-          <div class="insp-name">${esc(from ? nodeLabel(from) : '?')} → ${esc(to ? nodeLabel(to) : '?')}</div>
-        </div>
-        ${closeBtn}
-      </div>
-      <div class="insp-body">
-        <div class="insp-route">
-          <div class="ir-row"><span class="ir-dot"></span><span class="ir-name">${esc(from ? nodeLabel(from) : '?')}${from ? `<span class="ir-port">${portLabel(outPorts(from), e2.from.ch)}</span>` : ''}</span></div>
-          <div class="ir-link"></div>
-          <div class="ir-row dst"><span class="ir-dot"></span><span class="ir-name">${esc(to ? nodeLabel(to) : '?')}${to ? `<span class="ir-port">${portLabel(inPorts(to), e2.to.ch)}</span>` : ''}</span></div>
-        </div>
-        <button class="btn block" data-action="insp-edge-mute">${e2.muted ? ICON.speaker : ICON.speakerOff} ${e2.muted ? t('inspector.unmuteEdge') : t('inspector.muteEdge')}</button>
-        <button class="btn danger block insp-del" data-action="insp-edge-del">${t('inspector.disconnect')}</button>
-      </div>`;
-    return;
-  }
-
-  // 多选（>1）：只给规模摘要
-  el.innerHTML = `
-    <div class="insp-head"><span class="insp-kind">${t('inspector.title')}</span>${closeBtn}</div>
-    <div class="insp-empty">${t('inspector.multi', { n: total })}</div>`;
 }
 
 /* ================= Guided 层（方案 B 融合）：任务引导 HUD =================
@@ -6345,24 +6263,7 @@ Object.assign(ACTIONS, {
 
 Object.assign(ACTIONS, {
   'open-shortcuts': () => openShortcutsDialog(),
-  'insp-close': () => setSelection(null),
-  'insp-locate': (el) => { locateNode(el.dataset.node); },
-  'insp-dup': () => { duplicateSelection().catch(() => {}); },
-  'insp-edge-mute': async () => {
-    const p = selectedProfile();
-    const id = [...selection.edges][0];
-    const edge = p?.edges.find((x) => x.id === id);
-    if (!edge) return;
-    await doAction(() => api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: !edge.muted }));
-  },
-  'insp-edge-del': async () => {
-    const p = selectedProfile();
-    const id = [...selection.edges][0];
-    if (!p || !id) return;
-    await doAction(() => api('DELETE', `/api/profiles/${p.id}/edges/${id}`));
-    setSelection(null);
-  },
 });
-EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('insp-close').add('insp-locate').add('events-copy');
+EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('events-copy');
 
 boot();

@@ -44,6 +44,7 @@ export const ICON = {
   seq: I('<rect x="3" y="4" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="4" width="4" height="4" rx="1"/><rect x="17" y="4" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="3" y="11" width="4" height="4" rx="1"/><rect x="10" y="11" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="17" y="11" width="4" height="4" rx="1"/><path d="M3.5 19.5h17" stroke-width="2.2"/>'),
   block: I('<rect x="4" y="10.5" width="16" height="9" rx="2"/><path d="M8 10.5V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3.5"/><path d="M4 14.5h16"/>'),
   crosshair: I('<circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/>'),
+  dots: I('<circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/>'),
 };
 
 export const kindIcon = {

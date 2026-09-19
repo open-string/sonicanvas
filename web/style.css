@@ -237,14 +237,14 @@ html.app-shell #topbar .brand {
 .pp-dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 132, 0.8); }
 #profile-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-/* 设置按钮（header 最右）：权限未齐叠加警示红点 */
-#settings-btn { position: relative; flex: none; }
-#settings-btn .perm-dot {
-  position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%;
+/* 顶栏 ⋮ 更多选项按钮：权限未齐叠加警示红点（设置入口在菜单里，徽标挂在 ⋮ 上） */
+#topbar-menu-btn { position: relative; flex: none; }
+#topbar-menu-btn .perm-dot {
+  position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%;
   background: var(--danger); box-shadow: 0 0 6px rgba(255, 95, 86, 0.7);
 }
-#settings-btn .perm-dot[hidden] { display: none; }
-#settings-btn.perm-missing { color: var(--warn); border-color: rgba(245, 197, 66, 0.45); }
+#topbar-menu-btn .perm-dot[hidden] { display: none; }
+#topbar-menu-btn.perm-missing { color: var(--warn); border-color: rgba(245, 197, 66, 0.45); }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dot-off); flex: none; }
 .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 132, 0.8); }
@@ -694,39 +694,36 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 #add-btn { flex: none; padding: 5px 13px; }
 #add-btn svg { width: 13px; height: 13px; }
 
-/* ---------- 画布缩放控件（融合进顶栏，编辑簇右侧；⌘+滚轮 / ⌘+− / ⌘0） ----------
-   原左下角浮动条迁入 #topbar：按钮视觉与 #edit-widget 同语言（27px 高、同面漆）。
-   窄窗收纳（<900px）：整组折叠为 #zoom-toggle 单钮，点开 .zoom-tools 弹出胶囊菜单
-   （app.js 只管 .open 开合 + Esc/外点关闭；宽窗 #zoom-toggle 不渲染）。 */
-#zoom-widget { position: relative; display: flex; align-items: center; gap: 4px; flex: none; }
-#zoom-widget .zoom-tools { display: flex; align-items: center; gap: 4px; }
-#zoom-widget button {
-  height: 27px; min-width: 27px; display: grid; place-items: center; padding: 0 7px;
+/* ---------- 顶栏 ⋮ 更多选项菜单（缩放 / 适配 / 整理 / 快捷键 / 设置收纳于此） ----------
+   画布缩放仍可用 ⌘+滚轮 / ⌘+− / ⌘0 / ⌘1（快捷键不在菜单也能用）。 */
+.pop-topbar { padding: 5px; }
+.pop-topbar .tm-zoom {
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 2px 2px 8px; margin-bottom: 5px; border-bottom: 1px solid var(--line);
+}
+.pop-topbar .tm-zoom button {
+  height: 26px; min-width: 30px; display: grid; place-items: center; padding: 0 7px;
   background: var(--elevated); border: 1px solid var(--line-strong); border-radius: 7px;
-  color: var(--text-2); cursor: pointer;
-  font-family: var(--mono); font-size: 12px; line-height: 1;
+  color: var(--text-2); cursor: pointer; font-family: var(--mono); font-size: 12px; line-height: 1;
   transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
 }
-#zoom-widget button:hover { background: var(--overlay); border-color: var(--line-hover); color: var(--text); }
-#zoom-widget button:active { transform: scale(0.94); }
-#zoom-widget button svg { width: 13px; height: 13px; }
-#zoom-widget #zoom-level { min-width: 48px; font-variant-numeric: tabular-nums; }
-#zoom-widget #zoom-level:hover { color: var(--accent); }
-/* 折叠钮：宽窗不占位（须带 #zoom-widget 前缀抬高特异性，压过上面的 button 通配面漆） */
-#zoom-widget #zoom-toggle { display: none; }
-/* 窄窗收纳：整组 → 单钮弹出（topbar 无 overflow 裁剪，胶囊垂到顶栏下方） */
-@media (max-width: 900px) {
-  #zoom-widget #zoom-toggle { display: grid; }
-  #zoom-widget #zoom-toggle svg { width: 14px; height: 14px; }
-  #zoom-widget .zoom-tools { display: none; }
-  #zoom-widget.open .zoom-tools {
-    display: flex; position: absolute; top: calc(100% + 6px); right: 0; z-index: 70;
-    background: var(--overlay); border: 1px solid var(--line-strong); border-radius: 999px;
-    padding: 4px; box-shadow: var(--shadow-2);
-  }
-  #zoom-widget.open .zoom-tools button { background: transparent; border-color: transparent; }
-  #zoom-widget.open .zoom-tools button:hover { background: var(--elevated); border-color: var(--line); }
+.pop-topbar .tm-zoom button:hover { background: var(--overlay); border-color: var(--line-hover); color: var(--text); }
+.pop-topbar .tm-zoom button:active { transform: scale(0.94); }
+.pop-topbar .tm-zoom #menu-zoom-level { min-width: 48px; font-variant-numeric: tabular-nums; }
+.pop-topbar .tm-zoom #menu-zoom-level:hover { color: var(--accent); }
+.pop-topbar .tm-item {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  background: none; border: none; border-radius: 7px; padding: 7px 9px;
+  color: var(--text); font: 12.5px var(--font); cursor: pointer; text-align: left;
 }
+.pop-topbar .tm-item:hover, .pop-topbar .tm-item:focus-visible { background: var(--elevated); outline: none; }
+.pop-topbar .tm-item svg { flex: none; color: var(--text-2); }
+.pop-topbar .tm-item span { flex: 1; min-width: 0; }
+.pop-topbar .tm-item kbd {
+  flex: none; font: 10.5px var(--mono); color: var(--text-3);
+  background: var(--tile-bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px;
+}
+.pop-topbar .tm-sep { height: 1px; margin: 4px 8px; background: var(--line); }
 
 
 /* ---------- 连线基础样式（绿=用户 / 琥珀=系统，见上） ---------- */
@@ -1233,58 +1230,6 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 }
 html.app-shell #status-bar { padding-left: calc(78px + 16px); }
 
-/* ---------- 检查器（右侧滑出：选中节点/连线的详情与操作） ---------- */
-#inspector {
-  position: fixed; top: calc(var(--topbar-h) + 8px); right: 8px; bottom: calc(var(--statusbar-h) + 8px);
-  width: 264px; z-index: 25;
-  display: flex; flex-direction: column;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--line-strong); border-radius: 10px;
-  box-shadow: var(--shadow-2);
-  transform: translateX(calc(100% + 16px));
-  transition: transform var(--t-panel);
-}
-#inspector.open { transform: none; }
-.insp-head {
-  display: flex; align-items: center; gap: 9px; flex: none;
-  padding: 11px 12px; border-bottom: 1px solid var(--line);
-}
-.insp-head .card-icon { width: 26px; height: 26px; border-radius: 7px; }
-.insp-head .insp-kind { font-size: 9.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-3); font-weight: 700; }
-.insp-head .insp-name { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.insp-close { margin-left: auto; flex: none; }
-.insp-body { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
-.insp-empty {
-  flex: 1; display: grid; place-items: center; text-align: center;
-  color: var(--text-3); font-size: 11.5px; line-height: 1.7; padding: 20px;
-}
-.insp-sec { display: flex; flex-direction: column; gap: 4px; }
-.insp-kv {
-  display: flex; justify-content: space-between; align-items: center; gap: 10px;
-  padding: 5px 8px; border-radius: 6px; font-size: 11.5px;
-}
-.insp-kv .k { color: var(--text-3); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600; flex: none; }
-.insp-kv .v { font-family: var(--mono); font-size: 11px; color: var(--text); text-align: right; word-break: break-all; }
-.insp-kv .v .auto-tag { color: var(--text-3); }
-/* 次要操作两列并排；危险操作独占整行（刻意、与日常操作拉开） */
-.insp-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.insp-acts .btn { justify-content: center; padding: 7px 8px; font-size: 11.5px; }
-.insp-del { padding: 7px 8px; font-size: 11.5px; }
-/* 连线详情：from → to 迷你流程图（圆点 + 连接短划），方向即版式（上=源，下=目标） */
-.insp-route {
-  display: flex; flex-direction: column; gap: 3px; padding: 11px 10px;
-  background: var(--tile-bg); border-radius: 8px;
-}
-.insp-route .ir-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.insp-route .ir-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.insp-route .ir-row.dst .ir-dot { background: var(--text-3); }
-.insp-route .ir-link { width: 1.5px; height: 9px; margin-left: 2.75px; background: var(--line-strong); border-radius: 1px; }
-.insp-route .ir-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text); }
-.insp-route .ir-port { font: 10px var(--mono); color: var(--text-3); margin-left: 6px; }
-/* 检查器打开时画布内浮件避让（小地图可能被面板盖住） */
-body.insp-open #minimap { right: 284px; }
-
 /* 连线语言图例（帮助面板 + 空画布微型版）：样本线复用连线同款语义色/虚实 */
 .lg-line { display: inline-block; width: 26px; height: 0; border-top: 3px solid var(--ok); border-radius: 2px; }
 .lg-line.lg-user { border-top-style: solid; }
@@ -1368,8 +1313,7 @@ body.insp-open #minimap { right: 284px; }
 body.focus-mode #topbar,
 body.focus-mode #status-bar,
 body.focus-mode #minimap,
-body.focus-mode #goal-hud,
-body.focus-mode #inspector { display: none !important; }
+body.focus-mode #goal-hud { display: none !important; }
 #focus-hint { position: fixed; right: 16px; bottom: 14px; z-index: 60; pointer-events: auto; }
 
 /* ⌘K 命令面板 */
@@ -1389,7 +1333,7 @@ body.focus-mode #inspector { display: none !important; }
   color: var(--warn, #b45309); background: color-mix(in srgb, var(--warn, #f59e0b) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--warn, #f59e0b) 35%, transparent); cursor: help; }
 
-/* 顶栏编辑簇（undo/redo）：编辑命令归顶栏；缩放/整理（#zoom-widget，编辑簇右侧）同栖顶栏
+/* 顶栏编辑簇（undo/redo）：编辑命令归顶栏（缩放/整理/快捷键/设置已收纳进 ⋮ 菜单）
    —— headerbar 与 toolbar 合一，页面不依赖原生 menubar，画布角只留小地图 */
 #edit-widget { display: flex; gap: 4px; flex: none; align-items: center; }
 #edit-widget button {

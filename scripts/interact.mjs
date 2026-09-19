@@ -101,7 +101,8 @@ const S = {
   /* 主题切换（设置 → 深色） */
   async theme(c) {
     await c.page.goto(c.BASE); await c.sleep(1500);
-    await c.page.click('#settings-btn');
+    await c.page.click('#topbar-menu-btn'); await c.sleep(300);
+    await c.page.click('#menu-settings');
     await c.sleep(500);
     await c.shot('settings');
     await c.page.click('#settings-layer [data-action=set-theme][data-theme=dark]').catch(e => c.log('主题按钮点击失败', e.message.split('\n')[0]));
@@ -149,7 +150,8 @@ const S = {
   /* en 语言下整体 UI */
   async en(c) {
     await c.page.goto(c.BASE); await c.sleep(1500);
-    await c.page.click('#settings-btn'); await c.sleep(400);
+    await c.page.click('#topbar-menu-btn'); await c.sleep(300);
+    await c.page.click('#menu-settings'); await c.sleep(400);
     await c.page.click('#settings-layer [data-action=set-lang][data-lang=en]').catch(e=>c.log('lang btn fail', e.message.split('\n')[0]));
     await c.sleep(600);
     await c.page.keyboard.press('Escape'); await c.sleep(300);
