@@ -20,6 +20,7 @@ const zh = {
 
   'topbar.settings': '设置',
   'topbar.menuAria': '更多选项',
+  'add.searchPlaceholder': '添加节点、设备、应用…',
   'topbar.profilesAria': '配置选择',
   'topbar.active': '启用',
   'topbar.activeOnTitle': '停用此配置（系统音频恢复原状）',
@@ -594,6 +595,7 @@ const en = {
 
   'topbar.settings': 'Settings',
   'topbar.menuAria': 'More options',
+  'add.searchPlaceholder': 'Add nodes, devices, apps…',
   'topbar.profilesAria': 'Profile selection',
   'topbar.active': 'Active',
   'topbar.activeOnTitle': 'Deactivate this profile (system audio returns to normal)',

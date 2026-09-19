@@ -224,8 +224,8 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   ok(`[${tag}] html data-theme`, dataTheme === theme, dataTheme);
   const bodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(8, 9, 13)' : bodyBg === 'rgb(236, 238, 242)', bodyBg);
-  const fabText = (await page.locator('#add-btn').textContent())?.trim();
-  ok(`[${tag}] 添加按钮文案`, lang === 'zh' ? fabText === '添加' : fabText === 'Add', fabText);
+  const addPh = (await page.locator('#topbar-search-input').getAttribute('placeholder'))?.trim();
+  ok(`[${tag}] 添加搜索框 placeholder`, lang === 'zh' ? addPh === '添加节点、设备、应用…' : addPh === 'Add nodes, devices, apps…', addPh);
   const nodeCount = await page.locator('.card, .pnode').count();
   ok(`[${tag}] 画布节点数`, nodeCount >= 5, String(nodeCount));
   const volRows = await page.$$eval('.vol-row', (rows) => rows.map((r) => ({
@@ -314,7 +314,7 @@ await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还
 await page.waitForTimeout(400);
 await page.click('.st-row .seg [data-action="set-lang"][data-lang="en"]');
 await page.waitForTimeout(500);
-ok('[交互] 切语言 → Add', (await page.locator('#add-btn').textContent())?.trim() === 'Add');
+ok('[交互] 切语言 → placeholder', (await page.locator('#topbar-search-input').getAttribute('placeholder'))?.trim() === 'Add nodes, devices, apps…');
 await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
 // 默认节点名本地化（服务端 KIND_LABEL 中文落库）：英文 UI 下画布内置处理器卡
 // 显示英文标签而非中文默认名（用户 rename 过的除外 —— 落库名不命中默认表）
@@ -380,7 +380,7 @@ await page.keyboard.press('Escape'); // 清理：关设置弹层
 /* ---- 添加弹层 ---- */
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
 ok('[弹层] 五分类页签（物理设备/虚拟声卡/应用/插件/MIDI）', tabs.length === 5 && tabs.join().includes('Physical') && tabs.join().includes('MIDI'), tabs.join('|'));
@@ -452,7 +452,7 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
 /* ---- 信号发生器（tone 节点）：内置行上画布 → freq/amp 滑杆 → 播放开关 PATCH 落库 ---- */
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(300);
@@ -536,7 +536,7 @@ await page.waitForTimeout(900);
 
 /* 应用 tab：系统声音捕获入口已移除；未运行应用可从文件系统添加 */
 /* （参数面板占用了唯一弹层位——Escape 后重开添加弹层再切 tab） */
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="app"]');
 await page.waitForTimeout(400);
@@ -559,7 +559,7 @@ await page.unroute('**/api/apps/pick');
 /* ---- 虚拟声卡（soundcard 合一节点）：设备 tab 创建表单 → 上画布 → 双侧端口 → 通道数切换 ---- */
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="device"]');
 await page.waitForTimeout(400);
@@ -600,7 +600,7 @@ await page.evaluate(async (name) => {
 }, suggestedName);
 await page.waitForTimeout(900);
 ok('[声卡] 自动命名卡清理', (await autoCard.count()) === 0);
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
 await page.waitForTimeout(400);
@@ -835,7 +835,7 @@ const cvOverlaps = () => page.$$eval('.card, .pnode', (els) => {
 });
 // 连加两个同类插件（默认落点相同）→ 第二个应被放到空位
 for (let k = 0; k < 2; k++) {
-  await page.click('#add-btn');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(400);
   await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
   await page.waitForTimeout(250);
@@ -1005,7 +1005,7 @@ ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone))
 /* ---- 连线选中强化 + 新增落在可视区 ---- */
 await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 600; });
 await page.waitForTimeout(300);
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(250);
@@ -1711,7 +1711,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
   }));
   ok('[图标] 未知应用回退通用图形（img 自移除）', idle.imgs === 0 && idle.svg && !idle.loaded, JSON.stringify(idle));
   // 添加弹层应用行同样叠真实图标
-  await page.click('#add-btn');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(400);
   await page.click('.seg [data-action="add-tab"][data-tab="app"]');
   await page.waitForTimeout(1000);
@@ -1739,7 +1739,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
 
 /* ---- v14 SEQ：音序器上画布 + 步进开关 + 走带控制 ---- */
 {
-  await page.click('#add-btn');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(300);
   await page.click('.seg [data-action="add-tab"][data-tab="midi"]');
   await page.waitForTimeout(500);
@@ -1809,7 +1809,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
   await page.click('#modal-layer [data-m="ok"]');
   await page.waitForTimeout(700);
   // 库列表（添加弹层 · 处理 tab）
-  await page.click('#add-btn');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(300);
   await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
   await page.waitForTimeout(300);

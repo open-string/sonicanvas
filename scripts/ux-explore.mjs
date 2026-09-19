@@ -110,7 +110,7 @@ await shot('selected');
 await page.keyboard.press('Escape');
 
 /* 添加弹层三个 tab */
-await page.click('#add-btn');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await shot('add-device');
 await page.click('[data-action="add-tab"][data-tab="vcard"]');

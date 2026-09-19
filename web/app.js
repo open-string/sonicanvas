@@ -131,12 +131,11 @@ function applyLang() {
     mb.title = t('topbar.menuAria');
     mb.setAttribute('aria-label', t('topbar.menuAria'));
   }
-  // 添加节点（顶栏主按钮）：图标 + 文案随语言刷新
-  const ab = $('#add-btn');
-  if (ab) {
-    ab.innerHTML = `${ICON.plus} ${t('common.add')}`;
-    ab.title = t('add.title');
-    ab.setAttribute('aria-label', t('add.title'));
+  // 顶栏居中搜索（添加入口）：placeholder/aria 随语言刷新
+  const ts = $('#topbar-search-input');
+  if (ts) {
+    ts.placeholder = t('add.searchPlaceholder');
+    ts.setAttribute('aria-label', t('add.title'));
   }
 }
 
@@ -792,7 +791,7 @@ async function handleShellCommand(cmd) {
       if (p) await doAction(async () => { await api('PATCH', `/api/profiles/${p.id}`, { active: !isActive(p) }); });
       break;
     }
-    case 'add-node': openAddPopover('#add-btn'); break;
+    case 'add-node': $('#topbar-search-input')?.focus(); break; // 聚焦即开弹层（焦点监听）
     case 'zoom-in': setZoom(canvasZoom + ZOOM_STEP); break;
     case 'zoom-out': setZoom(canvasZoom - ZOOM_STEP); break;
     case 'zoom-reset': setZoom(1); break;
@@ -1871,7 +1870,7 @@ async function applyTemplate(id) {
       setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
       render();
-      await openAddPopover('#add-btn', 'app');
+      await openAddPopover('#topbar-search-input', 'app');
       return;
     }
     if (id === 'sys') {
@@ -3060,7 +3059,7 @@ function openCanvasMenu(e) {
   openContextMenu(e.clientX, e.clientY, [
     {
       icon: tiny(ICON.plus, 13), label: t('ctx.addHere'),
-      action: () => { state.addAt = at; openAddPopover('#add-btn', undefined, { x: e.clientX, y: e.clientY }); },
+      action: () => { state.addAt = at; openAddPopover('#topbar-search-input', undefined, { x: e.clientX, y: e.clientY }); },
     },
     'sep',
     { icon: tiny(ICON.layout, 13), label: t('ctx.arrange'), disabled: !p || visibleNodes(p).length < 2, action: () => autoArrange() },
@@ -3130,7 +3129,7 @@ function commandList() {
   if (p) {
     cmds.push({ label: t('edit.undoTitle'), icon: ICON.undo, disabled: disabled('#undo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }) });
     cmds.push({ label: t('edit.redoTitle'), icon: ICON.redo, disabled: disabled('#redo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }) });
-    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('#add-btn') });
+    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('#topbar-search-input') });
     cmds.push({ label: t('ctx.arrange'), icon: ICON.layout, action: () => autoArrange() });
   }
   cmds.push({ label: t('canvas.fit'), icon: ICON.fit, action: () => zoomToFit() });
@@ -3529,7 +3528,7 @@ let popSearch = '';
 
 /** 弹层公共底座：layer/aria/opener 焦点 + Tab 循环 + 上下键导航（行是 .pop-item 时）。
  *  render(el) 负责内容（添加弹层 / Profile 下拉共用）。 */
-function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
+function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at, externalSearch = false }) {
   closePopover();
   const layer = $('#popover-layer');
   layer.setAttribute('aria-hidden', 'false');
@@ -3538,7 +3537,7 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', ariaLabel);
   layer.appendChild(el);
-  popover = { el, kind, selector, opener: document.activeElement, at };
+  popover = { el, kind, selector, opener: document.activeElement, at, externalSearch };
   render(el);
   positionPopover(anchor, el);
   anchor.setAttribute('aria-expanded', 'true');
@@ -3564,13 +3563,16 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
   return el;
 }
 
-async function openAddPopover(selector, tab, at) {
+async function openAddPopover(selector, tab, at, opts = {}) {
   const anchor = $(selector);
   if (!anchor) return;
-  if (!at) state.addAt = null; // 常规入口（FAB/菜单栏）清掉可能残留的右键落点
+  if (!at) state.addAt = null; // 常规入口（搜索框/菜单栏）清掉可能残留的右键落点
   if (tab) state.addTab = tab;
-  popSearch = '';
-  const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at });
+  popSearch = ''; // 外部搜索面模式下过滤词由顶栏输入框的 input 事件驱动
+  const el = openPopoverBase({
+    anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at,
+    externalSearch: !!opts.externalSearch,
+  });
   // 驱动状态可能刚变（如刚装好 SonicanvasVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
     if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
@@ -3858,6 +3860,10 @@ function closePopover() {
   layer.onkeydown = null;
   if (popover && popover.opener && popover.opener.isConnected) popover.opener.focus();
   popover = null;
+  // 顶栏搜索（外部搜索面）：关闭即清空 —— 它是一次性命令入口，不是持久状态。
+  // 焦点仍在输入框（点 ⋮ 外区域/打开时重入）则保留文本，避免清掉正在输入的词。
+  const ts = $('#topbar-search-input');
+  if (ts && document.activeElement !== ts) ts.value = '';
   if (pendingRender) { pendingRender = false; render(); }
 }
 
@@ -3896,7 +3902,7 @@ function renderPopover() {
   el.innerHTML = `
     <div class="pop-head">
       <div class="pop-title">${ICON.plus} ${t('add.title')}</div>
-      <input class="pop-search" type="search" placeholder="${t('common.search')}" value="${esc(popSearch)}" aria-label="${t('add.searchAria')}" />
+      ${popover.externalSearch ? '' : `<input class="pop-search" type="search" placeholder="${t('common.search')}" value="${esc(popSearch)}" aria-label="${t('add.searchAria')}" />`}
       <div class="seg" style="margin-top:9px" role="tablist" aria-label="${t('add.title')}">
         ${tabs.map(([id, label]) => `<button role="tab" aria-selected="${state.addTab === id}" tabindex="${state.addTab === id ? '0' : '-1'}" class="${state.addTab === id ? 'active' : ''}" data-action="add-tab" data-tab="${id}">${label}</button>`).join('')}
       </div>
@@ -4712,7 +4718,7 @@ const ACTIONS = {
       await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path }); // 文件名即卡片标题
     });
   },
-  'open-add': async () => { await openAddPopover('#add-btn'); },
+  'open-add': async () => { await openAddPopover('#topbar-search-input'); },
   'toggle-active': async (el, p) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
@@ -4883,7 +4889,12 @@ document.addEventListener('click', async (e) => {
   }
 
   const layer = e.target.closest('#popover-layer');
-  if (layer && e.target === layer) { closePopover(); return; }
+  if (layer && e.target === layer) {
+    // 外部搜索面开着时点搜索框（被层覆盖，e.target 是层）：只是移光标继续输入，不关闭
+    if (popover?.externalSearch && document.activeElement === $('#topbar-search-input')) return;
+    closePopover();
+    return;
+  }
 
   // 设置 modal：点击遮罩关闭
   const stLayer = e.target.closest('#settings-layer');
@@ -6064,6 +6075,35 @@ async function boot() {
   // 画布缩放控件（顶栏内嵌，窄窗折叠为单钮）；重绘回调注入（zoom 模块不反向依赖画布）
   setZoomRedraw(() => { drawFlows(); updateMinimap(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
+  // 顶栏居中搜索（添加入口，方案 A 真搜索框）：聚焦/输入即开添加弹层（外部搜索面模式，
+  // 弹层内搜索行隐藏 —— 工具栏框是唯一搜索面，过滤词由这里驱动）。Enter 加第一个命中，
+  // ↓ 进入结果列表，Esc 清空收起。详见 docs/uiux-polish.md §20 方案比选。
+  const ts = $('#topbar-search-input');
+  if (ts) {
+    const openFromSearch = () => {
+      if (popover?.kind === 'add' && popover.externalSearch) return;
+      openAddPopover('#topbar-search-input', undefined, undefined, { externalSearch: true });
+    };
+    ts.addEventListener('focus', openFromSearch);
+    ts.addEventListener('click', openFromSearch); // 已聚焦（Esc 后焦点弹回）时点击不触发 focus —— click 兜底重开
+    ts.addEventListener('input', () => { openFromSearch(); if (popover?.externalSearch) { popSearch = ts.value; refreshPopoverBody(); } });
+    ts.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        ts.value = ''; // closePopover 会把焦点还给本框（opener）而跳过清空 —— 这里手动清
+        closePopover();
+        return;
+      }
+      if (!popover?.externalSearch) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        $('.pop-item', popover.el)?.focus();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (ts.value.trim()) $('.pop-item', popover.el)?.click(); // 空词回车不误加列表首项
+      }
+    });
+  }
   $('#undo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }));
   $('#redo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }));
   applyZoomDom();

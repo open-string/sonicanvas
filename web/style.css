@@ -689,10 +689,29 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .filter-row .fr-val { width: 52px; text-align: right; color: var(--text-2); font-family: var(--mono); font-size: 10.5px; flex: none; }
 .rec-state { font-size: 11px; color: var(--text-3); }
 
-/* 添加节点（顶栏主按钮）：顶栏唯一的实心按钮 —— 唯一主操作一眼可辨；
-   弹层贴按钮下沿展开（positionPopover 锚定 #add-btn） */
-#add-btn { flex: none; padding: 5px 13px; }
-#add-btn svg { width: 13px; height: 13px; }
+/* ---------- 顶栏居中搜索（添加入口，方案 A 真搜索框） ----------
+   聚焦/输入即开添加弹层（外部搜索面模式：弹层内搜索行隐藏，这里是唯一搜索面）；
+   + 图标用强调色保留「添加」的语义线索。双 spacer 弹性居中（右侧簇更宽时略偏左，
+   与 Chrome 地址栏同理，不做绝对居中以免与壳内标题冲突）。 */
+#topbar-search {
+  flex: none; display: flex; align-items: center; gap: 7px;
+  width: min(400px, 36vw); height: 29px; padding: 0 12px;
+  background: var(--elevated); border: 1px solid var(--line-strong); border-radius: 999px;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+#topbar-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+#topbar-search > svg { flex: none; width: 13px; height: 13px; color: var(--accent); }
+#topbar-search input {
+  flex: 1; min-width: 0; background: none; border: none; outline: none;
+  color: var(--text); font: 12.5px var(--font); padding: 0;
+}
+#topbar-search input::placeholder { color: var(--text-3); }
+#topbar-search input::-webkit-search-cancel-button { display: none; } /* 清空走 Esc/关闭，不放假 × */
+/* app 壳：搜索获得中心 → 品牌标题让位（Safari 同款：地址栏居中时标题隐去） */
+html.app-shell #topbar .brand { display: none; }
 
 /* ---------- 顶栏 ⋮ 更多选项菜单（缩放 / 适配 / 整理 / 快捷键 / 设置收纳于此） ----------
    画布缩放仍可用 ⌘+滚轮 / ⌘+− / ⌘0 / ⌘1（快捷键不在菜单也能用）。 */

@@ -156,8 +156,8 @@ const S = {
     await c.sleep(600);
     await c.page.keyboard.press('Escape'); await c.sleep(300);
     await c.shot('en-canvas');
-    const addLabel = await c.page.textContent('#add-btn');
-    c.log('添加按钮文本:', addLabel);
+    const addPh = await c.page.getAttribute('#topbar-search-input', 'placeholder');
+    c.log('添加搜索框 placeholder:', addPh);
   },
 };
 

@@ -79,7 +79,7 @@ const SCENARIOS = {
   async add(c) {
     await c.page.goto(c.BASE);
     await c.page.waitForTimeout(1500);
-    await c.page.click('#add-btn').catch(() => {});
+    await c.page.click('#topbar-search-input').catch(() => {});
     await c.page.waitForTimeout(600);
     await c.shot('add-popover');
     for (const tab of ['应用', '插件']) {
