@@ -366,3 +366,37 @@ i18n 对应 21 键 × 2 语言删除（zh/en 保持对称）。
 - 静态加载：模块 OK；聚焦开弹层（无内部搜索行、5 页签在）、Esc 清空收起、Esc 后点击重开（兜底）、输入路径开弹层并过滤 —— 全部实测通过。
 - i18n zh/en 540 键对称（增 `add.searchPlaceholder` ×2）。
 - gui-test：`#add-btn` 点击 ×9 → `#topbar-search-input`；文案断言 → placeholder 断言；ux-explore / interact / explore 同步迁移。待真机全量回归。
+
+## 21. 本轮（`ui-refine` 续）：添加搜索框三项改进（对齐 / 全目录 / 外点关闭）
+
+### ① 弹层与搜索框对齐
+
+`positionPopover` 的宽度与对齐方式存进 popover 配置（`openPopoverBase` 接收 `width`/`align`），
+显式参数 > 配置 > 默认 —— `afterRender` 的重定位不传参也不丢失（修掉上一轮 ⋮ 菜单
+重渲染回落 380 宽的隐患）。对齐三型：`left`（默认）/ `center`（添加弹层对搜索框中轴）/
+`right`（⋮ 菜单右缘对按钮右缘，Chrome 式）。统一钳制视口内。
+
+### ② 搜索范围 = 全目录（设备 / 虚拟声卡 / 应用 / 插件 / MIDI / Block）
+
+`addBodyHtml` 拆为五个类目函数（`addDeviceRows/addVCardRows/addAppRows/addPluginRows/addMidiRows`，
+签名 `(q, d, rowsOnly)`），新增跨类视图：输入非空或停在「全部」时，五类命中按
+`pop-group` 分组一次列出，空类别整组消失，全空出「没有匹配的结果」。
+- 外部搜索面页签增「全部」（默认停在这里，`state.addTab='all'`）；内部入口（右键/命令面板）不变；
+- `rowsOnly`：跨类视图只出行 —— 创建表单（虚拟声卡）、「从文件系统添加」、系统进程开关、
+  指路条都留在各页签浏览态，搜索结果不被表单打断；
+- 各类目函数的空态回退按 `(q || rowsOnly)` 收敛：搜索无命中不弹「未找到设备」类误导提示；
+  MIDI 输出组头仅在有行时出现（跨类搜索不刷空组头）。
+
+### ③ 点弹层外任意区域关闭
+
+上一轮的焦点守卫（activeElement 在输入框则不关）让「点其它区域」也关不掉 —— 层点击
+不移焦，焦点永远滞留输入框。改为**坐标判定**：点击落点在 `#topbar-search` 矩形内 = 移光标
+继续输入（不关），其余区域一律关闭；关闭前先 `blur()` 输入框（焦点离开才能清空文本、
+不把焦点抢回框内）。`closePopover` 的 opener 回焦对外部搜索面跳过（点画布关闭后焦点留在画布侧）。
+
+### 验证（对运行中的 Tauri 应用实测）
+
+- 中轴对齐（popCx≈boxCx）；6 页签（全部+五类）；内部搜索行不渲染。
+- 输入 "fake" → 仅 Apps/Plugins 组命中，其余组消失；「全部」视图分组列出全目录。
+- 点画布 → 弹层关、输入框清空、焦点落 BODY（不滞留）；再点搜索框 → 重开；点页签 → 弹层保持并切换。
+- i18n zh/en 542 键对称（增 `add.tabAll`/`add.noResult`）；gui-test 页签断言 5→6。

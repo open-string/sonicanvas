@@ -3528,7 +3528,7 @@ let popSearch = '';
 
 /** 弹层公共底座：layer/aria/opener 焦点 + Tab 循环 + 上下键导航（行是 .pop-item 时）。
  *  render(el) 负责内容（添加弹层 / Profile 下拉共用）。 */
-function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at, externalSearch = false }) {
+function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at, externalSearch = false, width, align }) {
   closePopover();
   const layer = $('#popover-layer');
   layer.setAttribute('aria-hidden', 'false');
@@ -3537,7 +3537,8 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at, extern
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', ariaLabel);
   layer.appendChild(el);
-  popover = { el, kind, selector, opener: document.activeElement, at, externalSearch };
+  // width/align 存进 popover 配置：positionPopover 与 afterRender 的重定位共用同一事实
+  popover = { el, kind, selector, opener: document.activeElement, at, externalSearch, width, align };
   render(el);
   positionPopover(anchor, el);
   anchor.setAttribute('aria-expanded', 'true');
@@ -3568,10 +3569,13 @@ async function openAddPopover(selector, tab, at, opts = {}) {
   if (!anchor) return;
   if (!at) state.addAt = null; // 常规入口（搜索框/菜单栏）清掉可能残留的右键落点
   if (tab) state.addTab = tab;
+  if (opts.externalSearch && !tab) state.addTab = 'all'; // 外部搜索面默认「全部」类目
+  if (!opts.externalSearch && state.addTab === 'all') state.addTab = 'device'; // 内部模式无「全部」页签
   popSearch = ''; // 外部搜索面模式下过滤词由顶栏输入框的 input 事件驱动
   const el = openPopoverBase({
     anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at,
     externalSearch: !!opts.externalSearch,
+    align: 'center', // 与居中搜索框对齐（其余入口锚点不在搜索框时中轴对齐同样成立）
   });
   // 驱动状态可能刚变（如刚装好 SonicanvasVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
@@ -3590,11 +3594,11 @@ async function openAddPopover(selector, tab, at, opts = {}) {
 function openTopbarMenu() {
   const anchor = $('#topbar-menu-btn');
   if (!anchor) return;
-  const el = openPopoverBase({
+  openPopoverBase({
     anchor, selector: '#topbar-menu-btn', kind: 'topbar',
     ariaLabel: t('topbar.menuAria'), render: renderTopbarMenu,
+    width: 248, align: 'right', // Chrome 式：菜单右缘对按钮右缘
   });
-  positionPopover(anchor, el, 248); // 覆盖默认 380 宽：菜单是窄栏
 }
 
 function renderTopbarMenu(el) {
@@ -3858,17 +3862,23 @@ function closePopover() {
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
   layer.onkeydown = null;
-  if (popover && popover.opener && popover.opener.isConnected) popover.opener.focus();
+  // 外部搜索面：不把焦点抢回输入框（点画布关闭后焦点应留在画布侧）；Esc 路径焦点本就在框内
+  const backToOpener = popover && popover.opener && popover.opener.isConnected
+    && !(popover.externalSearch && popover.opener.id === 'topbar-search-input');
+  if (backToOpener) popover.opener.focus();
   popover = null;
   // 顶栏搜索（外部搜索面）：关闭即清空 —— 它是一次性命令入口，不是持久状态。
-  // 焦点仍在输入框（点 ⋮ 外区域/打开时重入）则保留文本，避免清掉正在输入的词。
+  // 焦点仍在输入框（点搜索框本体/Esc 后）则保留文本，避免清掉正在输入的词。
   const ts = $('#topbar-search-input');
   if (ts && document.activeElement !== ts) ts.value = '';
   if (pendingRender) { pendingRender = false; render(); }
 }
 
-function positionPopover(anchor, el, w = 380) {
-  w = Math.min(w, window.innerWidth - 24); // 默认与 .popover CSS 同宽（弹层宽度单一事实）；窄菜单可传入更小宽度
+function positionPopover(anchor, el, w, align) {
+  // 宽度/对齐：显式参数 > popover 配置（openPopoverBase 存入）> 默认 380/left ——
+  // afterRender 的重定位不传参，配置不随重渲染丢失
+  w = Math.min(w ?? popover?.width ?? 380, window.innerWidth - 24);
+  align = align ?? popover?.align ?? 'left';
   // 指针定位模式（右键「在这里添加节点」）：贴指针展开，锚元素只承载 aria-expanded
   if (popover?.at) {
     el.style.width = w + 'px';
@@ -3879,8 +3889,12 @@ function positionPopover(anchor, el, w = 380) {
     return;
   }
   const r = anchor.getBoundingClientRect();
-  let x = Math.min(Math.max(12, r.left), window.innerWidth - w - 12);
-  el.style.left = x + 'px';
+  // 对齐：left = 弹层左缘对锚左缘（默认）；center = 弹层中轴对锚中轴（搜索框）；
+  // right = 右缘对右缘（⋮ 菜单，Chrome 式）；统一钳制在视口内
+  let x = r.left;
+  if (align === 'center') x = r.left + (r.width - w) / 2;
+  else if (align === 'right') x = r.right - w;
+  el.style.left = Math.min(Math.max(12, x), window.innerWidth - w - 12) + 'px';
   el.style.width = w + 'px';
   el.style.top = '0px';
   const ph = el.offsetHeight;
@@ -3893,6 +3907,8 @@ function renderPopover() {
   if (!popover) return;
   const { el } = popover;
   const tabs = [
+    // 外部搜索面（顶栏搜索框）才有「全部」：跨类结果视图；内部入口保持五页签
+    ...(popover.externalSearch ? [['all', `${ICON.layout} ${t('add.tabAll')}`]] : []),
     ['device', `${ICON.speaker} ${t('add.tabDevice')}`],
     ['vcard', `${ICON.wave} ${t('add.tabVCard')}`],
     ['app', `${ICON.app} ${t('add.tabApp')}`],
@@ -3952,7 +3968,26 @@ function addBodyHtml() {
   const d = selectedProfile();
   if (!d) return `<div class="pop-empty">${t('add.needProfile')}</div>`;
   const q = popSearch.toLowerCase();
-  if (state.addTab === 'plugin') {
+  // 跨类搜索（顶栏搜索面）：输入非空或停在「全部」时，所有类别的命中分组列出 ——
+  // 搜索范围 = 设备/虚拟声卡/应用/插件/MIDI 全目录。rowsOnly = 只出行，
+  // 创建表单与浏览态入口留在各页签。
+  if (popover?.externalSearch && (q || state.addTab === 'all')) {
+    const sections = [
+      ['add.tabDevice', addDeviceRows(q, d, true)],
+      ['add.tabVCard', addVCardRows(q, d, true)],
+      ['add.tabApp', addAppRows(q, d, true)],
+      ['add.tabPlugin', addPluginRows(q, d, true)],
+      ['add.tabMidi', addMidiRows(q, d, true)],
+    ].filter(([, html]) => html);
+    return sections.length
+      ? sections.map(([label, html]) => `<div class="pop-group"><span>${t(label)}</span></div>${html}`).join('')
+      : `<div class="pop-empty">${t('add.noResult')}</div>`;
+  }
+  const perTab = { device: addDeviceRows, vcard: addVCardRows, app: addAppRows, plugin: addPluginRows, midi: addMidiRows };
+  return (perTab[state.addTab] || addDeviceRows)(q, d);
+}
+
+function addPluginRows(q, d, rowsOnly) {
     const meta = [
       ['mixer', ICON.flow, t('add.pluginMixerDesc'), 'var(--kind-mixer)'],
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
@@ -3980,7 +4015,7 @@ function addBodyHtml() {
       if (!enabled) return ''; // 偏好关闭的格式整组隐藏
       const list = usable.filter((x) => fmtOf(x) === fmt);
       // 搜索中且本组无命中时整组隐藏（避免三组空态刷屏）
-      if (q && !list.length) return '';
+      if ((q || rowsOnly) && !list.length) return ''; // 搜索中或「全部」视图：空组整组隐藏
       let html = `<div class="pop-group"><span>${label}</span>`;
       if (!refreshPlaced) {
         refreshPlaced = true;
@@ -4026,11 +4061,12 @@ function addBodyHtml() {
       popoverRow({ icon, tint, name: kindLabel(k), meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('') : ''}
       ${blockHtml}
       ${q && !usable.length ? '' : thirdHtml}
-      ${instruments > 0 && !q ? `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>` : ''}
-      ${!meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
+      ${instruments > 0 && !q && !rowsOnly ? `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>` : ''}
+      ${!q && !rowsOnly && !meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
   }
-  // MIDI tab：键盘虚拟设备（恒可用）+ CoreMIDI 硬件源。连到乐器插件（合成器）的 MIDI 端口。
-  if (state.addTab === 'midi') {
+
+function addMidiRows(q, d, rowsOnly) {
+
     const devs = (state.midiDevices || []).filter((x) => (x.name || '').toLowerCase().includes(q));
     const nodeFor = (refId) => d.nodes.find((n) => n.kind === 'midi' && String(n.ref?.id) === String(refId));
     const items = [];
@@ -4052,7 +4088,7 @@ function addBodyHtml() {
           : { 'data-action': 'add-midi', 'data-id': esc(String(dev.id)), 'data-name': esc(dev.name) },
       }));
     }
-    if (!devs.length && !q) items.push(`<div class="pop-hint">${t('midi.noHw')}</div>`);
+    if (!devs.length && !q && !rowsOnly) items.push(`<div class="pop-hint">${t('midi.noHw')}</div>`);
     // —— 步进音序器（MIDI 源：音频时钟驱动，可多个）——
     if (!q || `${kindLabel('seq')} ${t('seq.rowMeta')}`.toLowerCase().includes(q)) {
       items.push(popoverRow({
@@ -4060,12 +4096,12 @@ function addBodyHtml() {
         state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': 'seq' },
       }));
     }
-    // —— MIDI 输出（画布 MIDI 线可以指向的对外出口）——
-    items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`);
+    // —— MIDI 输出（画布 MIDI 线可以指向的对外出口）—— 无命中不露组头（跨类搜索不刷屏）
+    const outRows = [];
     const outFor = (refId) => d.nodes.find((n) => n.kind === 'midiout' && String(n.ref?.id) === String(refId));
     const vOut = outFor('virtual');
     if ((state.platform !== 'windows' || state.virtualMidiOutput) && (!q || t('midiout.virtualName').toLowerCase().includes(q))) {
-      items.push(popoverRow({
+      outRows.push(popoverRow({
         icon: ICON.cast, tint: 'var(--kind-midi)', name: t('midiout.virtualName'), meta: t('midiout.virtualRowMeta'),
         state: vOut ? 'unpin' : 'plus',
         data: vOut ? { 'data-action': 'pin-row', 'data-ids': vOut.id } : { 'data-action': 'add-midiout', 'data-virtual': '1' },
@@ -4073,7 +4109,7 @@ function addBodyHtml() {
     }
     for (const dest of (state.midiDests || []).filter((x) => (x.name || '').toLowerCase().includes(q))) {
       const existing = outFor(dest.id);
-      items.push(popoverRow({
+      outRows.push(popoverRow({
         icon: ICON.piano, tint: 'var(--kind-midi)', name: dest.name, meta: t('midiout.hwMeta'),
         state: existing ? 'unpin' : 'plus',
         data: existing
@@ -4081,16 +4117,21 @@ function addBodyHtml() {
           : { 'data-action': 'add-midiout', 'data-id': esc(String(dest.id)), 'data-name': esc(dest.name) },
       }));
     }
+    if (outRows.length) items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`, ...outRows);
+    if (rowsOnly || q) return items.join('');
     return items.join('') || `<div class="pop-empty">${t('midi.noHw')}</div>`;
   }
-  if (state.addTab === 'app') {
+
+function addAppRows(q, d, rowsOnly) {
+
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
       .filter((a) => !isSelfApp(a.name))
       // 系统守护进程（arkaudiod 等非 .app 进程）默认隐藏；缺失标志（旧核）按应用保留
       .filter((a) => settings.showSystemProcesses || a.isApp !== false);
-    return `
+    // 「从文件系统添加」与系统进程开关是浏览态入口 —— 搜索/「全部」视图不出现
+    const chrome = (!q && !rowsOnly) ? `
     <div class="pop-sys pop-sys-pick" data-action="app-pick" role="button" tabindex="0" title="${t('add.pickHint')}">
       <span>${t('add.notRunningHint')}</span>
       <b>+ ${t('common.add')}</b>
@@ -4098,7 +4139,8 @@ function addBodyHtml() {
     <div class="pop-sys" data-action="toggle-sys-procs" role="button" tabindex="0">
       <span>${t('add.showSystemProcs')}</span>
       <b>${settings.showSystemProcesses ? t('common.on') : t('common.off')}</b>
-    </div>
+    </div>` : '';
+    return `${chrome}
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
       return popoverRow({
@@ -4110,10 +4152,11 @@ function addBodyHtml() {
           : { 'data-action': 'add-app', 'data-ref-name': esc(a.name) },
       });
     }).join('')}
-    ${apps.length ? '' : `<div class="pop-empty">${t('add.noApp')}</div>`}`;
+    ${apps.length || q || rowsOnly ? '' : `<div class="pop-empty">${t('add.noApp')}</div>`}`;
   }
-  // 虚拟声卡 tab：创建表单 + 全部虚拟双向设备（sonicanvas 管理的可删）—— 与物理设备分家
-  if (state.addTab === 'vcard') {
+
+function addVCardRows(q, d, rowsOnly) {
+
     const cards = (state.physical.cards || []).filter((x) => x.name.toLowerCase().includes(q));
     const devNode = (c) => d.nodes.find((n) => n.kind === 'soundcard' && ((n.ref?.uid && c.uid && n.ref.uid === c.uid) || n.ref?.id === c.id));
     const devState = (nodes) => {
@@ -4125,7 +4168,7 @@ function addBodyHtml() {
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
     // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
-    if ((vd.canCreate === true || (vd.driver && vd.canCreate !== false)) && !q) {
+    if ((vd.canCreate === true || (vd.driver && vd.canCreate !== false)) && !q && !rowsOnly) {
       // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
       // 「一键创建」而不是「先想名字再创建」
       const suggested = suggestCardName();
@@ -4140,7 +4183,7 @@ function addBodyHtml() {
         </div>
         <div class="pop-hint">${t(vd.managementMode === 'service' ? 'sc.serviceManaged' : 'sc.createHint')}</div>
       </div>`);
-    } else if (!q && !vd.driver) {
+    } else if (!q && !rowsOnly && !vd.driver) {
       items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);
     }
     for (const c of cards) {
@@ -4160,12 +4203,15 @@ function addBodyHtml() {
             title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>` : '',
       }));
     }
+    if (rowsOnly || q) return items.length ? items.join('') : '';
     return items.join('') || `<div class="pop-empty">${t('sc.tabEmpty')}</div>`;
   }
-  // 设备 tab：物理输出 / 输入分组列出（新建虚拟声卡不在此列 —— 创建属「虚拟声卡」tab，
-  // 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
-  // v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
-  // 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
+
+function addDeviceRows(q, d, rowsOnly) {
+// 设备 tab：物理输出 / 输入分组列出（新建虚拟声卡不在此列 —— 创建属「虚拟声卡」tab，
+// 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
+// v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
+// 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
   const cardIds = new Set((state.physical.cards || []).flatMap((c) => [c.id, c.renderEndpointId, c.captureEndpointId].filter(Boolean)));
   const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
   const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
@@ -4208,11 +4254,14 @@ function addBodyHtml() {
     }));
   }
   // 指路条（文字链接，非设备行）：驱动在才有得建；搜索过滤时不打扰结果列表
-  if (!q && ((state.vdevices || {}).driver || state.vdevices?.canCreate === true)) {
+  if (!q && !rowsOnly && ((state.vdevices || {}).driver || state.vdevices?.canCreate === true)) {
     items.push(`<div class="pop-foot-hint" data-action="add-tab" data-tab="vcard" role="button" tabindex="0">${t('sc.deviceTabHint')}</div>`);
   }
-  return items.join('') || `<div class="pop-empty">${t('add.noDevice')}</div>`;
+  if (!items.length) return (q || rowsOnly) ? '' : `<div class="pop-empty">${t('add.noDevice')}</div>`;
+  return items.join('');
 }
+
+
 
 /** 统一行模板：图标 + 名称/说明 + 右侧操作位（随 state 变化）。
  *  state ∈ add（固定到画布）| pin（已显示未固定 → 固定）| unpin（已固定 → 取消）| plus（插件添加） */
@@ -4890,8 +4939,14 @@ document.addEventListener('click', async (e) => {
 
   const layer = e.target.closest('#popover-layer');
   if (layer && e.target === layer) {
-    // 外部搜索面开着时点搜索框（被层覆盖，e.target 是层）：只是移光标继续输入，不关闭
-    if (popover?.externalSearch && document.activeElement === $('#topbar-search-input')) return;
+    // 外部搜索面开着时点搜索框（被层覆盖，e.target 是层）：坐标落在框内 = 移光标继续输入，
+    // 不关闭；点其余任何区域（画布/卡片/空白）一律关闭 —— 层点击不移焦，先让焦点离开
+    // 搜索框，closePopover 才能清空文本、焦点也不滞留在框里
+    if (popover?.externalSearch) {
+      const r = $('#topbar-search')?.getBoundingClientRect();
+      if (r && e.clientX >= r.left - 4 && e.clientX <= r.right + 4 && e.clientY >= r.top - 6 && e.clientY <= r.bottom + 6) return;
+      $('#topbar-search-input')?.blur();
+    }
     closePopover();
     return;
   }

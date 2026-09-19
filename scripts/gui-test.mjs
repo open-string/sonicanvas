@@ -383,7 +383,7 @@ await page.waitForTimeout(300);
 await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
-ok('[弹层] 五分类页签（物理设备/虚拟声卡/应用/插件/MIDI）', tabs.length === 5 && tabs.join().includes('Physical') && tabs.join().includes('MIDI'), tabs.join('|'));
+ok('[弹层] 全部+五分类页签（搜索框入口：全部/物理设备/虚拟声卡/应用/插件/MIDI）', tabs.length === 6 && tabs.join().includes('All') && tabs.join().includes('Physical') && tabs.join().includes('MIDI'), tabs.join('|'));
 
 /* ---- MIDI tab：键盘虚拟设备 + 假硬件源 + 上画布 ---- */
 await page.click('.seg [data-action="add-tab"][data-tab="midi"]');
