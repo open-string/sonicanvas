@@ -21,6 +21,16 @@ Windows 栈为全 Rust：控制面守护进程与桌面壳由 Rust 实现（替�
 
 ## 构建
 
+### 一键编译 + 组装 + 运行（推荐入口）
+
+```sh
+powershell -ExecutionPolicy Bypass -File windows\scriptsuild-app.ps1
+```
+
+编译桌面壳（内嵌守护进程）→ 组装 `build/tauri-dist/` 便携布局（exe +
+WebView2Loader.dll + web/ 镜像 + 原生音频核回退）→ 退出旧实例并启动。
+改 `web/` 后可加 `-NoBuild` 跳过 Rust 编译快速刷新；`-NoLaunch` 只编译组装。
+
 ### Rust 控制面与桌面壳（x86_64-pc-windows-gnu，免 MSVC）
 
 依赖：rustup stable-gnu + w64devkit（借用 `as`/`dlltool`/`windres` 预处理）。
