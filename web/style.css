@@ -213,9 +213,8 @@ html.app-shell #topbar {
   user-select: none; -webkit-user-select: none;
   position: relative;
 }
-/* Profile 移入菜单栏 → 胶囊隐藏；品牌不进壳顶栏（居中窗口标题已退役），
-   左红绿灯/右控件，中间整行都是拖拽区 */
-html.app-shell #topbar #profile-capsule { display: none; }
+/* 品牌不进壳顶栏（居中窗口标题已退役）；Profile 胶囊保留 —— 壳内顶栏直接可切，
+   菜单栏是第二入口。左红绿灯/右控件，中间整行都是拖拽区 */
 html.app-shell #topbar .brand { display: none; }
 
 /* Profile 胶囊：当前 Profile + 下拉切换（新建/重命名/删除在下拉里） */
@@ -760,11 +759,14 @@ html[data-theme="light"] .popover { box-shadow: var(--shadow-2), 0 0 0 0.5px rgb
 .pop-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
 .pop-title { font-size: 12.5px; font-weight: 650; margin-bottom: 9px; display: flex; align-items: center; gap: 7px; }
 .pop-search { width: 100%; }
-.seg { display: flex; gap: 4px; background: var(--surface); padding: 3px; border-radius: 9px; border: 1px solid var(--line); }
+.seg { display: flex; gap: 3px; background: var(--surface); padding: 3px; border-radius: 9px; border: 1px solid var(--line); }
 .seg button {
-  flex: 1; background: none; border: none; color: var(--text-2); font-size: 11.5px; font-family: var(--font);
-  padding: 5px 4px; border-radius: 6px; cursor: pointer; transition: all var(--t-fast); white-space: nowrap;
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; overflow: hidden;
+  background: none; border: none; color: var(--text-2); font-size: 11.5px; font-family: var(--font);
+  padding: 5px 3px; border-radius: 6px; cursor: pointer; transition: all var(--t-fast); white-space: nowrap;
 }
+/* 图标 block 化收进行盒（inline svg 贴文字基线会上浮；同 brand-mark 的 descender 问题） */
+.seg button svg { flex: none; width: 12px; height: 12px; }
 .seg button:hover { color: var(--text); }
 .seg button.active { background: var(--elevated); color: var(--text); box-shadow: var(--shadow-pop); font-weight: 600; }
 html[data-theme="light"] .seg button.active { background: #ffffff; }

@@ -1136,7 +1136,7 @@ function renderTopbar() {
       dot = document.createElement('span');
       dot.className = 'sync-dot';
       dot.title = t('profile.syncing');
-      cap.appendChild(dot); // 容器级同步点：app 模式胶囊按钮隐藏（Profile 入菜单栏）后仍显示
+      cap.appendChild(dot); // 容器级同步点：挂在胶囊容器上，与按钮显隐解耦
     }
     dot.hidden = !(state.pending > 0);
     // 断线徽标（audit F2）：state.connected 一直被维护但从没有 UI 读它 —— daemon

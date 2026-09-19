@@ -165,7 +165,7 @@ const zh = {
   'tone.stopTitle': '停止输出测试音',
   'tone.freq': '频率',
   'tone.amp': '幅度',
-  'add.tabVCard': '虚拟声卡',
+  'add.tabVCard': '声卡',
   'sc.tabEmpty': '没有虚拟声卡',
   'sc.channels': '通道数',
   'sc.chUnit': 'ch',
@@ -279,7 +279,7 @@ const zh = {
   'canvas.zoomIn': '放大画布（⌘+）',
   'canvas.zoomReset': '重置缩放（⌘0）',
   'canvas.fit': '适配窗口（⌘1）',
-  'canvas.arrange': '整理布局（按信号流向自动排列）',
+  'canvas.arrange': '自动整理',
 
   'tpl.blank.name': '空白配置',
   'tpl.blank.desc': '从零开始，自由添加节点与连线。',
@@ -340,7 +340,7 @@ const zh = {
 
   'add.title': '添加节点',
   'add.searchAria': '搜索',
-  'add.tabDevice': '物理设备',
+  'add.tabDevice': '设备',
   'add.tabApp': '应用',
   'add.tabPlugin': '插件',
   'add.needProfile': '先创建或选择一个配置',
@@ -388,7 +388,7 @@ const zh = {
 
   'ctx.menuAria': '快捷菜单',
   'ctx.addHere': '在这里添加节点…',
-  'ctx.arrange': '整理布局',
+  'ctx.arrange': '自动整理',
   'ctx.fit': '适配窗口',
   'ctx.zoom100': '实际大小',
   'ctx.selectAll': '全选',
@@ -862,7 +862,7 @@ const en = {
   'canvas.zoomIn': 'Zoom in (⌘+)',
   'canvas.zoomReset': 'Reset zoom (⌘0)',
   'canvas.fit': 'Fit to view (\u23181)',
-  'canvas.arrange': 'Tidy layout (auto-arrange along the signal flow)',
+  'canvas.arrange': 'Auto arrange',
 
   'tpl.blank.name': 'Blank profile',
   'tpl.blank.desc': 'Start from scratch with your own nodes and links.',
@@ -971,7 +971,7 @@ const en = {
 
   'ctx.menuAria': 'Context menu',
   'ctx.addHere': 'Add node here…',
-  'ctx.arrange': 'Tidy layout',
+  'ctx.arrange': 'Auto arrange',
   'ctx.fit': 'Fit to view',
   'ctx.zoom100': 'Actual size',
   'ctx.selectAll': 'Select all',

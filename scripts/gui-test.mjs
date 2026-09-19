@@ -1598,7 +1598,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
     await page.waitForTimeout(250);
     const labels = (await page.locator('.ctx-menu .cm-item').allTextContents()).join('|');
     ok('[右键] 画布菜单（添加/整理/适配/全选/快捷键）',
-      labels.includes('整理布局') && labels.includes('适配窗口') && labels.includes('在这里添加节点'), labels);
+      labels.includes('自动整理') && labels.includes('适配窗口') && labels.includes('在这里添加节点'), labels);
     await page.keyboard.press('Escape');
   } else ok('[右键] 画布菜单（添加/整理/适配/全选/快捷键）', false, '找不到空白点');
 
