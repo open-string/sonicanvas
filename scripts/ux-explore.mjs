@@ -103,14 +103,14 @@ const widths = await page.$$eval('.card, .pnode', (els) => {
 console.log('节点宽度量测:', JSON.stringify(widths, null, 2));
 
 await shot('workspace');
-/* 选中 mixer → 检查器 */
+/* 选中 mixer（检查器已删：仅选中高亮） */
 await page.click('.pnode.kind-mixer .node-head');
 await page.waitForTimeout(500);
-await shot('inspector');
+await shot('selected');
 await page.keyboard.press('Escape');
 
 /* 添加弹层三个 tab */
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await shot('add-device');
 await page.click('[data-action="add-tab"][data-tab="vcard"]');
@@ -121,8 +121,10 @@ await page.waitForTimeout(300);
 await shot('add-app');
 await page.keyboard.press('Escape');
 
-/* 设置通用 tab */
-await page.click('#settings-btn');
+/* 设置通用 tab（经顶栏 ⋮ 菜单） */
+await page.click('#topbar-menu-btn');
+await page.waitForTimeout(300);
+await page.click('#menu-settings');
 await page.waitForTimeout(400);
 await shot('settings');
 await page.keyboard.press('Escape');
@@ -141,7 +143,9 @@ await page.waitForTimeout(1500);
 await shot('running');
 
 /* 快捷键速查 + ⌘F 搜索 + Profile 弹层 */
-await page.click('#shortcuts-btn');
+await page.click('#topbar-menu-btn');
+await page.waitForTimeout(300);
+await page.click('#menu-shortcuts');
 await page.waitForTimeout(400);
 await shot('shortcuts');
 await page.keyboard.press('Escape');
@@ -167,7 +171,9 @@ if (await hit.count()) {
   await page.waitForTimeout(500);
   await shot('flow-tip');
 }
-await page.click('#settings-btn');
+await page.click('#topbar-menu-btn');
+await page.waitForTimeout(300);
+await page.click('#menu-settings');
 await page.waitForTimeout(300);
 await page.click('.perm-chip');
 await page.waitForTimeout(400);

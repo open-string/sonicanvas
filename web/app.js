@@ -10,14 +10,14 @@
  *     悬停浮层与右键菜单提供 静音/断开；红色只保留给录音与削波指示。
  *   混音器：唯一输出端口；每个输入端口一条音量；只有输出侧有能量条。
  *   电平条只出现在有数据来源的节点（麦克风等纯源不显示）。
- *   DSP 全部在 Swift 音频核内执行；JS 只负责图编辑与实时展示；
+ *   DSP 全部在平台原生音频核内执行；JS 只负责图编辑与实时展示；
  *   自动节点（活动应用/使用中设备）由服务端 AutoLife 增删，GUI 只渲染。
  *
  * i18n / 主题：文案与配色全部经 web/i18n.js 与 CSS data-theme token；
  * 用户偏好（语言 / 主题 / 动画等）存 localStorage，见 settings。
  */
 
-import { t, setLang } from './i18n.js';
+import { t, setLang, setPlatform } from './i18n.js';
 import { $, $$, esc } from './lib/dom.js';
 import { api } from './lib/net.js';
 import { ICON, kindIcon, tiny } from './lib/icons.js';
@@ -26,6 +26,7 @@ import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } f
 
 const state = {
   pluginErrors: {}, // nodeId -> 插件加载失败原因（降级直通徽标）
+  desktopShell: false, // 桌面壳（无边框窗口）模式：顶栏承担标题栏（窗口控制 + 拖拽）
   profiles: [],
   activeId: null,
   pending: 0, // 已发出未回证的操作数（SSE profiles 到达清零）—— 胶囊同步点
@@ -109,15 +110,13 @@ THEME_MEDIA.addEventListener?.('change', () => { if (settings.theme === 'auto') 
 
 /* ---------------- 语言（zh / en）：静态骨架属性 + 文档标题 ---------------- */
 
+const hardwareId = value => state.platform === 'windows' ? String(value) : Number(value);
+function keyLabel(text) { return state.platform === 'windows' ? text.replaceAll('⇧⌘', 'Ctrl+Shift+').replaceAll('⌘', 'Ctrl+').replaceAll('⌥', 'Alt+') : text; }
+
 function applyLang() {
   const de = document.documentElement;
   if (de) de.lang = settings.lang === 'zh' ? 'zh-CN' : 'en';
   document.title = t('app.title');
-  const sb = $('#settings-btn');
-  if (sb) {
-    sb.title = t('topbar.settings');
-    sb.setAttribute('aria-label', t('topbar.settings'));
-  }
   $('#profile-capsule')?.setAttribute('aria-label', t('topbar.profilesAria'));
   $('#edit-widget')?.setAttribute('aria-label', t('edit.toolbarAria'));
   const mmA = $('#minimap');
@@ -125,16 +124,19 @@ function applyLang() {
   const ub = $('#undo-btn'), rb = $('#redo-btn');
   if (ub) { ub.innerHTML = ICON.undo; ub.title = t('edit.undoTitle'); ub.setAttribute('aria-label', t('edit.undoTitle')); }
   if (rb) { rb.innerHTML = ICON.redo; rb.title = t('edit.redoTitle'); rb.setAttribute('aria-label', t('edit.redoTitle')); }
-  $('#zoom-out')?.setAttribute('aria-label', t('canvas.zoomOut'));
-  $('#zoom-out')?.setAttribute('title', t('canvas.zoomOut'));
-  $('#zoom-in')?.setAttribute('aria-label', t('canvas.zoomIn'));
-  $('#zoom-in')?.setAttribute('title', t('canvas.zoomIn'));
-  $('#zoom-level')?.setAttribute('title', t('canvas.zoomReset'));
-  const fitBtn = $('#zoom-fit'), arrBtn = $('#arrange-btn');
-  if (fitBtn) { fitBtn.innerHTML = tiny(ICON.fit, 13); fitBtn.title = t('canvas.fit'); fitBtn.setAttribute('aria-label', t('canvas.fit')); }
-  if (arrBtn) { arrBtn.innerHTML = tiny(ICON.layout, 13); arrBtn.title = t('canvas.arrange'); arrBtn.setAttribute('aria-label', t('canvas.arrange')); }
-  const kb = $('#shortcuts-btn');
-  if (kb) { kb.innerHTML = ICON.keyboard; kb.title = t('shortcuts.title'); kb.setAttribute('aria-label', t('shortcuts.title')); }
+  // 更多选项（顶栏 ⋮）：图标 + aria 随语言刷新（菜单内容每次打开时重建）
+  const mb = $('#topbar-menu-btn');
+  if (mb) {
+    mb.innerHTML = ICON.dots;
+    mb.title = t('topbar.menuAria');
+    mb.setAttribute('aria-label', t('topbar.menuAria'));
+  }
+  // 顶栏居中搜索（添加入口）：placeholder/aria 随语言刷新
+  const ts = $('#topbar-search-input');
+  if (ts) {
+    ts.placeholder = t('add.searchPlaceholder');
+    ts.setAttribute('aria-label', t('add.title'));
+  }
 }
 
 /** 连线流动动画开关（系统"减少动态效果"偏好同样生效）。 */
@@ -362,6 +364,14 @@ async function loadAll() {
   startPermsWatch();
   state.vdevices = vdevices || { driver: false, devices: [] };
   state.appVersion = health?.appVersion || null;
+  state.platform = health?.platform;
+  state.dataDirectory = health?.dataDirectory;
+  state.logDirectory = health?.logDirectory;
+  state.desktopShell = health?.desktopShell === true; // 无边框壳：顶栏即标题栏
+  document.body.classList.toggle('desktop-shell', state.desktopShell);
+  renderWinControls();
+  setPlatform(state.platform);
+  applyLang();
   ensureSelection();
 }
 
@@ -482,8 +492,8 @@ function nodeRects(p, excludeIds = []) {
 
 /** 从 (x,y) 起找不与 others 重叠的落点：先向下逐行，再左右换列（web/lib/place.js）。 */
 
-/** 浮层（toast / 检查器）在画布坐标系里的矩形：新节点落位要避开 —— 此前节点落在
- *  画布顶部中央正好被 toast 盖住、落在右侧正好被检查器盖住（标题不可见，用户以为没加上）。
+/** 浮层（toast）在画布坐标系里的矩形：新节点落位要避开 —— 此前节点落在
+ *  画布顶部中央正好被 toast 盖住（标题不可见，用户以为没加上）。
  *  引导 HUD 已停靠画布左旁栏（workbench 行布局），不占画布坐标域，无需在此避让。 */
 function overlayFieldRects() {
   const sc = $('#canvas-scroll');
@@ -500,12 +510,10 @@ function overlayFieldRects() {
     });
   };
   for (const t of document.querySelectorAll('.toast')) push(t);
-  const insp = $('aside#inspector');
-  if (insp && insp.getAttribute('aria-hidden') !== 'true') push(insp);
   return out;
 }
 
-/** 落位障碍 = 既有节点 + 浮层（toast/检查器）。 */
+/** 落位障碍 = 既有节点 + 浮层（toast）。 */
 function placeObstacles(p, selfId = null) {
   const rects = nodeRects(p, selfId ? [selfId] : []);
   rects.push(...overlayFieldRects().map((r, i) => ({ id: '__overlay' + i + '__', ...r })));
@@ -652,7 +660,6 @@ function applySelection(extra) {
   $$('.card, .pnode').forEach((el) => el.classList.toggle('selected', nodes.has(el.dataset.node)));
   $$('.flow-g').forEach((g) =>
     g.classList.toggle('selected', g.dataset.flowType === 'user' && edges.has(g.dataset.edgeId)));
-  renderInspector();
 }
 
 const hasSelection = () => selection.nodes.size > 0 || selection.edges.size > 0;
@@ -678,7 +685,7 @@ async function deleteSelection() {
     for (const id of edgeIds) {
       try { await api('DELETE', `/api/profiles/${p.id}/edges/${id}`); ed++; } catch { /* 已随节点删除 */ }
     }
-    toast(t('toast.deletedUndoable', { n: nd, m: ed }) + ' <kbd>⌘Z</kbd>');
+    toast(t('toast.deletedUndoable', { n: nd, m: ed }) + ` <kbd>${keyLabel('⌘Z')}</kbd>`);
   });
   setSelection(null);
 }
@@ -721,6 +728,8 @@ async function duplicateSelection() {
       if (n.kind === 'plugin') {
         spec.ref = n.ref; // createNode 兼容 spec.ref（插件身份：format/id/path）
         spec.pluginParams = n.params?.pluginParams;
+        spec.replacementBackup = n.replacementBackup;
+        if (n.params?.pluginState) spec.pluginState = n.params.pluginState;
         spec.inChannels = n.inChannels;
         spec.channels = n.channels;
       }
@@ -731,9 +740,8 @@ async function duplicateSelection() {
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       created.push(node.id);
     }
-    await ensureActive(p, { silent: true }); // 复制是建图动作（自有 toast，静默激活）
+    await ensureActive(p, { silent: true }); // 复制是建图动作（静默激活）
     setSelection({ nodes: new Set(created), edges: new Set() });
-    toast(t('toast.duplicated', { n: created.length }));
     await refreshProfiles();
   });
 }
@@ -757,6 +765,14 @@ async function handleShellCommand(cmd) {
     return;
   }
   switch (cmd) {
+    case 'undo': $('#undo-btn')?.click(); break;
+    case 'redo': $('#redo-btn')?.click(); break;
+    case 'import-profile': ACTIONS['prf-import'](); break;
+    case 'export-profile': {
+      const p = selectedProfile();
+      if (p) await ACTIONS['prf-export']({ dataset: { id: p.id } });
+      break;
+    }
     case 'settings': openSettings(); break;
     case 'perms': openPermsDialog(false); break;
     case 'new-profile':
@@ -775,7 +791,7 @@ async function handleShellCommand(cmd) {
       if (p) await doAction(async () => { await api('PATCH', `/api/profiles/${p.id}`, { active: !isActive(p) }); });
       break;
     }
-    case 'add-node': openAddPopover('.fab'); break;
+    case 'add-node': $('#topbar-search-input')?.focus(); break; // 聚焦即开弹层（焦点监听）
     case 'zoom-in': setZoom(canvasZoom + ZOOM_STEP); break;
     case 'zoom-out': setZoom(canvasZoom - ZOOM_STEP); break;
     case 'zoom-reset': setZoom(1); break;
@@ -915,7 +931,7 @@ function updateMinimap() {
   const p = selectedProfile();
   const sc = $('#canvas-scroll');
   const nodes = p ? visibleNodes(p) : [];
-  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; document.body.classList.remove('mm-visible'); return; }
+  if (!sc || !nodes.length) { mm.style.display = 'none'; mm._show = false; return; }
   // 视口（field 坐标）
   const vx = sc.scrollLeft / canvasZoom, vy = sc.scrollTop / canvasZoom;
   const vw = sc.clientWidth / canvasZoom, vh = sc.clientHeight / canvasZoom;
@@ -934,9 +950,8 @@ function updateMinimap() {
     && x1 <= vx + vw + MINIMAP_VIS_MARGIN && y1 <= vy + vh + MINIMAP_VIS_MARGIN;
   if (strictlyOutside) mm._show = true;
   else if (insideWithMargin) mm._show = false;
-  if (!mm._show) { mm.style.display = 'none'; document.body.classList.remove('mm-visible'); return; }
+  if (!mm._show) { mm.style.display = 'none'; return; }
   mm.style.display = 'block';
-  document.body.classList.add('mm-visible'); // FAB 避让（同角叠加，见 CSS body.mm-visible .fab）
   mm.setAttribute('width', MINIMAP_W);
   mm.setAttribute('height', MINIMAP_H);
   x0 -= MINIMAP_PAD; y0 -= MINIMAP_PAD; x1 += MINIMAP_PAD; y1 += MINIMAP_PAD;
@@ -1106,7 +1121,6 @@ async function autoArrange() {
     else { updateMinimap(); zoomToFit(); }
   };
   requestAnimationFrame(tick);
-  toast(t('toast.arranged') + ' <kbd>⌘Z</kbd>');
   await Promise.all(changed.map((m) =>
     api('PATCH', `/api/profiles/${p.id}/nodes/${m.id}`, { x: m.x, y: m.y }).catch(() => {})));
 }
@@ -1114,7 +1128,7 @@ async function autoArrange() {
 function renderTopbar() {
   renderProfileActions();
   renderProfileCapsule();
-  renderSettingsBtn();
+  renderMenuBadge();
   const cap = $('#profile-capsule');
   if (cap) {
     let dot = cap.querySelector('.sync-dot');
@@ -1138,6 +1152,34 @@ function renderTopbar() {
     off.hidden = state.connected !== false;
   }
   pushUiState(); // 菜单栏数据源（app 壳）：无壳时零开销直接返回
+  renderWinControls();
+}
+
+/* ---------------- 桌面壳窗口控制（desktopShell 模式）----------------
+ * 无边框窗口下顶栏即标题栏：窗口按钮走守护进程同源 HTTP
+ * （/api/shell/window → 壳进程原生调用），浏览器模式全部隐藏。 */
+let winControlsBound = false;
+function renderWinControls() {
+  const box = $('#win-controls');
+  if (!box) return;
+  box.hidden = !state.desktopShell;
+  if (!state.desktopShell || winControlsBound) return;
+  winControlsBound = true;
+  const send = (action) => api('POST', '/api/shell/window', { action }).catch(() => {});
+  $('#win-min').addEventListener('click', () => send('minimize'));
+  $('#win-max').addEventListener('click', () => send('maximize-toggle'));
+  $('#win-close').addEventListener('click', () => send('close'));
+  // 拖拽/双击最大化：命中在顶栏非交互区才生效（与画布空白守卫同思路）
+  const interactive = 'button, input, select, textarea, a, [data-action], [role="toolbar"], .pc-btn, .sync-dot, .conn-off';
+  const bar = $('#topbar');
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest(interactive)) return;
+    send('drag');
+  });
+  bar.addEventListener('dblclick', (e) => {
+    if (e.target.closest(interactive)) return;
+    send('maximize-toggle');
+  });
 }
 
 /** Profile 胶囊：当前配置（绿点 = 启用中）+ 下拉切换；新建入口在下拉底部。 */
@@ -1153,12 +1195,12 @@ function renderProfileCapsule() {
     </button>`;
 }
 
-/** 设置按钮（header 最右）：权限未齐时叠加警示红点，点击打开设置。 */
-function renderSettingsBtn() {
-  const btn = $('#settings-btn');
+/** 顶栏 ⋮ 菜单按钮：权限未齐时叠加警示红点（设置入口在菜单里，徽标挂在 ⋮ 上）。 */
+function renderMenuBadge() {
+  const btn = $('#topbar-menu-btn');
   if (!btn) return;
   const missing = permsMissing();
-  btn.innerHTML = `${ICON.gear}<span class="perm-dot" ${missing ? '' : 'hidden'} title="${t('topbar.permDot')}"></span>`;
+  btn.innerHTML = `${ICON.dots}<span class="perm-dot" ${missing ? '' : 'hidden'} title="${t('topbar.permDot')}"></span>`;
   btn.classList.toggle('perm-missing', !!missing);
 }
 
@@ -1191,16 +1233,13 @@ function renderMain() {
         <div id="field" ${isActive(p) ? '' : 'class="profile-off"'}>
           <svg class="flow-svg" id="flow-svg" aria-hidden="true"></svg>
         </div>
-      </div>
-      <button class="fab" data-action="open-add">${ICON.plus} ${t('common.add')}</button>`;
+      </div>`;
     field = $('#field');
     nodeHtmlCache.clear();
   } else {
     field.classList.toggle('profile-off', !isActive(p));
   }
   field.classList.toggle('empty-hint', !nodes.length); // 空画布：网格居中承载启动页变体
-  const fab = main.querySelector('.fab');
-  if (fab) fab.innerHTML = `${ICON.plus} ${t('common.add')}`; // 语言切换时刷新（钮本体保留）
   const cardHtml = (n) => n.type === 'source' ? sourceCardHtml(n, p)
     : n.type === 'processor' ? procNodeHtml(n)
     : n.type === 'output' ? outputCardHtml(n)
@@ -1273,7 +1312,15 @@ const noteName = (n) => `${NOTE_NAMES[n % 12]}${Math.floor(n / 12) - 1}`;
 /** 统一节点头：类型图标 + 名称 +（可选徽标）+ pin/关闭；整行 header 可拖动。
  *  一种头一个故事：固定（图钉）= 常驻画布；× = 从画布移除 —— 设备/应用/处理节点全部一致。
  *  设备与应用画布唯一（固定与否决定是否随活动自动隐藏）；插件节点可多个同类，× 直接删除。 */
+function nodeAudioError(node) {
+  if (state.platform !== 'windows' || !node) return null;
+  const errors = state.hardware?.sourceErrors || {};
+  return errors[node.id] || Object.entries(errors).find(([id]) => id.startsWith(node.id + '/'))?.[1] || null;
+}
+
 function nodeHeadHtml(node, icon, title, badge = '') {
+  const audioError = nodeAudioError(node);
+  if (audioError) badge += `<span class="bypass-badge" role="status" title="${esc(String(audioError))}">${t('node.audioError')}</span>`;
   const pinnable = node.kind === 'input' || node.kind === 'application' || node.kind === 'device' || node.kind === 'soundcard';
   let action = '';
   if (pinnable) {
@@ -1524,13 +1571,13 @@ function devCtlHtml(hwId, scope, entry) {
   const vol = isIn ? entry.inVolume : entry.outVolume;
   const muted = isIn ? entry.inputMuted : entry.outMuted;
   const volInput = (vol === null || vol === undefined) ? '' : `
-      <input type="range" min="0" max="100" value="${pct(vol)}" data-action="devvol" data-hwid="${hwId}" data-scope="${scope}"
+      <input type="range" min="0" max="100" value="${pct(vol)}" data-action="devvol" data-hwid="${esc(hwId)}" data-scope="${scope}"
         style="--fill:${pct(vol)}%" aria-label="${esc(t(isIn ? 'vol.devAriaIn' : 'vol.devAriaOut', { name: entry.name }))}" />`;
   return `
   <div class="vol-row" title="${t('vol.sysTitle')}">
     <span class="sys-chip">${t('vol.sys')}</span>
     <div class="vol">${volInput}<span class="vol-val">${vol === null || vol === undefined ? '' : pct(vol) + '%'}</span></div>
-    <button class="btn icon sm mute-btn ${muted ? 'toggled' : ''}" data-action="devmute" data-hwid="${hwId}" data-scope="${scope}"
+    <button class="btn icon sm mute-btn ${muted ? 'toggled' : ''}" data-action="devmute" data-hwid="${esc(hwId)}" data-scope="${scope}"
       title="${t(isIn ? 'vol.muteIn' : 'vol.muteOut')}" aria-label="${muted ? t('common.muted') : t('common.mute')}">${muted ? ICON.speakerOff : ICON.speaker}</button>
   </div>`;
 }
@@ -1576,9 +1623,9 @@ function soundcardCardHtml(n) {
   const pos = nodePos(p, n);
   const entry = (state.physical.cards || []).find((x) => (n.ref?.uid && x.uid === n.ref.uid) || x.id === n.ref?.id);
   const ctl = devCtlHtml(entry?.hwId, 'output', entry);
-  const managed = typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('SonicanvasVA_');
+  const managed = entry?.managed === true || (typeof n.ref?.uid === 'string' && n.ref.uid.startsWith('SonicanvasVA_'));
   const ch = inPorts(n);
-  const chOptions = [2, 4, 6, 8, 16, 24, 32, 64];
+  const chOptions = state.platform === 'windows' ? Array.from({ length: 64 }, (_, i) => i + 1) : [2, 4, 6, 8, 16, 24, 32, 64];
   const chCtl = managed ? `
     <div class="card-controls sc-ctl">
       <label class="hint sc-ch">
@@ -1739,7 +1786,7 @@ function emptyStateHtml(opts = {}) {
   const tasks = `
     <div class="template-grid">
       ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
-      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', ['goal.obsCard.s1', 'goal.obsCard.s2'])}
+      ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', state.platform === 'windows' ? ['windows.systemStep1', 'windows.systemStep2'] : ['goal.obsCard.s1', 'goal.obsCard.s2'])}
       ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
     </div>`;
   if (opts.canvas) {
@@ -1823,7 +1870,7 @@ async function applyTemplate(id) {
       setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
       render();
-      await openAddPopover('[data-action="open-add"]', 'app');
+      await openAddPopover('#topbar-search', 'app');
       return;
     }
     if (id === 'sys') {
@@ -1831,7 +1878,7 @@ async function applyTemplate(id) {
       state.selectedId = p.id;
       try {
         await api('POST', '/api/system-audio', { action: 'on', profileId: p.id });
-        setGoal(p.id, 'obs-card');
+        if (state.platform !== 'windows') setGoal(p.id, 'obs-card');
         toast(t('toast.sysReady'));
       } catch (err) {
         toast(t('toast.sysFail', { err: esc(err.message) }), { err: true });
@@ -1905,7 +1952,7 @@ function computeLive(p, byId) {
     if (seen.has(n.id)) return false;
     seen.add(n.id);
     let v = false;
-    if (n) {
+    if (n && !nodeAudioError(n)) {
       if (n.kind === 'application') {
         const info = state.apps.find((a) => a.name === n.ref?.name);
         v = !!info?.playing;
@@ -1967,8 +2014,14 @@ function drawFlows() {
             b: nodeLabel(toNode), ch2: portLabel(inPorts(toNode), edge.to.ch),
           }))
       : t('flow.fallback')) + (edgeMuted || nodeMuted ? t('flow.mutedSuffix') : '');
+    // 悬停浮层用短名（A → B）：通道号在画布端口上本来可见，浮层只留一眼可读的脉络
+    const short = (fromNode && toNode
+      ? (isMidi
+        ? t('flow.midi', { a: nodeLabel(fromNode), b: nodeLabel(toNode) })
+        : t('flow.userShort', { a: nodeLabel(fromNode), b: nodeLabel(toNode) }))
+      : t('flow.fallback')) + (edgeMuted || nodeMuted ? t('flow.mutedSuffix') : '');
     upsertFlow(edge.id, {
-      type: 'user', variant: isMidi ? 'midi' : '', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label,
+      type: 'user', variant: isMidi ? 'midi' : '', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg, label, short,
       from: edge.from.node, to: edge.to.node, edgeId: edge.id, muted: edgeMuted || nodeMuted,
       stream: isMidi ? isActive(p) : !!live.get(edge.from.node), syncKey: `${edge.from.node}->${edge.to.node}`,
     });
@@ -2021,6 +2074,7 @@ function drawFlows() {
         upsertFlow(`vsys-${n.id}-${tNode.id}-${ch}`, {
           type: 'vsys', x1: a.x, y1: a.y, x2: b.x, y2: b.y, svg,
           label: t('flow.vsys', { app: n.ref.name, dev: tNode.ref.name }) + (origOn ? '' : t('flow.mutedSuffix')),
+          short: t('flow.vsysShort', { app: n.ref.name, dev: tNode.ref.name }) + (origOn ? '' : t('flow.mutedSuffix')),
           from: n.id, to: tNode.id, muted: !origOn, stream: true, syncKey: `vsys-${n.id}-${tNode.id}`,
         });
         alive.add(`vsys-${n.id}-${tNode.id}-${ch}`);
@@ -2041,7 +2095,7 @@ function drawFlows() {
     const appNode = p.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
     if (!appNode) continue;
     for (const info of (a.inputDeviceInfo || []).slice(0, 2)) {
-      let entry = (state.physical.inputs || []).find((x) => x.hwId === info.id);
+      let entry = (state.physical.inputs || []).find((x) => String(x.hwId) === String(info.id));
       let devNode = entry && p.nodes.find((n) => n.kind === 'input' && n.ref?.id === entry.id);
       if (!devNode) {
         // 录音来源是虚拟双向设备 → soundcard 合一节点（出端口 = 采集侧）
@@ -2066,6 +2120,7 @@ function drawFlows() {
             app: a.name, dev: info.name,
             ch: info.channels ? t('flow.chInfo', { n: info.channels, rate: freqText(info.rate) }) : '',
           }) + (muted ? t('flow.mutedSuffix') : ''),
+          short: t('flow.liveShort', { app: a.name, dev: info.name }) + (muted ? t('flow.mutedSuffix') : ''),
           from: devNode.id, to: appNode.id, muted, hwId: info.id, stream: true,
           syncKey: `live-${a.pid}-${info.id}`,
         });
@@ -2114,7 +2169,7 @@ function centerOf(el, base) {
 const edgePool = new Map(); // key -> { g, glow, path, hit }
 let poolSvg = null; // edgePool 当前挂载的 svg（renderMain 重建 svg 后整体失效）
 
-function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
+function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, short = '', from, to, edgeId = '', hwId = '', muted = false, stream = true, syncKey = '' }) {
   const dx = Math.max(26, Math.min(120, Math.abs(x2 - x1) * 0.5));
   const dstr = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   if (poolSvg !== svg) { // svg 被重建（renderMain）→ 池内元素全部失效
@@ -2151,7 +2206,8 @@ function upsertFlow(key, { type, variant = '', x1, y1, x2, y2, svg, label, from,
   hit.setAttribute('d', dstr);
   g.classList.toggle('line-muted', muted);
   g.classList.toggle('no-stream', !stream);
-  g.dataset.label = label || '';
+  g.dataset.label = label || ''; // 全称：aria 与右键菜单标题用（读屏/菜单要通道细节）
+  g.dataset.short = short || label || ''; // 短名：悬停浮层用（一眼读，通道细节在画布上本来可见）
   g.dataset.muted = muted ? '1' : '';
   hit.setAttribute('aria-label', label || t('flow.conn'));
   // 圆点只在有流时存在（虚线待命无动画）
@@ -2204,7 +2260,7 @@ function markConnectedPorts() {
 
 /* hover 连线：高亮两端卡片 + 压暗无关连线（聚焦模式）+ 浮动操作条（静音；用户连线另有「断开」） */
 let hoverFlow = null; // { type, edgeId, hwId, from } —— tooltip 按钮/双击静音的目标
-function activateFlow(hitEl) {
+function activateFlow(hitEl, at = null) {
   const g = hitEl.closest('.flow-g');
   const svg = $('#flow-svg');
   if (!svg || !g) return;
@@ -2233,14 +2289,27 @@ function activateFlow(hitEl) {
   const isUser = g.dataset.flowType === 'user';
   const muted = g.dataset.muted === '1';
   hoverFlow = { type: g.dataset.flowType, edgeId: g.dataset.edgeId || null, hwId: g.dataset.hwId || '', from: g.dataset.from || '' };
-  tip.innerHTML = `<span class="tip-text">${esc(g.dataset.label)}</span>
-    <button class="tip-act" data-tip-mute aria-label="${muted ? t('flow.unmute') : t('flow.mute')}" title="${muted ? t('flow.unmute') : t('flow.mute')}">${tiny(muted ? ICON.speaker : ICON.speakerOff, 12)}</button>
-    ${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}`;
+  // 操作钮在文字左侧：浮层贴指针右上展开，静音/断开离光标最近，一步即达
+  tip.innerHTML = `<button class="tip-act" data-tip-mute aria-label="${muted ? t('flow.unmute') : t('flow.mute')}" title="${muted ? t('flow.unmute') : t('flow.mute')}">${tiny(muted ? ICON.speaker : ICON.speakerOff, 12)}</button>
+    ${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}
+    <span class="tip-text">${esc(g.dataset.short || g.dataset.label)}</span>`;
   tip.classList.add('with-action');
   tip.style.display = 'flex';
-  const r = hitEl.getBoundingClientRect();
-  tip.style.left = Math.min(window.innerWidth - 260, r.left + r.width / 2) + 'px';
-  tip.style.top = Math.max(8, r.top - 34) + 'px';
+  if (at) {
+    // 贴指针展开（先渲染后测量）：右上优先，贴边翻面/下移 —— 静音/断开就在手边，
+    // 不再固定在线条上方中点（长线中段得横穿画布才够得到按钮）
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let x = at.x + 14, y = at.y - th - 12;
+    if (y < 8) y = at.y + 18;
+    if (x + tw > window.innerWidth - 8) x = Math.max(8, at.x - tw - 14);
+    tip.style.left = x + 'px';
+    tip.style.top = y + 'px';
+  } else {
+    // 键盘聚焦（无指针坐标）：退回线条上方居中
+    const r = hitEl.getBoundingClientRect();
+    tip.style.left = Math.min(window.innerWidth - 260, r.left + r.width / 2) + 'px';
+    tip.style.top = Math.max(8, r.top - 34) + 'px';
+  }
 }
 function hideTipSoon(tip, ms = 140) {
   clearTimeout(tip._hideT);
@@ -2268,7 +2337,7 @@ function deactivateFlows({ immediate = false } = {}) {
 }
 document.addEventListener('mouseover', (e) => {
   const hit = e.target.closest?.('.flow-hit');
-  if (hit) activateFlow(hit);
+  if (hit) activateFlow(hit, { x: e.clientX, y: e.clientY }); // 指针坐标：浮层贴指针展开
 });
 document.addEventListener('mouseout', (e) => {
   if (e.target.closest?.('.flow-hit')) deactivateFlows();
@@ -2298,19 +2367,18 @@ async function toggleFlowMute(info) {
     drawFlows();
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: edge.muted });
-      toast(edge.muted ? t('toast.edgeMuted') : t('toast.edgeUnmuted')); // 成功才报（失败时只报错误）
+      // 连线灰显即反馈（成功才报错的原则：失败由 doAction 统一弹错误）
     }, { rollback: () => { edge.muted = prev; drawFlows(); } });
   } else if (info.type === 'vsys') {
     const node = p.nodes.find((n) => n.id === info.from);
     if (node) await toggleOriginal(node); // 函数声明有提升，定义在下文
   } else if (info.type === 'live') {
-    const hwId = Number(info.hwId);
+    const hwId = hardwareId(info.hwId);
     const entry = (state.physical.inputs || []).find((x) => x.hwId === hwId);
     const muted = !!entry?.inputMuted;
     await doAction(async () => {
       const res = await api('POST', '/api/devices/control', { hwId, scope: 'input', mute: !muted });
       if (entry) entry.inputMuted = !!res.mute;
-      toast(res.mute ? t('toast.liveMuted') : t('toast.liveUnmuted'));
       drawFlows(); // 即时反馈；SSE ambient 随后校准
     });
   }
@@ -2379,15 +2447,7 @@ async function tryConnect(aEl, bEl) {
   const to = { node: toEl.dataset.node, ch: Number(toEl.dataset.ch) };
   await doAction(async () => {
     await api('POST', `/api/profiles/${p.id}/edges`, midi ? { from, to, midi: true } : { from, to });
-    await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听，toast 说明）
-    const fn = p.nodes.find((n) => n.id === from.node);
-    const tn = p.nodes.find((n) => n.id === to.node);
-    toast(midi
-      ? t('toast.midiConnected', { a: `<code>${esc(nodeLabel(fn))}</code>`, b: `<code>${esc(nodeLabel(tn))}</code>` })
-      : t('toast.connected', {
-        a: `<code>${esc(nodeLabel(fn))}·${portLabel(outPorts(fn), from.ch)}</code>`,
-        b: `<code>${esc(nodeLabel(tn))}·${portLabel(inPorts(tn), to.ch)}</code>`,
-      }));
+    await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听）
   });
 }
 
@@ -2567,7 +2627,7 @@ document.addEventListener('pointerdown', (e) => {
     sx0: parseFloat(el.style.left) || 0, sy0: parseFloat(el.style.top) || 0,
     cx0: e.clientX, cy0: e.clientY,
     sl0: sc ? sc.scrollLeft : 0, st0: sc ? sc.scrollTop : 0,
-    moved: false, shift: e.shiftKey || e.metaKey, group,
+    moved: false, shift: e.shiftKey || e.metaKey || e.ctrlKey, group,
   };
   el.classList.add('dragging');
   if (group) group.forEach((g) => g.el.classList.add('dragging'));
@@ -2648,11 +2708,11 @@ function marqueeHits(rect, fieldRect) {
 
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || nodeDrag || connectDrag || marquee) return;
-  if (e.target.closest('.card, .pnode, .port, .flow-hit, .fab, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, input, select, textarea, button')) return;
+  if (e.target.closest('.card, .pnode, .port, .flow-hit, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, input, select, textarea, button')) return;
   const field = $('#field');
   if (!field) return;
   const fr = field.getBoundingClientRect();
-  marquee = { field, x0: (e.clientX - fr.left) / canvasZoom, y0: (e.clientY - fr.top) / canvasZoom, x1: (e.clientX - fr.left) / canvasZoom, y1: (e.clientY - fr.top) / canvasZoom, moved: false, additive: e.shiftKey || e.metaKey };
+  marquee = { field, x0: (e.clientX - fr.left) / canvasZoom, y0: (e.clientY - fr.top) / canvasZoom, x1: (e.clientX - fr.left) / canvasZoom, y1: (e.clientY - fr.top) / canvasZoom, moved: false, additive: e.shiftKey || e.metaKey || e.ctrlKey };
   e.preventDefault();
 });
 
@@ -2820,7 +2880,6 @@ async function toggleSelectionMute() {
   await doAction(async () => {
     for (const n of nodes) await api('PATCH', `/api/profiles/${p.id}/nodes/${n.id}`, { muted: target });
     for (const x of edges) await api('PATCH', `/api/profiles/${p.id}/edges/${x.id}`, { muted: target });
-    toast(t(target ? 'toast.mutedSel' : 'toast.unmutedSel', { n: nodes.length + edges.length }));
   });
 }
 
@@ -2850,7 +2909,7 @@ function openContextMenu(x, y, items, ariaLabel) {
   el.innerHTML = list.map((it, i) => it === 'sep'
     ? '<div class="cm-sep" role="separator"></div>'
     : `<button class="cm-item${it.danger ? ' danger' : ''}" role="menuitem" data-i="${i}" ${it.disabled ? 'disabled' : ''}>
-        <span class="cm-ico">${it.icon || ''}</span><span class="cm-label">${esc(it.label)}</span>${it.kbd ? `<kbd>${esc(it.kbd)}</kbd>` : ''}
+        <span class="cm-ico">${it.icon || ''}</span><span class="cm-label">${esc(it.label)}</span>${it.kbd ? `<kbd>${esc(keyLabel(it.kbd))}</kbd>` : ''}
       </button>`).join('');
   document.body.appendChild(el);
   const w = el.offsetWidth, h = el.offsetHeight;
@@ -2941,6 +3000,10 @@ function openNodeMenu(e, card) {
       label: t(state.pluginGui[node.id] ? 'ctx.pluginNativeClose' : 'ctx.pluginNative'),
       action: () => togglePluginNative(node.id, p),
     },
+    node.kind === 'plugin' && state.platform === 'windows' && {
+      icon: tiny(ICON.knobs, 13), label: t('plugin.replace'),
+      action: () => doAction(() => openPluginReplacement(node, $(`[data-node="${node.id}"]`))),
+    },
     node.kind === 'recorder' && {
       icon: tiny(ICON.folder, 13), label: t('ctx.recFiles'),
       action: () => { const b = $(`.pnode[data-node="${node.id}"] [data-action="rec-files"]`); if (b) openRecFilesPopover(b); },
@@ -2951,7 +3014,7 @@ function openNodeMenu(e, card) {
       action: async () => {
         await doAction(async () => {
           await api('POST', `/api/profiles/${p.id}/nodes/${node.id}/dissolve`, {});
-          toast(t('block.dissolved') + ' <kbd>⌘Z</kbd>');
+          toast(t('block.dissolved') + ` <kbd>${keyLabel('⌘Z')}</kbd>`);
         });
       },
     },
@@ -2983,12 +3046,7 @@ function openFlowMenu(e, hit) {
       action: async () => {
         const p = selectedProfile();
         const edge = p?.edges.find((x) => x.id === info.edgeId);
-        if (edge && p) {
-          await doAction(async () => {
-            await api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`);
-            toast(t('toast.disconnected'));
-          });
-        }
+        if (edge && p) await doAction(() => api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`));
       },
     },
   ], g.dataset.label || t('flow.conn'));
@@ -3002,7 +3060,7 @@ function openCanvasMenu(e) {
   openContextMenu(e.clientX, e.clientY, [
     {
       icon: tiny(ICON.plus, 13), label: t('ctx.addHere'),
-      action: () => { state.addAt = at; openAddPopover('[data-action="open-add"]', undefined, { x: e.clientX, y: e.clientY }); },
+      action: () => { state.addAt = at; openAddPopover('#topbar-search-input', undefined, { x: e.clientX, y: e.clientY }); },
     },
     'sep',
     { icon: tiny(ICON.layout, 13), label: t('ctx.arrange'), disabled: !p || visibleNodes(p).length < 2, action: () => autoArrange() },
@@ -3072,7 +3130,7 @@ function commandList() {
   if (p) {
     cmds.push({ label: t('edit.undoTitle'), icon: ICON.undo, disabled: disabled('#undo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }) });
     cmds.push({ label: t('edit.redoTitle'), icon: ICON.redo, disabled: disabled('#redo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }) });
-    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('.fab') });
+    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('#topbar-search') });
     cmds.push({ label: t('ctx.arrange'), icon: ICON.layout, action: () => autoArrange() });
   }
   cmds.push({ label: t('canvas.fit'), icon: ICON.fit, action: () => zoomToFit() });
@@ -3151,7 +3209,7 @@ function openShortcutsDialog() {
   const layer = $('#modal-layer');
   if (!layer) return;
   const opener = document.activeElement;
-  const row = (label, keys) => `<div class="sk-row"><span>${label}</span><span class="sk-keys">${keys.map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`;
+  const row = (label, keys) => `<div class="sk-row"><span>${label}</span><span class="sk-keys">${keys.map((k) => `<kbd>${esc(keyLabel(k))}</kbd>`).join('')}</span></div>`;
   const group = (titleKey, rows) => `<div class="sk-group"><h4>${t(titleKey)}</h4>${rows.join('')}</div>`;
   layer.setAttribute('aria-hidden', 'false');
   layer.innerHTML = `
@@ -3238,7 +3296,7 @@ function computeTargets() {
         meterTargets[`nd-${node.id}-cap-R`] = e.outCh?.[1] ?? e.outCh?.[0] ?? 0;
       } else {
         const card = (state.physical.cards || []).find((x) => (node.ref?.uid && x.uid === node.ref.uid) || x.id === node.ref?.id);
-        const amb = card && ambient[String(card.hwId)];
+        const amb = card && ambient[String(card.captureHwId ?? card.hwId)];
         if (amb) {
           meterTargets[`nd-${node.id}-cap`] = amb.rms;
           meterTargets[`nd-${node.id}-cap-L`] = amb.ch?.[0] ?? 0;
@@ -3271,7 +3329,7 @@ function computeTargets() {
           const info = state.apps.find((a) => a.name === app.ref?.name);
           if (!info?.playing) continue;
           const targets = (info.outputDeviceInfo || []).map((d) => d.id);
-          if (targets.includes(Number(entry.hwId)) || (!targets.length && defOut)) {
+          if (targets.includes(hardwareId(entry.hwId)) || (!targets.length && defOut)) {
             boost = Math.max(boost, lv[app.id]?.out || 0, ...(lv[app.id]?.outCh || [0]));
           }
         }
@@ -3471,7 +3529,7 @@ let popSearch = '';
 
 /** 弹层公共底座：layer/aria/opener 焦点 + Tab 循环 + 上下键导航（行是 .pop-item 时）。
  *  render(el) 负责内容（添加弹层 / Profile 下拉共用）。 */
-function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
+function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at, externalSearch = false, width, align }) {
   closePopover();
   const layer = $('#popover-layer');
   layer.setAttribute('aria-hidden', 'false');
@@ -3480,7 +3538,8 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', ariaLabel);
   layer.appendChild(el);
-  popover = { el, kind, selector, opener: document.activeElement, at };
+  // width/align 存进 popover 配置：positionPopover 与 afterRender 的重定位共用同一事实
+  popover = { el, kind, selector, opener: document.activeElement, at, externalSearch, width, align };
   render(el);
   positionPopover(anchor, el);
   anchor.setAttribute('aria-expanded', 'true');
@@ -3506,13 +3565,19 @@ function openPopoverBase({ anchor, selector, kind, ariaLabel, render, at }) {
   return el;
 }
 
-async function openAddPopover(selector, tab, at) {
+async function openAddPopover(selector, tab, at, opts = {}) {
   const anchor = $(selector);
   if (!anchor) return;
-  if (!at) state.addAt = null; // 常规入口（FAB/菜单栏）清掉可能残留的右键落点
+  if (!at) state.addAt = null; // 常规入口（搜索框/菜单栏）清掉可能残留的右键落点
   if (tab) state.addTab = tab;
-  popSearch = '';
-  const el = openPopoverBase({ anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at });
+  if (opts.externalSearch && !tab) state.addTab = 'all'; // 外部搜索面默认「全部」类目
+  if (!opts.externalSearch && state.addTab === 'all') state.addTab = 'device'; // 内部模式无「全部」页签
+  popSearch = ''; // 外部搜索面模式下过滤词由顶栏输入框的 input 事件驱动
+  const el = openPopoverBase({
+    anchor, selector, kind: 'add', ariaLabel: t('add.title'), render: renderPopover, at,
+    externalSearch: !!opts.externalSearch,
+    align: 'center', // 与居中搜索框对齐（其余入口锚点不在搜索框时中轴对齐同样成立）
+  });
   // 驱动状态可能刚变（如刚装好 SonicanvasVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
     if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
@@ -3521,6 +3586,47 @@ async function openAddPopover(selector, tab, at) {
   }).catch(() => {});
   const search = $('.pop-search', el);
   if (search) search.focus();
+}
+
+/* ---------------- 顶栏 ⋮ 更多选项（Chrome 式收纳：缩放 / 适配 / 整理 / 快捷键 / 设置） ---------------- */
+
+/** 顶栏 ⋮ 菜单：低频命令收进单入口，顶栏只留 Profile / 添加 / 撤销重做 / 窗口控制。
+ *  缩放行点按不关菜单（可连续步进，% 实时刷新），其余行执行后关闭 —— 与 Chrome 一致。 */
+function openTopbarMenu() {
+  const anchor = $('#topbar-menu-btn');
+  if (!anchor) return;
+  openPopoverBase({
+    anchor, selector: '#topbar-menu-btn', kind: 'topbar',
+    ariaLabel: t('topbar.menuAria'), render: renderTopbarMenu,
+    width: 248, align: 'right', // Chrome 式：菜单右缘对按钮右缘
+  });
+}
+
+function renderTopbarMenu(el) {
+  el.innerHTML = `
+    <div class="tm-zoom" role="group" aria-label="${t('canvas.zoomAria')}">
+      <button id="menu-zoom-out" title="${t('canvas.zoomOut')}" aria-label="${t('canvas.zoomOut')}">−</button>
+      <button id="menu-zoom-level" title="${t('canvas.zoomReset')}">${Math.round(canvasZoom * 100)}%</button>
+      <button id="menu-zoom-in" title="${t('canvas.zoomIn')}" aria-label="${t('canvas.zoomIn')}">+</button>
+    </div>
+    <button id="menu-zoom-fit" class="tm-item" data-menu="fit">${tiny(ICON.fit, 14)}<span>${t('canvas.fit')}</span></button>
+    <button id="menu-arrange" class="tm-item" data-menu="arrange">${tiny(ICON.layout, 14)}<span>${t('canvas.arrange')}</span></button>
+    <div class="tm-sep"></div>
+    <button id="menu-shortcuts" class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
+    <div class="tm-sep"></div>
+    <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
+  const zoom = (dz) => {
+    setZoom(canvasZoom + dz);
+    $('#menu-zoom-level', el).textContent = `${Math.round(canvasZoom * 100)}%`;
+  };
+  $('#menu-zoom-out', el).addEventListener('click', () => zoom(-ZOOM_STEP));
+  $('#menu-zoom-in', el).addEventListener('click', () => zoom(ZOOM_STEP));
+  $('#menu-zoom-level', el).addEventListener('click', () => setZoom(1)); // 点击 % 复位（不关菜单）
+  const done = (fn) => async () => { closePopover(); await fn(); };
+  $('[data-menu="fit"]', el).addEventListener('click', done(zoomToFit));
+  $('[data-menu="arrange"]', el).addEventListener('click', done(autoArrange));
+  $('[data-menu="shortcuts"]', el).addEventListener('click', done(openShortcutsDialog));
+  $('[data-menu="settings"]', el).addEventListener('click', done(() => openSettings()));
 }
 
 /* ---------------- 键盘弹奏模式（键盘 = MIDI 琴键，Ableton 音乐打字布局） ---------------- */
@@ -3598,7 +3704,7 @@ window.addEventListener('blur', () => {
 async function fetchMidiDevices() {
   try {
     const r = await api('GET', '/api/midi');
-    state.midiDevices = r.devices || [];
+    state.midiDevices = r.devices || [];state.virtualMidiOutput = r.virtualOutput === true;
     state.midiDests = r.destinations || [];
   } catch { state.midiDevices = []; state.midiDests = []; }
   if (popover?.kind === 'add') refreshPopoverBody();
@@ -3663,12 +3769,30 @@ function openPluginParamsPopover(node, anchor) {
           ${params.length ? params.map(row).join('') : `<div class="pop-empty">${t('plugin.noParams')}</div>`}
           ${(meta?.params || []).length > params.length ? `<div class="pop-hint">${t('plugin.moreParams', { n: (meta.params || []).length - params.length })}</div>` : ''}
           ${!meta ? `<div class="pop-hint">${t('plugin.metaMissing')}</div>` : ''}
+          ${state.platform === 'windows' ? `<button class="btn" data-action="plugin-replace" data-node="${node.id}">${t('plugin.replace')}</button><button class="btn" data-action="plugin-retry" data-node="${node.id}">${t('plugin.retry')}</button>` : ''}
         </div>`;
       const first = $('input[type="range"]', el) || $('[role="button"]', el);
       if (first) first.focus();
     },
   });
   return el;
+}
+
+async function openPluginReplacement(node, anchor) {
+  const catalog = await api('GET', '/api/plugins');
+  const plugins = (catalog.plugins || []).filter(p => ['clap', 'vst3', 'lv2'].includes(p.format));
+  openPopoverBase({ anchor, kind: 'plugin-replacement', ariaLabel: t('plugin.replace'), render: el => {
+    el.innerHTML = `<div class="pop-head"><div class="pop-title">${t('plugin.replace')}</div></div>
+      <div class="pop-body"><label>${t('plugin.chooseReplacement')}<input type="search" style="width:100%" /></label>
+      <p class="pop-hint">${t('plugin.replaceState')}</p><div class="replacement-choices"></div></div>`;
+    const choices = $('.replacement-choices', el), search = $('input', el);
+    const renderChoices = () => {
+      const query = search.value.toLowerCase();
+      const matched = plugins.filter(p => `${p.name} ${p.vendor} ${p.format}`.toLowerCase().includes(query));
+      choices.innerHTML = matched.map(p => `<button class="btn" style="display:block;width:100%;margin:6px 0;text-align:start" data-action="plugin-replace-choice" data-node="${node.id}" data-plugin="${esc(JSON.stringify({format:p.format,id:p.id,path:p.path}))}">${esc(p.name || p.id)} · ${esc(p.format.toUpperCase())} · ${p.inChannels || 0} → ${p.outChannels || 0}</button>`).join('') || `<p role="status">${t('plugin.noReplacement')}</p>`;
+    };
+    search.addEventListener('input', renderChoices);renderChoices();search.focus();
+  }});
 }
 
 /** 插件参数值展示（位数自适应：整数不带小数）。 */
@@ -3739,13 +3863,23 @@ function closePopover() {
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
   layer.onkeydown = null;
-  if (popover && popover.opener && popover.opener.isConnected) popover.opener.focus();
+  // 外部搜索面：不把焦点抢回输入框（点画布关闭后焦点应留在画布侧）；Esc 路径焦点本就在框内
+  const backToOpener = popover && popover.opener && popover.opener.isConnected
+    && !(popover.externalSearch && popover.opener.id === 'topbar-search-input');
+  if (backToOpener) popover.opener.focus();
   popover = null;
+  // 顶栏搜索（外部搜索面）：关闭即清空 —— 它是一次性命令入口，不是持久状态。
+  // 焦点仍在输入框（点搜索框本体/Esc 后）则保留文本，避免清掉正在输入的词。
+  const ts = $('#topbar-search-input');
+  if (ts && document.activeElement !== ts) ts.value = '';
   if (pendingRender) { pendingRender = false; render(); }
 }
 
-function positionPopover(anchor, el) {
-  const w = Math.min(380, window.innerWidth - 24); // 与 .popover CSS 同宽（弹层宽度单一事实）
+function positionPopover(anchor, el, w, align) {
+  // 宽度/对齐：显式参数 > popover 配置（openPopoverBase 存入）> 默认 380/left ——
+  // afterRender 的重定位不传参，配置不随重渲染丢失
+  w = Math.min(w ?? popover?.width ?? 380, window.innerWidth - 24);
+  align = align ?? popover?.align ?? 'left';
   // 指针定位模式（右键「在这里添加节点」）：贴指针展开，锚元素只承载 aria-expanded
   if (popover?.at) {
     el.style.width = w + 'px';
@@ -3756,8 +3890,12 @@ function positionPopover(anchor, el) {
     return;
   }
   const r = anchor.getBoundingClientRect();
-  let x = Math.min(Math.max(12, r.left), window.innerWidth - w - 12);
-  el.style.left = x + 'px';
+  // 对齐：left = 弹层左缘对锚左缘（默认）；center = 弹层中轴对锚中轴（搜索框）；
+  // right = 右缘对右缘（⋮ 菜单，Chrome 式）；统一钳制在视口内
+  let x = r.left;
+  if (align === 'center') x = r.left + (r.width - w) / 2;
+  else if (align === 'right') x = r.right - w;
+  el.style.left = Math.min(Math.max(12, x), window.innerWidth - w - 12) + 'px';
   el.style.width = w + 'px';
   el.style.top = '0px';
   const ph = el.offsetHeight;
@@ -3770,6 +3908,8 @@ function renderPopover() {
   if (!popover) return;
   const { el } = popover;
   const tabs = [
+    // 外部搜索面（顶栏搜索框）才有「全部」：跨类结果视图；内部入口保持五页签
+    ...(popover.externalSearch ? [['all', `${ICON.layout} ${t('add.tabAll')}`]] : []),
     ['device', `${ICON.speaker} ${t('add.tabDevice')}`],
     ['vcard', `${ICON.wave} ${t('add.tabVCard')}`],
     ['app', `${ICON.app} ${t('add.tabApp')}`],
@@ -3779,7 +3919,7 @@ function renderPopover() {
   el.innerHTML = `
     <div class="pop-head">
       <div class="pop-title">${ICON.plus} ${t('add.title')}</div>
-      <input class="pop-search" type="search" placeholder="${t('common.search')}" value="${esc(popSearch)}" aria-label="${t('add.searchAria')}" />
+      ${popover.externalSearch ? '' : `<input class="pop-search" type="search" placeholder="${t('common.search')}" value="${esc(popSearch)}" aria-label="${t('add.searchAria')}" />`}
       <div class="seg" style="margin-top:9px" role="tablist" aria-label="${t('add.title')}">
         ${tabs.map(([id, label]) => `<button role="tab" aria-selected="${state.addTab === id}" tabindex="${state.addTab === id ? '0' : '-1'}" class="${state.addTab === id ? 'active' : ''}" data-action="add-tab" data-tab="${id}">${label}</button>`).join('')}
       </div>
@@ -3829,7 +3969,26 @@ function addBodyHtml() {
   const d = selectedProfile();
   if (!d) return `<div class="pop-empty">${t('add.needProfile')}</div>`;
   const q = popSearch.toLowerCase();
-  if (state.addTab === 'plugin') {
+  // 跨类搜索（顶栏搜索面）：输入非空或停在「全部」时，所有类别的命中分组列出 ——
+  // 搜索范围 = 设备/虚拟声卡/应用/插件/MIDI 全目录。rowsOnly = 只出行，
+  // 创建表单与浏览态入口留在各页签。
+  if (popover?.externalSearch && (q || state.addTab === 'all')) {
+    const sections = [
+      ['add.tabDevice', addDeviceRows(q, d, true)],
+      ['add.tabVCard', addVCardRows(q, d, true)],
+      ['add.tabApp', addAppRows(q, d, true)],
+      ['add.tabPlugin', addPluginRows(q, d, true)],
+      ['add.tabMidi', addMidiRows(q, d, true)],
+    ].filter(([, html]) => html);
+    return sections.length
+      ? sections.map(([label, html]) => `<div class="pop-group"><span>${t(label)}</span></div>${html}`).join('')
+      : `<div class="pop-empty">${t('add.noResult')}</div>`;
+  }
+  const perTab = { device: addDeviceRows, vcard: addVCardRows, app: addAppRows, plugin: addPluginRows, midi: addMidiRows };
+  return (perTab[state.addTab] || addDeviceRows)(q, d);
+}
+
+function addPluginRows(q, d, rowsOnly) {
     const meta = [
       ['mixer', ICON.flow, t('add.pluginMixerDesc'), 'var(--kind-mixer)'],
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
@@ -3857,7 +4016,7 @@ function addBodyHtml() {
       if (!enabled) return ''; // 偏好关闭的格式整组隐藏
       const list = usable.filter((x) => fmtOf(x) === fmt);
       // 搜索中且本组无命中时整组隐藏（避免三组空态刷屏）
-      if (q && !list.length) return '';
+      if ((q || rowsOnly) && !list.length) return ''; // 搜索中或「全部」视图：空组整组隐藏
       let html = `<div class="pop-group"><span>${label}</span>`;
       if (!refreshPlaced) {
         refreshPlaced = true;
@@ -3878,7 +4037,7 @@ function addBodyHtml() {
         data: { 'data-action': 'add-3p', 'data-format': fmt, 'data-path': esc(x.path || ''), 'data-id': esc(x.id) },
       })).join('');
     };
-    const thirdHtml = groupDefs.map(groupHtml).join('');
+    const thirdHtml = state.platform === 'windows' && scanned?.available === false ? `<div class="pop-hint">${t('windows.pluginsPending')}</div>` : groupDefs.map(groupHtml).join('');
     // Block 库：多选存的子图（实例内嵌定义副本；行内可删/导出，底部导入入口）
     const blocks = (state.blocks || []).filter((b) => b.name.toLowerCase().includes(q));
     let blockHtml = '';
@@ -3903,11 +4062,12 @@ function addBodyHtml() {
       popoverRow({ icon, tint, name: kindLabel(k), meta: desc, state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': k } })).join('') : ''}
       ${blockHtml}
       ${q && !usable.length ? '' : thirdHtml}
-      ${instruments > 0 && !q ? `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>` : ''}
-      ${!meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
+      ${instruments > 0 && !q && !rowsOnly ? `<div class="pop-hint">${t('add.clapInstrumentsSkipped', { n: instruments })}</div>` : ''}
+      ${!q && !rowsOnly && !meta.length && !thirdHtml && !blockHtml ? `<div class="pop-empty">${t('add.noPlugin')}</div>` : ''}`;
   }
-  // MIDI tab：键盘虚拟设备（恒可用）+ CoreMIDI 硬件源。连到乐器插件（合成器）的 MIDI 端口。
-  if (state.addTab === 'midi') {
+
+function addMidiRows(q, d, rowsOnly) {
+
     const devs = (state.midiDevices || []).filter((x) => (x.name || '').toLowerCase().includes(q));
     const nodeFor = (refId) => d.nodes.find((n) => n.kind === 'midi' && String(n.ref?.id) === String(refId));
     const items = [];
@@ -3929,7 +4089,7 @@ function addBodyHtml() {
           : { 'data-action': 'add-midi', 'data-id': esc(String(dev.id)), 'data-name': esc(dev.name) },
       }));
     }
-    if (!devs.length && !q) items.push(`<div class="pop-hint">${t('midi.noHw')}</div>`);
+    if (!devs.length && !q && !rowsOnly) items.push(`<div class="pop-hint">${t('midi.noHw')}</div>`);
     // —— 步进音序器（MIDI 源：音频时钟驱动，可多个）——
     if (!q || `${kindLabel('seq')} ${t('seq.rowMeta')}`.toLowerCase().includes(q)) {
       items.push(popoverRow({
@@ -3937,12 +4097,12 @@ function addBodyHtml() {
         state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': 'seq' },
       }));
     }
-    // —— MIDI 输出（画布 MIDI 线可以指向的对外出口）——
-    items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`);
+    // —— MIDI 输出（画布 MIDI 线可以指向的对外出口）—— 无命中不露组头（跨类搜索不刷屏）
+    const outRows = [];
     const outFor = (refId) => d.nodes.find((n) => n.kind === 'midiout' && String(n.ref?.id) === String(refId));
     const vOut = outFor('virtual');
-    if (!q || t('midiout.virtualName').toLowerCase().includes(q)) {
-      items.push(popoverRow({
+    if ((state.platform !== 'windows' || state.virtualMidiOutput) && (!q || t('midiout.virtualName').toLowerCase().includes(q))) {
+      outRows.push(popoverRow({
         icon: ICON.cast, tint: 'var(--kind-midi)', name: t('midiout.virtualName'), meta: t('midiout.virtualRowMeta'),
         state: vOut ? 'unpin' : 'plus',
         data: vOut ? { 'data-action': 'pin-row', 'data-ids': vOut.id } : { 'data-action': 'add-midiout', 'data-virtual': '1' },
@@ -3950,7 +4110,7 @@ function addBodyHtml() {
     }
     for (const dest of (state.midiDests || []).filter((x) => (x.name || '').toLowerCase().includes(q))) {
       const existing = outFor(dest.id);
-      items.push(popoverRow({
+      outRows.push(popoverRow({
         icon: ICON.piano, tint: 'var(--kind-midi)', name: dest.name, meta: t('midiout.hwMeta'),
         state: existing ? 'unpin' : 'plus',
         data: existing
@@ -3958,16 +4118,21 @@ function addBodyHtml() {
           : { 'data-action': 'add-midiout', 'data-id': esc(String(dest.id)), 'data-name': esc(dest.name) },
       }));
     }
+    if (outRows.length) items.push(`<div class="pop-group"><span>${t('midiout.group')}</span></div>`, ...outRows);
+    if (rowsOnly || q) return items.join('');
     return items.join('') || `<div class="pop-empty">${t('midi.noHw')}</div>`;
   }
-  if (state.addTab === 'app') {
+
+function addAppRows(q, d, rowsOnly) {
+
     const apps = [...state.apps]
       .sort((a, b) => (b.audioActive ? 1 : 0) - (a.audioActive ? 1 : 0) || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.name.localeCompare(b.name))
       .filter((a) => a.name.toLowerCase().includes(q))
       .filter((a) => !isSelfApp(a.name))
       // 系统守护进程（arkaudiod 等非 .app 进程）默认隐藏；缺失标志（旧核）按应用保留
       .filter((a) => settings.showSystemProcesses || a.isApp !== false);
-    return `
+    // 「从文件系统添加」与系统进程开关是浏览态入口 —— 搜索/「全部」视图不出现
+    const chrome = (!q && !rowsOnly) ? `
     <div class="pop-sys pop-sys-pick" data-action="app-pick" role="button" tabindex="0" title="${t('add.pickHint')}">
       <span>${t('add.notRunningHint')}</span>
       <b>+ ${t('common.add')}</b>
@@ -3975,7 +4140,8 @@ function addBodyHtml() {
     <div class="pop-sys" data-action="toggle-sys-procs" role="button" tabindex="0">
       <span>${t('add.showSystemProcs')}</span>
       <b>${settings.showSystemProcesses ? t('common.on') : t('common.off')}</b>
-    </div>
+    </div>` : '';
+    return `${chrome}
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
       return popoverRow({
@@ -3987,10 +4153,11 @@ function addBodyHtml() {
           : { 'data-action': 'add-app', 'data-ref-name': esc(a.name) },
       });
     }).join('')}
-    ${apps.length ? '' : `<div class="pop-empty">${t('add.noApp')}</div>`}`;
+    ${apps.length || q || rowsOnly ? '' : `<div class="pop-empty">${t('add.noApp')}</div>`}`;
   }
-  // 虚拟声卡 tab：创建表单 + 全部虚拟双向设备（sonicanvas 管理的可删）—— 与物理设备分家
-  if (state.addTab === 'vcard') {
+
+function addVCardRows(q, d, rowsOnly) {
+
     const cards = (state.physical.cards || []).filter((x) => x.name.toLowerCase().includes(q));
     const devNode = (c) => d.nodes.find((n) => n.kind === 'soundcard' && ((n.ref?.uid && c.uid && n.ref.uid === c.uid) || n.ref?.id === c.id));
     const devState = (nodes) => {
@@ -4002,7 +4169,7 @@ function addBodyHtml() {
     const items = [];
     const vd = state.vdevices || { driver: false, devices: [] };
     // 搜索中隐藏创建表单（与设备 tab 指路条同策略：搜索态不打扰结果列表）
-    if (vd.driver && !q) {
+    if ((vd.canCreate === true || (vd.driver && vd.canCreate !== false)) && !q && !rowsOnly) {
       // 自动命名：预填一个可用名（虚拟声卡 / 虚拟声卡 2 / …），清空提交也回落到它 ——
       // 「一键创建」而不是「先想名字再创建」
       const suggested = suggestCardName();
@@ -4011,13 +4178,13 @@ function addBodyHtml() {
         <div class="vd-form">
           <input class="vd-name" type="text" maxlength="48" value="${esc(suggested)}" placeholder="${t('sc.namePh')}" aria-label="${t('sc.namePh')}" />
           <select class="vd-ch" aria-label="${t('sc.channels')}">
-            ${[2, 4, 6, 8, 16, 32, 64].map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
+            ${(state.platform === 'windows' ? Array.from({ length: 64 }, (_, i) => i + 1) : [2, 4, 6, 8, 16, 32, 64]).map((c) => `<option value="${c}" ${c === 2 ? 'selected' : ''}>${c} ${t('sc.chUnit')}</option>`).join('')}
           </select>
           <button class="btn sm" data-action="vdev-create">${ICON.plus} ${t('sc.create')}</button>
         </div>
-        <div class="pop-hint">${t('sc.createHint')}</div>
+        <div class="pop-hint">${t(vd.managementMode === 'service' ? 'sc.serviceManaged' : 'sc.createHint')}</div>
       </div>`);
-    } else if (!q) {
+    } else if (!q && !rowsOnly && !vd.driver) {
       items.push(`<div class="pop-hint">${t('sc.driverMissing')}</div>`);
     }
     for (const c of cards) {
@@ -4037,13 +4204,16 @@ function addBodyHtml() {
             title="${t('sc.deleteDevice')}" aria-label="${t('sc.deleteDevice')}">${tiny(ICON.trash, 13)}</button>` : '',
       }));
     }
+    if (rowsOnly || q) return items.length ? items.join('') : '';
     return items.join('') || `<div class="pop-empty">${t('sc.tabEmpty')}</div>`;
   }
-  // 设备 tab：物理输出 / 输入分组列出（新建虚拟声卡不在此列 —— 创建属「虚拟声卡」tab，
-  // 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
-  // v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
-  // 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
-  const cardIds = new Set((state.physical.cards || []).map((c) => c.id));
+
+function addDeviceRows(q, d, rowsOnly) {
+// 设备 tab：物理输出 / 输入分组列出（新建虚拟声卡不在此列 —— 创建属「虚拟声卡」tab，
+// 底部只留一行文字入口指路，不再以设备行的形态混进物理列表）
+// v4 单一形态：虚拟双向设备（声卡类）只在「虚拟声卡」tab 出合一节点，物理 tab 不再
+// 列出其输入/输出侧（此前可从这里添加拆分 input 节点 —— 兼容入口随 v4 移除）
+  const cardIds = new Set((state.physical.cards || []).flatMap((c) => [c.id, c.renderEndpointId, c.captureEndpointId].filter(Boolean)));
   const outs = state.physical.outputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
   const ins = state.physical.inputs.filter((x) => x.name.toLowerCase().includes(q) && !cardIds.has(x.id));
   const devNode = (refId) => d.nodes.find((n) => (n.kind === 'device' || n.kind === 'input') && n.ref?.id === refId);
@@ -4055,8 +4225,8 @@ function addBodyHtml() {
   };
   const items = [];
   // 「设为默认」hover 按钮：仅非默认设备显示（默认徽标已在 meta）
-  const setDefaultBtn = (dev, scope) => (dev.default ? '' : `
-    <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${dev.hwId}" data-scope="${scope}" data-name="${esc(dev.name)}"
+  const setDefaultBtn = (dev, scope) => (dev.default || dev.canSetDefault === false ? '' : `
+    <button class="btn icon sm ghost pi-extra pi-hover" data-action="set-default" data-hw-id="${esc(dev.hwId)}" data-scope="${scope}" data-name="${esc(dev.name)}"
       title="${t('add.setDefault')}" aria-label="${t('add.setDefault')}">${tiny(ICON.star, 13)}</button>`);
   if (outs.length) items.push(`<div class="pop-group"><span>${t('add.outGroup')}</span></div>`);
   for (const o of outs) {
@@ -4085,11 +4255,14 @@ function addBodyHtml() {
     }));
   }
   // 指路条（文字链接，非设备行）：驱动在才有得建；搜索过滤时不打扰结果列表
-  if (!q && (state.vdevices || {}).driver) {
+  if (!q && !rowsOnly && ((state.vdevices || {}).driver || state.vdevices?.canCreate === true)) {
     items.push(`<div class="pop-foot-hint" data-action="add-tab" data-tab="vcard" role="button" tabindex="0">${t('sc.deviceTabHint')}</div>`);
   }
-  return items.join('') || `<div class="pop-empty">${t('add.noDevice')}</div>`;
+  if (!items.length) return (q || rowsOnly) ? '' : `<div class="pop-empty">${t('add.noDevice')}</div>`;
+  return items.join('');
 }
+
+
 
 /** 统一行模板：图标 + 名称/说明 + 右侧操作位（随 state 变化）。
  *  state ∈ add（固定到画布）| pin（已显示未固定 → 固定）| unpin（已固定 → 取消）| plus（插件添加） */
@@ -4137,17 +4310,22 @@ function markPopoverAdded() {
  * EARLY_ACTIONS：弹层/设置/权限等全局交互，不参与「点击弹层外自动关弹层」与 !p 拦截
  * （与原 if 链中位于 closePopover / if (!p) 之前的分支一一对应）。 */
 const EARLY_ACTIONS = new Set([
-  'open-profiles', 'open-settings', 'close-settings', 'settings-tab', 'open-perms', 'close-perms',
+  'open-profiles', 'open-topbar-menu', 'open-settings', 'close-settings', 'settings-tab', 'open-perms', 'close-perms',
   'reload-gui', 'set-theme', 'set-lang', 'ob-req', 'ob-settings', 'prf-new', 'prf-export',
   'prf-import', 'prf-select', 'prf-rename', 'template', 'add-tab', 'app-pick', 'pin-row',
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
   'add-3p', 'add-midi', 'add-midiout', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
   'add-block', 'block-del-row', 'block-export-row', 'block-import',
+  'plugin-retry', 'plugin-replace', 'plugin-replace-choice',
 ]);
 const ACTIONS = {
   'open-profiles': () => {
     if (popover?.kind === 'profile') closePopover();
     else openProfilePopover();
+  },
+  'open-topbar-menu': () => {
+    if (popover?.kind === 'topbar') closePopover();
+    else openTopbarMenu();
   },
   'open-settings': (el) => {
     const layer = $('#settings-layer');
@@ -4279,14 +4457,13 @@ const ACTIONS = {
     if (!popover) return;
     closePopover();
     toast(t('add.pickHint'));
-    const res = await doAction(() => api('POST', '/api/apps/pick', {}));
+    const res = await doAction(() => state.platform === 'windows' && window.chrome?.webview ? pickWindowsAudio('pick-application') : api('POST', '/api/apps/pick', {}));
     if (!res || res.canceled || !res.name || !p) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
       const spot = placeVisible(p, 36, 36 + cnt * 168);
-      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, pinned: true, x: spot.x, y: spot.y });
+      const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: res.name, ...(res.executablePath ? { executablePath: res.executablePath, platform: 'windows' } : {}), pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
-      toast(t('toast.addApp', { name: `<code>${esc(res.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
     });
@@ -4310,7 +4487,6 @@ const ACTIONS = {
       if (el.dataset.uid) device.uid = el.dataset.uid;
       await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'soundcard', device, pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
-      toast(t('toast.addCard', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       markPopoverAdded();
     });
@@ -4361,13 +4537,11 @@ const ACTIONS = {
         const spot = placeVisible(p, LANE_X.source, laneY(LANE_X.source));
         await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'input', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         await ensureActive(p);
-        toast(t('toast.addInput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       } else {
         // 输出/输入两个方向在弹层里已是独立行（双向设备拆两节点），此处只处理单方向
         const spot = placeVisible(p, LANE_X.out, laneY(LANE_X.out));
         const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'device', device: { id: el.dataset.refId, name: el.dataset.refName }, pinned: true, x: spot.x, y: spot.y });
         await ensureActive(p);
-        toast(t('toast.addOutput', { name: `<code>${esc(el.dataset.refName)}</code>` }));
         await refreshProfiles();
         await autoWire(p.id, node);
         markPopoverAdded();
@@ -4379,7 +4553,7 @@ const ACTIONS = {
   },
   // 设备行 hover 星标：切换系统默认输入/输出（徽标随 physical 刷新移动）
   'set-default': async (el) => {
-    const hwId = Number(el.dataset.hwId);
+    const hwId = hardwareId(el.dataset.hwId);
     const scope = el.dataset.scope === 'input' ? 'input' : 'output';
     const name = el.dataset.name || '';
     await doAction(async () => {
@@ -4403,11 +4577,32 @@ const ACTIONS = {
       const spot = placeVisible(p, 36, 36 + cnt * 168);
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'application', app: el.dataset.refName, pinned: true, x: spot.x, y: spot.y });
       await ensureActive(p);
-      toast(t('toast.addApp', { name: `<code>${esc(el.dataset.refName)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
     });
     markPopoverAdded();
+  },
+  'plugin-retry': async (el,p) => {
+    try {await api('POST', `/api/profiles/${p.id}/nodes/${el.dataset.node}/plugin-retry`, {});closePopover();toast(t('plugin.retryStarted'));}catch(e){toast(e.message);}
+  },
+  'plugin-replace': async (el, p) => {
+    const node = p?.nodes.find(n => n.id === el.dataset.node);
+    if (node) await doAction(() => openPluginReplacement(node, el));
+  },
+  'plugin-replace-choice': async (el, p) => {
+    if (!p) return;
+    const node = el.dataset.node, plugin = JSON.parse(el.dataset.plugin);
+    closePopover();
+    await doAction(async () => {
+      const base = `/api/profiles/${p.id}/nodes/${node}/plugin-replace`;
+      const preview = await api('POST', `${base}/preview`, { plugin });
+      const confirmed = await confirmModal({ title: t('plugin.replace'),
+        body: `${esc(preview.node.ref.name)}<br>${t('plugin.replaceImpact', {keep:preview.retainedEdges,drop:preview.removedEdges.length})}<br>${t('plugin.replaceState')}`,
+        confirmText: t('plugin.replace'), danger: preview.removedEdges.length > 0 });
+      if (!confirmed) return;
+      await api('POST', base, { plugin, expected:preview.expected });
+      delete state.pluginGui[node];await refreshProfiles();toast(t('plugin.replaced'));
+    });
   },
   'add-plugin': async (el, p) => {
     closePopover();
@@ -4533,7 +4728,6 @@ const ACTIONS = {
         : { kind: 'midi', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       await ensureActive(p);
-      toast(t('toast.addMidi', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midi.keyboardName') : el.dataset.name)}</code>` }));
       await refreshProfiles();
       await autoWire(p.id, node);
       markPopoverAdded();
@@ -4548,7 +4742,6 @@ const ACTIONS = {
         ? { kind: 'midiout', virtual: true, x: spot.x, y: spot.y }
         : { kind: 'midiout', device: { id: el.dataset.id, name: el.dataset.name }, x: spot.x, y: spot.y };
       await api('POST', `/api/profiles/${p.id}/nodes`, spec);
-      toast(t('toast.addMidiOut', { name: `<code>${esc(el.dataset.virtual === '1' ? t('midiout.virtualName') : el.dataset.name)}</code>` }));
       await refreshProfiles();
       markPopoverAdded();
     });
@@ -4570,13 +4763,12 @@ const ACTIONS = {
   'player-file': async (el, p) => {
     const nodeId = el.dataset.node;
     await doAction(async () => {
-      const res = await api('POST', '/api/player/pick', {});
+      const res = window.chrome?.webview ? await pickWindowsAudio() : await api('POST', '/api/player/pick', {});
       if (!res || res.canceled || !res.path) return;
-      await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path });
-      toast(t('player.picked', { name: `<code>${esc(res.name)}</code>` }));
+      await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path }); // 文件名即卡片标题
     });
   },
-  'open-add': async () => { await openAddPopover('[data-action="open-add"]'); },
+  'open-add': async () => { await openAddPopover('#topbar-search'); },
   'toggle-active': async (el, p) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
@@ -4615,7 +4807,7 @@ const ACTIONS = {
   },
   'devmute': async (el) => {
     // 系统设备静音（node ↔ 系统设置双向同步）
-    const hwId = Number(el.dataset.hwid);
+    const hwId = hardwareId(el.dataset.hwid);
     const scope = el.dataset.scope === 'input' ? 'input' : 'output';
     const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
     const muted = scope === 'input' ? !!entry?.inputMuted : !!entry?.outMuted;
@@ -4695,11 +4887,12 @@ const ACTIONS = {
         const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
         const res = await api('POST', '/api/record/stop', { nodeId, file: `sonicanvas-${stamp}.wav` });
         state.recordings = state.recordings.filter((r) => r.nodeId !== nodeId);
+        if (res?.wav?.error) throw new Error(`${res.wav.error} (${res.wav.file})`);
         if (res?.wav) {
-          const base = res.wav.file.split('/').pop();
+          // 文件落点只有这里知道：保存成功值得一条（带文件名，可核查）
+          const base = res.wav.file.split(/[\\/]/).pop();
           toast(t('rec.saved', { file: `<code title="${esc(res.wav.file)}">${esc(base)}</code>` }));
         }
-        else toast(t('rec.stopped'));
       });
       render();
     } else {
@@ -4708,7 +4901,6 @@ const ACTIONS = {
         // 按 nodeId 去重后追加：服务端先广播 SSE 再回 POST 响应 —— 权威条目可能已
         // 经 applyRecordings 进来，无脑 append 会同 nodeId 双条（状态栏「×2」假象）
         state.recordings = [...state.recordings.filter((r) => r.nodeId !== nodeId), { nodeId, ms: 0 }];
-        toast(t('rec.started'));
       });
       render();
     }
@@ -4742,17 +4934,23 @@ document.addEventListener('click', async (e) => {
     const p = selectedProfile();
     const edge = p?.edges.find((x) => x.id === hoverFlow?.edgeId);
     deactivateFlows({ immediate: true });
-    if (edge && p) {
-      await doAction(async () => {
-        await api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`);
-        toast(t('toast.disconnected'));
-      });
-    }
+    if (edge && p) await doAction(() => api('DELETE', `/api/profiles/${p.id}/edges/${edge.id}`));
     return;
   }
 
   const layer = e.target.closest('#popover-layer');
-  if (layer && e.target === layer) { closePopover(); return; }
+  if (layer && e.target === layer) {
+    // 外部搜索面开着时点搜索框（被层覆盖，e.target 是层）：坐标落在框内 = 移光标继续输入，
+    // 不关闭；点其余任何区域（画布/卡片/空白）一律关闭 —— 层点击不移焦，先让焦点离开
+    // 搜索框，closePopover 才能清空文本、焦点也不滞留在框里
+    if (popover?.externalSearch) {
+      const r = $('#topbar-search')?.getBoundingClientRect();
+      if (r && e.clientX >= r.left - 4 && e.clientX <= r.right + 4 && e.clientY >= r.top - 6 && e.clientY <= r.bottom + 6) return;
+      $('#topbar-search-input')?.blur();
+    }
+    closePopover();
+    return;
+  }
 
   // 设置 modal：点击遮罩关闭
   const stLayer = e.target.closest('#settings-layer');
@@ -4793,7 +4991,7 @@ document.addEventListener('click', async (e) => {
   if (hit) {
     const g = hit.closest('.flow-g');
     if (g?.dataset.flowType === 'user') {
-      if (e.shiftKey || e.metaKey) toggleSelection('edges', g.dataset.edgeId);
+      if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelection('edges', g.dataset.edgeId);
       else setSelection({ nodes: new Set(), edges: new Set([g.dataset.edgeId]) });
     }
     // 系统流（vsys/live）不可选删：悬停浮层与右键菜单提供 静音/恢复
@@ -4804,11 +5002,11 @@ document.addEventListener('click', async (e) => {
   // headClickConsumed：header 上的单击已在节点拖拽的 pointerup 里处理过选中
   const card = e.target.closest?.('.card, .pnode');
   if (card && !headClickConsumed && !e.target.closest('button, input, select, [data-action], .port')) {
-    if (e.shiftKey || e.metaKey) toggleSelection('nodes', card.dataset.node);
+    if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelection('nodes', card.dataset.node);
     else setSelection({ nodes: new Set([card.dataset.node]), edges: new Set() });
     return;
   }
-  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, .fab, #flow-tip, #minimap, #inspector, #status-bar')) {
+  if (!card && !marqueeConsumedClick && !e.target.closest?.('.flow-hit, .port, [data-action], #topbar, .popover, .modal, #flow-tip, #minimap, #status-bar')) {
     setSelection(null);
   }
 
@@ -4906,10 +5104,7 @@ document.addEventListener('input', (e) => {
   if (el.dataset.action === 'vdev-ch') {
     const uid = el.dataset.uid;
     const channels = Number(el.value);
-    doAction(async () => {
-      await api('PATCH', `/api/vdevices/${encodeURIComponent(uid)}`, { channels });
-      toast(t('toast.vdevChannels', { n: channels }));
-    });
+    doAction(() => api('PATCH', `/api/vdevices/${encodeURIComponent(uid)}`, { channels }));
     return;
   }
   if (el.dataset.action === 'devvol') {
@@ -4918,7 +5113,7 @@ document.addEventListener('input', (e) => {
     const val = box && box.querySelector('.vol-val');
     if (val) val.textContent = el.value + '%';
     el.style.setProperty('--fill', el.value + '%');
-    const hwId = Number(el.dataset.hwid);
+    const hwId = hardwareId(el.dataset.hwid);
     const scope = el.dataset.scope;
     const entry = (scope === 'input' ? state.physical.inputs : state.physical.outputs)?.find((x) => x.hwId === hwId);
     if (entry) {
@@ -5372,7 +5567,9 @@ function connectSSE() {
     }
     render();
     api('GET', '/api/hardware').then((h) => {
+      const faultsChanged = JSON.stringify(state.hardware?.sourceErrors || {}) !== JSON.stringify(h?.sourceErrors || {});
       state.hardware = h;
+      if (faultsChanged) render();
       // 启动晚于插件失败：补齐降级直通徽标（SSE 只推变更，历史失败从 status 取）
       if (h?.pluginWarnings && Object.keys(h.pluginWarnings).length
         && !Object.keys(state.pluginErrors).length) {
@@ -5382,6 +5579,13 @@ function connectSSE() {
     }).catch(() => {});
     api('GET', '/api/system-audio').then((s2) => { state.sysAudio = s2; }).catch(() => {});
     markPopoverAdded();
+  });
+  es.addEventListener('hardware', (ev) => {
+    const next = JSON.parse(ev.data);
+    const faultsChanged = JSON.stringify(state.hardware?.sourceErrors || {}) !== JSON.stringify(next?.sourceErrors || {});
+    state.hardware = next;
+    if (faultsChanged) render(); else renderStatusBar();
+    if ($('#settings-layer')?.getAttribute('aria-hidden') === 'false' && settingsTab === 'about') updateSettingsDom();
   });
   es.addEventListener('levels', (ev) => {
     state.levels = JSON.parse(ev.data);
@@ -5410,8 +5614,8 @@ function connectSSE() {
     try {
       const info = JSON.parse(ev.data);
       if (info?.kind === 'plugin-gui') {
-        if (info.open) state.pluginGui[info.key] = true;
-        else delete state.pluginGui[info.key];
+        if (info.open) state.pluginGui[info.key || info.nodeId] = true;
+        else delete state.pluginGui[info.key || info.nodeId];
         render();
         return;
       }
@@ -5533,7 +5737,7 @@ async function refreshPermsOnce({ quiet = false } = {}) {
   if (!pm || JSON.stringify(pm) === JSON.stringify(state.perms)) return;
   const wasMissing = permsMissing();
   state.perms = pm;
-  renderSettingsBtn();
+  renderMenuBadge();
   if (wasMissing && !permsMissing()) {
     if (!quiet) toast(t('toast.permsReady'));
     updatePermUI();
@@ -5546,7 +5750,7 @@ function applyPermsPayload(pm) {
   if (!pm || JSON.stringify(pm) === JSON.stringify(state.perms)) return;
   const wasMissing = permsMissing();
   state.perms = pm;
-  renderSettingsBtn();
+  renderMenuBadge();
   updatePermUI();
   if (wasMissing && !permsMissing()) toast(t('toast.permsReady'));
 }
@@ -5582,7 +5786,7 @@ function closeSettings() {
   layer.setAttribute('aria-hidden', 'true');
   layer.innerHTML = '';
   layer.onkeydown = null;
-  $('#settings-btn')?.focus(); // 焦点回开启按钮（键盘流不断）
+  $('#topbar-menu-btn')?.focus(); // 焦点回 ⋮（设置入口在其中；键盘流不断）
 }
 
 /* ---------------- 权限引导弹层（首用自动弹；独立于设置，单一目的减少干扰） ---------------- */
@@ -5606,7 +5810,7 @@ function closePermsDialog() {
   layer.onkeydown = null;
   // 设置弹层还开着 → 轮询继续；否则引导收起即停
   if ($('#settings-layer').getAttribute('aria-hidden') === 'false') return;
-  $('#settings-btn')?.focus();
+  $('#topbar-menu-btn')?.focus();
 }
 
 function renderPermsDialog() {
@@ -5644,6 +5848,7 @@ function permBadgeHtml(s) {
 
 function permRowsHtml() {
   const pm = state.perms || {};
+  if (pm.platform === 'windows') return `<div class="perm-row"><div class="perm-info"><b>Windows</b><div class="perm-desc">${t('windows.permissionHint')}</div></div><button class="btn sm" data-action="ob-settings" data-kind="mic">${t('perm.openSettings')}</button></div>`;
   return PERMS.map((P) => {
     const s = pm[P.kind] || 'unknown';
     const busy = permRequesting === P.kind;
@@ -5746,8 +5951,8 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.version')}</span><code>v${esc(state.appVersion || '—')}</code></div>
           <div class="st-kv"><span>${t('settings.core')}</span><code>${hw.available ? (hw.started ? t('settings.coreRunning', { rate: hw.rate ?? '' }) : t('settings.coreIdle')) : t('settings.coreUnavailable')}${hw.version != null ? ` · ${t('settings.coreProto')} v${esc(String(hw.version))}` : ''}</code></div>
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
-          <div class="st-kv"><span>${t('settings.dataDir')}</span><code>~/Library/Application Support/sonicanvas</code></div>
-          <div class="st-kv"><span>${t('settings.log')}</span><code>~/Library/Application Support/sonicanvas/daemon.log</code></div>
+          <div class="st-kv"><span>${t('settings.dataDir')}</span><code>${esc(state.dataDirectory || '~/Library/Application Support/sonicanvas')}</code></div>
+          <div class="st-kv"><span>${t('settings.log')}</span><code>${esc(state.logDirectory || '~/Library/Application Support/sonicanvas/daemon.log')}</code></div>
           <div class="st-row plain">
             <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
             <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>
@@ -5836,7 +6041,7 @@ async function requestPermission(kind) {
   }
   permRequesting = null;
   updatePermRows();
-  renderSettingsBtn();
+  renderMenuBadge();
 }
 
 /** 壳进程权限请求回调（WKWebView 消息桥返回）：刷新状态并提示。 */
@@ -5845,7 +6050,7 @@ window.__shellPermResult = async (granted) => {
   await refreshPerms();
   toast(granted ? t('toast.permGranted', { name: permName('audioCapture') }) : t('toast.permDenied'), { err: !granted });
   updatePermRows();
-  renderSettingsBtn();
+  renderMenuBadge();
 };
 
 async function refreshPerms() {
@@ -5866,6 +6071,27 @@ async function autoRequestPerms() {
   if (state.perms?.audioCapture === 'notDetermined') requestPermission('audioCapture');
 }
 
+// Only the Windows shell owns the native file picker. The page sends a
+// bounded request and receives a path after the user chooses a local file.
+function pickWindowsAudio(command = 'pick-audio') {
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const bridge = window.chrome.webview;
+    const receive = (event) => {
+      if (event.data?.id !== id) return;
+      bridge.removeEventListener('message', receive);
+      clearTimeout(timer);
+      resolve(event.data.result || { canceled: true });
+    };
+    const timer = setTimeout(() => {
+      bridge.removeEventListener('message', receive);
+      reject(new Error(t('player.pickTimeout')));
+    }, 300000);
+    bridge.addEventListener('message', receive);
+    bridge.postMessage({ id, command });
+  });
+}
+
 /* ---------------- boot ---------------- */
 
 async function boot() {
@@ -5881,7 +6107,7 @@ async function boot() {
   if (shell) {
     document.documentElement.classList.add('app-shell');
     window.__SONICANVAS_APP_SHELL__ = true;
-    const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action]');
+    const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action], [role="toolbar"]');
     $('#topbar')?.addEventListener('pointerdown', (e) => {
       if (e.isPrimary && e.button === 0 && blank(e)) shell.postMessage({ cmd: 'windowDrag' });
     });
@@ -5902,16 +6128,40 @@ async function boot() {
   render();
   connectSSE();
   startMeters();
-  // 画布缩放控件（左下角）；重绘回调注入（zoom 模块不反向依赖画布）
+  // 画布缩放控件（顶栏内嵌，窄窗折叠为单钮）；重绘回调注入（zoom 模块不反向依赖画布）
   setZoomRedraw(() => { drawFlows(); updateMinimap(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
+  // 顶栏居中搜索（添加入口，方案 A 真搜索框）：聚焦/输入即开添加弹层（外部搜索面模式，
+  // 弹层内搜索行隐藏 —— 工具栏框是唯一搜索面，过滤词由这里驱动）。Enter 加第一个命中，
+  // ↓ 进入结果列表，Esc 清空收起。详见 docs/uiux-polish.md §20 方案比选。
+  const ts = $('#topbar-search-input');
+  if (ts) {
+    const openFromSearch = () => {
+      if (popover?.kind === 'add' && popover.externalSearch) return;
+      openAddPopover('#topbar-search', undefined, undefined, { externalSearch: true });
+    };
+    ts.addEventListener('focus', openFromSearch);
+    ts.addEventListener('click', openFromSearch); // 已聚焦（Esc 后焦点弹回）时点击不触发 focus —— click 兜底重开
+    ts.addEventListener('input', () => { openFromSearch(); if (popover?.externalSearch) { popSearch = ts.value; refreshPopoverBody(); } });
+    ts.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        ts.value = ''; // closePopover 会把焦点还给本框（opener）而跳过清空 —— 这里手动清
+        closePopover();
+        return;
+      }
+      if (!popover?.externalSearch) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        $('.pop-item', popover.el)?.focus();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (ts.value.trim()) $('.pop-item', popover.el)?.click(); // 空词回车不误加列表首项
+      }
+    });
+  }
   $('#undo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }));
   $('#redo-btn')?.addEventListener('click', () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }));
-  $('#zoom-out')?.addEventListener('click', () => setZoom(canvasZoom - ZOOM_STEP));
-  $('#zoom-in')?.addEventListener('click', () => setZoom(canvasZoom + ZOOM_STEP));
-  $('#zoom-level')?.addEventListener('click', () => setZoom(1));
-  $('#zoom-fit')?.addEventListener('click', () => zoomToFit());
-  $('#arrange-btn')?.addEventListener('click', () => autoArrange());
   applyZoomDom();
   // 打开即检测：权限缺失 → 自动打开设置的权限分区（可在设置中关闭该行为）。
   // 用户点过「Later」的会话内不再自动弹（sessionStorage 记忆）—— 手动入口（齿轮红点）保留。
@@ -5922,11 +6172,10 @@ async function boot() {
 }
 
 
-/* ================= Studio Console（方案 A）：状态栏 / 检查器 / 快捷键速查 =================
- * 设计论点：专业用户效率优先 —— 状态常驻可见（底部状态栏）、详情按需上下文呈现
- * （选中即出的检查器）、键盘操作一等公民（? 速查）。全部为增量层，不改变画布交互。 */
-
-let inspKey = ''; // 上次渲染签名（内容未变不重建，保住按钮 hover/焦点）
+/* ================= Studio Console（方案 A）：状态栏 / 快捷键速查 =================
+ * 设计论点：专业用户效率优先 —— 状态常驻可见（底部状态栏）、键盘操作一等公民
+ * （? 速查）。检查器已移除：节点/连线信息画布自明（名称/端口/虚框/音量都在卡上），
+ * 操作由节点头按钮、右键菜单与连线悬停浮层全覆盖 —— 面板只会遮挡画布。 */
 
 /** 底部状态栏：连接 · 音频核 · Profile · 图规模 · 录音 —— 状态恒可见，不用猜。 */
 function renderStatusBar() {
@@ -5940,7 +6189,7 @@ function renderStatusBar() {
   const edgeN = p ? p.edges.length : 0;
   bar.innerHTML = [
     `<span class="sb-seg" title="${t('statusbar.connTitle')}"><span class="dot ${state.connected ? 'on' : 'err'}"></span>${state.connected ? t('statusbar.online') : t('statusbar.offline')}</span>`,
-    `<span class="sb-seg" title="${t('statusbar.coreTitle')}"><span class="dot ${hw.started ? 'on' : hw.available ? 'warn' : ''}"></span>${hw.started ? t('statusbar.coreRunning', { rate: hw.rate ?? '' }) : hw.available ? t('statusbar.coreIdle') : t('statusbar.coreOff')}</span>`,
+    `<span class="sb-seg" title="${esc(hw.error || t('statusbar.coreTitle'))}"><span class="dot ${hw.error ? 'err' : hw.started ? 'on' : hw.available ? 'warn' : ''}"></span>${hw.error ? esc(hw.error) : hw.started ? t('statusbar.coreRunning', { rate: hw.rate ?? '' }) : hw.available ? t('statusbar.coreIdle') : t('statusbar.coreOff')}</span>`,
     p
       ? `<span class="sb-seg sb-grow" title="${esc(p.name)}">${ICON.wave.replace('width="15"', 'width="11"').replace('height="15"', 'height="11"')} ${esc(p.name)} · ${isActive(p) ? t('statusbar.active') : t('statusbar.inactive')}</span>`
       : `<span class="sb-seg sb-grow">${t('statusbar.noProfile')}</span>`,
@@ -5948,98 +6197,6 @@ function renderStatusBar() {
     recN ? `<span class="sb-seg sb-rec" title="${t('statusbar.recTitle')}"><span class="dot"></span>${t('statusbar.rec', { n: recN })}</span>` : '',
     `<button class="sb-seg sb-help" data-action="open-shortcuts" title="${t('shortcuts.title')}"><kbd>?</kbd> ${t('shortcuts.title')}</button>`,
   ].join('');
-}
-
-/** 检查器：选中节点/连线的类型、通道、来源与快捷操作（选中即出，Esc/点空白收起）。 */
-function renderInspector() {
-  const el = $('#inspector');
-  if (!el) return;
-  const p = selectedProfile();
-  const nodeIds = [...selection.nodes];
-  const edgeIds = [...selection.edges];
-  const total = nodeIds.length + edgeIds.length;
-  if (total === 0) {
-    el.classList.remove('open');
-    el.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('insp-open');
-    inspKey = '';
-    return;
-  }
-  const key = `${state.selectedId}|${nodeIds.join(',')}|${edgeIds.join(',')}|${p?.updatedAt ?? ''}|${settings.lang}`;
-  if (key === inspKey && el.classList.contains('open')) return; // 内容未变：不重建
-  inspKey = key;
-  el.setAttribute('aria-hidden', 'false');
-  el.classList.add('open');
-  document.body.classList.add('insp-open');
-  const closeBtn = `<button class="btn icon ghost insp-close" data-action="insp-close" aria-label="${t('common.close')}" title="${t('common.close')}">${tiny(ICON.x, 13)}</button>`;
-
-  const singleNode = nodeIds.length === 1 ? p?.nodes.find((n) => n.id === nodeIds[0]) : null;
-  if (singleNode) {
-    const n = singleNode;
-    const isProc = n.type === 'processor';
-    el.innerHTML = `
-      <div class="insp-head">
-        <span class="card-icon">${tiny(kindIcon[n.kind] || ICON.wave, 15)}</span>
-        <div style="min-width:0">
-          <div class="insp-kind">${esc(kindLabel(n.kind))}</div>
-          <div class="insp-name">${esc(nodeLabel(n))}</div>
-        </div>
-        ${closeBtn}
-      </div>
-      <div class="insp-body">
-        <div class="insp-sec">
-          <div class="insp-kv"><span class="k">${t('inspector.channels')}</span><span class="v">${t('inspector.chVal', { out: outPorts(n), inn: inPorts(n) })}</span></div>
-          ${!isProc ? `<div class="insp-kv"><span class="k">${t('inspector.status')}</span><span class="v">${n.params?.pinned ? t('inspector.statusPinned') : t('inspector.statusTransient')}</span></div>` : ''}
-          ${n.params?.volume != null ? `<div class="insp-kv"><span class="k">${t('inspector.volume')}</span><span class="v">${pct(n.params.volume)}%</span></div>` : ''}
-          ${n.kind === 'tone' ? `<div class="insp-kv"><span class="k">${t('inspector.toneFreq')}</span><span class="v">${freqText(n.params?.freq)} · ${n.params?.on ? t('common.on') : t('common.off')}</span></div>` : ''}
-        </div>
-        <div class="insp-sec">
-          <div class="micro-label">${t('inspector.actions')}</div>
-          <div class="insp-acts">
-            <button class="btn" data-action="insp-locate" data-node="${n.id}">${ICON.crosshair} ${t('inspector.locate')}</button>
-            ${!isProc ? `<button class="btn" data-action="toggle-pin" data-node="${n.id}">${n.params?.pinned ? ICON.pinOff : ICON.pin} ${n.params?.pinned ? t('inspector.unpin') : t('inspector.pin')}</button>` : ''}
-            ${isProc ? `<button class="btn" data-action="insp-dup">${t('inspector.duplicate')}</button>` : ''}
-            <button class="btn danger" data-action="rm-node" data-node="${n.id}">${ICON.trash} ${t('inspector.delete')}</button>
-          </div>
-        </div>
-      </div>`;
-    return;
-  }
-
-  const singleEdge = edgeIds.length === 1 ? p?.edges.find((e2) => e2.id === edgeIds[0]) : null;
-  if (singleEdge) {
-    const e2 = singleEdge;
-    const from = p.nodes.find((n) => n.id === e2.from.node);
-    const to = p.nodes.find((n) => n.id === e2.to.node);
-    el.innerHTML = `
-      <div class="insp-head">
-        <span class="card-icon">${tiny(ICON.flow, 15)}</span>
-        <div style="min-width:0">
-          <div class="insp-kind">${t('inspector.edge')}</div>
-          <div class="insp-name">${esc(from ? nodeLabel(from) : '?')} → ${esc(to ? nodeLabel(to) : '?')}</div>
-        </div>
-        ${closeBtn}
-      </div>
-      <div class="insp-body">
-        <div class="insp-route">
-          <div class="ir-row"><span class="ir-dir">${t('inspector.from')}</span><span class="ir-name">${esc(from ? nodeLabel(from) : '?')} · ${from ? portLabel(outPorts(from), e2.from.ch) : '?'}</span></div>
-          <div class="ir-row"><span class="ir-dir">${t('inspector.to')}</span><span class="ir-name">${esc(to ? nodeLabel(to) : '?')} · ${to ? portLabel(inPorts(to), e2.to.ch) : '?'}</span></div>
-        </div>
-        <div class="insp-sec">
-          <div class="micro-label">${t('inspector.actions')}</div>
-          <div class="insp-acts">
-            <button class="btn" data-action="insp-edge-mute">${e2.muted ? t('inspector.unmuteEdge') : t('inspector.muteEdge')}</button>
-            <button class="btn danger" data-action="insp-edge-del">${t('inspector.disconnect')}</button>
-          </div>
-        </div>
-      </div>`;
-    return;
-  }
-
-  // 多选（>1）：只给规模摘要
-  el.innerHTML = `
-    <div class="insp-head"><span class="insp-kind">${t('inspector.title')}</span>${closeBtn}</div>
-    <div class="insp-empty">${t('inspector.multi', { n: total })}</div>`;
 }
 
 /* ================= Guided 层（方案 B 融合）：任务引导 HUD =================
@@ -6202,27 +6359,7 @@ Object.assign(ACTIONS, {
 
 Object.assign(ACTIONS, {
   'open-shortcuts': () => openShortcutsDialog(),
-  'insp-close': () => setSelection(null),
-  'insp-locate': (el) => { locateNode(el.dataset.node); },
-  'insp-dup': () => { duplicateSelection().catch(() => {}); },
-  'insp-edge-mute': async () => {
-    const p = selectedProfile();
-    const id = [...selection.edges][0];
-    const edge = p?.edges.find((x) => x.id === id);
-    if (!edge) return;
-    await doAction(() => api('PATCH', `/api/profiles/${p.id}/edges/${edge.id}`, { muted: !edge.muted }));
-  },
-  'insp-edge-del': async () => {
-    const p = selectedProfile();
-    const id = [...selection.edges][0];
-    if (!p || !id) return;
-    await doAction(async () => {
-      await api('DELETE', `/api/profiles/${p.id}/edges/${id}`);
-      toast(t('toast.disconnected'));
-    });
-    setSelection(null);
-  },
 });
-EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('insp-close').add('insp-locate').add('events-copy');
+EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('events-copy');
 
 boot();

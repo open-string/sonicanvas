@@ -206,6 +206,17 @@ async function openWith({ lang, theme }) {
   await page.waitForTimeout(1200);
 }
 
+// ⋮ 更多选项菜单（缩放/适配/整理/快捷键/设置已收纳于此）：目标行可见（菜单已开）就直接点，
+// 否则先开菜单。缩放行设计为不关菜单（可连续步进），其余行执行后关闭。
+async function menuClick(sel) {
+  const row = page.locator(sel);
+  if (!(await row.isVisible().catch(() => false))) {
+    await page.click('#topbar-menu-btn');
+    await page.waitForTimeout(250);
+  }
+  await page.click(sel);
+}
+
 for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['en', 'light']]) {
   await openWith({ lang, theme });
   const tag = `${lang}-${theme}`;
@@ -213,8 +224,8 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   ok(`[${tag}] html data-theme`, dataTheme === theme, dataTheme);
   const bodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   ok(`[${tag}] body 背景`, theme === 'dark' ? bodyBg === 'rgb(8, 9, 13)' : bodyBg === 'rgb(236, 238, 242)', bodyBg);
-  const fabText = (await page.locator('.fab').textContent())?.trim();
-  ok(`[${tag}] FAB 文案`, lang === 'zh' ? fabText === '添加' : fabText === 'Add', fabText);
+  const addPh = (await page.locator('#topbar-search-input').getAttribute('placeholder'))?.trim();
+  ok(`[${tag}] 添加搜索框 placeholder`, lang === 'zh' ? addPh === '添加节点、设备、应用…' : addPh === 'Add nodes, devices, apps…', addPh);
   const nodeCount = await page.locator('.card, .pnode').count();
   ok(`[${tag}] 画布节点数`, nodeCount >= 5, String(nodeCount));
   const volRows = await page.$$eval('.vol-row', (rows) => rows.map((r) => ({
@@ -272,17 +283,17 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   ok('[虚框] 固定后实框（虚框可逆）', !(await page.evaluate(([id]) => {
     return document.querySelector(`.card[data-node="${id}"]`)?.classList.contains('unpinned') ?? true;
   }, [micId])));
-  // 检查器：状态行（固定常驻）替代原「来源」行
+  // 检查器已删除：点击节点仅选中高亮，右侧不再出面板（操作归节点头/右键菜单/悬停浮层）
   await page.locator('.card.kind-input .node-head').first().click();
   await page.waitForTimeout(400);
-  const inspText = await page.locator('#inspector .insp-body').innerText();
-  ok('[检查器] 状态行（固定常驻/临时），无「来源」行', /(固定常驻|Pinned)/.test(inspText) && !/(来源|Origin)/.test(inspText), inspText.slice(0, 60).replace(/\n/g, ' '));
+  ok('[检查器] 已移除（选中仅高亮，无面板）', (await page.locator('#inspector').count()) === 0
+    && (await page.locator('.card.kind-input.selected').count()) >= 1);
   await page.keyboard.press('Escape');
 }
 
 /* ---- 交互：设置 modal（切主题/语言 + 偏好服务端同步） ---- */
 await openWith({ lang: 'zh', theme: 'dark' });
-await page.click('#settings-btn');
+await menuClick('#menu-settings');
 await page.waitForTimeout(400);
 ok('[设置] 主题+语言分段控件（通用 tab 默认）', (await page.locator('.st-row .seg').count()) === 2);
 ok('[设置] 三页签（通用/插件/关于）', (await page.locator('.st-tabs [data-action="settings-tab"]').count()) === 3);
@@ -303,7 +314,7 @@ await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 还
 await page.waitForTimeout(400);
 await page.click('.st-row .seg [data-action="set-lang"][data-lang="en"]');
 await page.waitForTimeout(500);
-ok('[交互] 切语言 → Add', (await page.locator('.fab').textContent())?.trim() === 'Add');
+ok('[交互] 切语言 → placeholder', (await page.locator('#topbar-search-input').getAttribute('placeholder'))?.trim() === 'Add nodes, devices, apps…');
 await page.screenshot({ path: join(SHOT_DIR, 'settings-en-light.png') });
 // 默认节点名本地化（服务端 KIND_LABEL 中文落库）：英文 UI 下画布内置处理器卡
 // 显示英文标签而非中文默认名（用户 rename 过的除外 —— 落库名不命中默认表）
@@ -369,10 +380,10 @@ await page.keyboard.press('Escape'); // 清理：关设置弹层
 /* ---- 添加弹层 ---- */
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 const tabs = await page.locator('.seg [data-action="add-tab"]').allTextContents();
-ok('[弹层] 五分类页签（物理设备/虚拟声卡/应用/插件/MIDI）', tabs.length === 5 && tabs.join().includes('Physical') && tabs.join().includes('MIDI'), tabs.join('|'));
+ok('[弹层] 全部+五分类页签（搜索框入口：全部/物理设备/虚拟声卡/应用/插件/MIDI）', tabs.length === 6 && tabs.join().includes('All') && tabs.join().includes('Physical') && tabs.join().includes('MIDI'), tabs.join('|'));
 
 /* ---- MIDI tab：键盘虚拟设备 + 假硬件源 + 上画布 ---- */
 await page.click('.seg [data-action="add-tab"][data-tab="midi"]');
@@ -441,7 +452,7 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
 /* ---- 信号发生器（tone 节点）：内置行上画布 → freq/amp 滑杆 → 播放开关 PATCH 落库 ---- */
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(300);
@@ -525,7 +536,7 @@ await page.waitForTimeout(900);
 
 /* 应用 tab：系统声音捕获入口已移除；未运行应用可从文件系统添加 */
 /* （参数面板占用了唯一弹层位——Escape 后重开添加弹层再切 tab） */
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="app"]');
 await page.waitForTimeout(400);
@@ -548,7 +559,7 @@ await page.unroute('**/api/apps/pick');
 /* ---- 虚拟声卡（soundcard 合一节点）：设备 tab 创建表单 → 上画布 → 双侧端口 → 通道数切换 ---- */
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="device"]');
 await page.waitForTimeout(400);
@@ -589,7 +600,7 @@ await page.evaluate(async (name) => {
 }, suggestedName);
 await page.waitForTimeout(900);
 ok('[声卡] 自动命名卡清理', (await autoCard.count()) === 0);
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="vcard"]');
 await page.waitForTimeout(400);
@@ -824,7 +835,7 @@ const cvOverlaps = () => page.$$eval('.card, .pnode', (els) => {
 });
 // 连加两个同类插件（默认落点相同）→ 第二个应被放到空位
 for (let k = 0; k < 2; k++) {
-  await page.click('.fab');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(400);
   await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
   await page.waitForTimeout(250);
@@ -994,7 +1005,7 @@ ok('[撤销] ⇧⌘Z 重做回删', cvRedone === cvTotalAfter, String(cvRedone))
 /* ---- 连线选中强化 + 新增落在可视区 ---- */
 await page.evaluate(() => { document.querySelector('#canvas-scroll').scrollTop = 600; });
 await page.waitForTimeout(300);
-await page.click('.fab');
+await page.click('#topbar-search-input');
 await page.waitForTimeout(400);
 await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
 await page.waitForTimeout(250);
@@ -1066,16 +1077,16 @@ await page.keyboard.press('Escape');
 
 /* ---- v10.6：画布缩放（控件 + 拖拽跟手 + 重置） ---- */
 {
-  ok('[缩放] 控件存在', !!(await page.$('#zoom-widget')));
-  await page.click('#zoom-in');
+  ok('[缩放] ⋮ 菜单入口存在', !!(await page.$('#topbar-menu-btn')));
+  await menuClick('#menu-zoom-in');
   await page.waitForTimeout(300);
-  let zl = (await page.textContent('#zoom-level')).trim();
+  let zl = (await page.textContent('#menu-zoom-level')).trim();
   let tf = await page.$eval('#field', el => el.style.transform);
   ok('[缩放] 放大到 110%', zl === '110%' && tf === 'scale(1.1)', `${zl} ${tf}`);
   // 70% 下拖拽：内容位移 = 视口位移 / 0.7。长流程会把节点推到画布深处（此前的
   // 「回滚顶部」假设目标卡在顶端已被挤开用例污染）—— 改为把目标卡滚入视口再拖，
   // 渲染竞态（renderMain 重建清掉滚动位置）用有界重试兜住。
-  await page.click('#zoom-out'); await page.click('#zoom-out'); await page.click('#zoom-out');
+  await menuClick('#menu-zoom-out'); await menuClick('#menu-zoom-out'); await menuClick('#menu-zoom-out');
   await page.waitForTimeout(300);
   await page.keyboard.press('Escape'); // 清掉长流程可能残留的选中/弹层状态
   await page.waitForTimeout(150);
@@ -1101,10 +1112,10 @@ await page.keyboard.press('Escape');
     if (dX !== 0 || dY !== 0) break; // 拖拽已生效（值是否精确=zoom 由下方断言判）
   }
   ok('[缩放] 拖拽跟手（内容位移=视口/zoom）', Math.abs(dX - 100) < 14 && Math.abs(dY - 50) < 14, `dx=${dX.toFixed(0)}(≈100) dy=${dY.toFixed(0)}(≈50)`);
-  await page.click('#zoom-level'); // 重置
+  await menuClick('#menu-zoom-level'); // 重置
   await page.waitForTimeout(300);
   tf = await page.$eval('#field', el => el.style.transform);
-  zl = (await page.textContent('#zoom-level')).trim();
+  zl = (await page.textContent('#menu-zoom-level')).trim();
   ok('[缩放] 重置 100%', zl === '100%' && tf === '', `${zl} '${tf}'`);
   // audit F1 回归：#field 必须 transform-origin: 0 0。默认的 50% 50% 会让缩放从
   // 视口中心发生 —— 放大后左上角内容被推到负坐标（scrollLeft 不能为负）永久不可达。
@@ -1113,7 +1124,7 @@ await page.keyboard.press('Escape');
   {
     const origin = await page.$eval('#field', (el) => getComputedStyle(el).transformOrigin);
     ok('[缩放] transform-origin 在左上角', /^0px 0px/.test(origin), origin);
-    for (let i = 0; i < 6; i++) await page.click('#zoom-in'); // 100% → 160%
+    for (let i = 0; i < 6; i++) await menuClick('#menu-zoom-in'); // 100% → 160%
     await page.waitForTimeout(300);
     const reach = await page.evaluate(() => {
       const sc = document.querySelector('#canvas-scroll');
@@ -1127,15 +1138,16 @@ await page.keyboard.press('Escape');
     });
     ok('[缩放] 放大后左上角内容仍可滚动到达', Math.abs(reach.dx) < 2 && Math.abs(reach.dy) < 2,
       `dx=${reach.dx.toFixed(1)} dy=${reach.dy.toFixed(1)}（原点错在中心时为大负值）`);
-    await page.click('#zoom-level'); // 复位 100%，不影响后续用例
+    await menuClick('#menu-zoom-level'); // 复位 100%
     await page.waitForTimeout(200);
   }
+  await page.keyboard.press('Escape'); // 缩放行设计为不关菜单 —— 显式关掉，别挡住后续点击
+  await page.waitForTimeout(200);
 
 // v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
 ok('[编辑] 撤销/重做按钮', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
-ok('[编辑] 编辑簇在顶栏（与缩放条分离）', (await page.locator('#topbar #edit-widget #undo-btn').count()) === 1
-  && (await page.locator('#zoom-widget #undo-btn').count()) === 0
-  && (await page.locator('#zoom-widget #zoom-in').count()) === 1, 'undo 仍在 zoom 条则失败');
+ok('[编辑] 编辑簇在顶栏（缩放已入 ⋮ 菜单）', (await page.locator('#topbar #edit-widget #undo-btn').count()) === 1
+  && (await page.locator('#topbar-menu-btn').count()) === 1, '编辑簇或 ⋮ 缺失则失败');
 // 撤销栈深驱动置灰：前面用例已经过 route 级增删（app-pick 等入栈）→ undo 应亮起
 ok('[编辑] 有操作后 undo 可用（未置灰）', await page.evaluate(() =>
   document.getElementById('undo-btn')?.disabled === false));
@@ -1180,7 +1192,7 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
     && (await page.locator('.canvas-empty .ce-task').count()) === 0);
   ok('[图例] 空画布微型连线图例', (await page.locator('.canvas-empty .ce-legend .lg-line').count()) === 2);
   // 帮助面板「连线语言」图例（五维编码显性化）
-  await page.click('#shortcuts-btn');
+  await menuClick('#menu-shortcuts');
   await page.waitForTimeout(400);
   ok('[图例] 帮助面板连线语言分组 + 4 条样本', (await page.locator('.modal.shortcuts .sk-group h4', { hasText: /连线语言|Link language/ }).count()) === 1
     && (await page.locator('.modal.shortcuts .lg-line').count()) === 4
@@ -1252,7 +1264,7 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   const ggPref = await page.evaluate(() => fetch('/api/preferences').then((r) => r.json()).then((j) => j.data.goalGuide));
   ok('[任务] goalGuide 偏好已同步服务端（false）', ggPref === false);
   // 恢复开启（设置通用 tab），后续用例与 HUD 相关断言不受影响
-  await page.click('#settings-btn');
+  await menuClick('#menu-settings');
   await page.waitForTimeout(400);
   await page.click('.st-row:has([data-set="goalGuide"]) [data-set="goalGuide"]');
   await page.waitForTimeout(600);
@@ -1305,8 +1317,6 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
       // 会按 v14.2 语义自动上画布（慢机器上先于断言到达）。断言核心：矩形/连线/视口框齐备。
       ok('[minimap] 节点出视野后显示（节点矩形+连线+视口框）',
         mm.display === 'block' && mm.nodes >= 2 && mm.lines >= 2 && mm.view, JSON.stringify(mm));
-      const fabRight = parseFloat(await page.$eval('.fab', (el) => getComputedStyle(el).right));
-      ok('[minimap] FAB 左移避让（不压小地图）', fabRight >= 200, `fab.right=${fabRight}`);
     }
     // 联动断言用相对位移：节点落点随 placeVisible 的视口位置非确定（内容原点 x0 不固定），
     // 绝对阈值 vx>10 会因此假失败 —— 改为「滚 260 → 视口框同步右移」
@@ -1403,7 +1413,7 @@ await page2.addInitScript(() => {
 await page2.goto(daemonUrl, { waitUntil: 'networkidle' });
 await page2.waitForTimeout(900);
 const before = await page2.evaluate(() => document.body.classList.contains('no-meters'));
-await page.click('#settings-btn');
+await menuClick('#menu-settings');
 await page.waitForTimeout(300);
 await page.click('.st-row:has([data-set="meters"]) [data-set="meters"]'); // 开（PUT + SSE 广播）
 await page.waitForTimeout(1500);
@@ -1598,7 +1608,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
     return j.data.profiles.map((p) => p.nodes.map((n) => `${n.id}:${n.x},${n.y}`).join('|')).join('#');
   });
   const posBefore = await posSnapshot();
-  await page.click('#arrange-btn');
+  await menuClick('#menu-arrange');
   await page.waitForTimeout(1400);
   const posAfter = await posSnapshot();
   ok('[整理] 一键整理改变并持久化布局', posBefore !== posAfter);
@@ -1606,10 +1616,12 @@ await openWith({ lang: 'zh', theme: 'dark' });
   ok('[整理] 整理后节点无重叠', overlapsAfterArrange.length === 0, JSON.stringify(overlapsAfterArrange));
 
   // 7) 适配窗口：缩放标签与 transform 一致，全部节点落在视口内
-  await page.click('#zoom-fit');
+  await menuClick('#menu-zoom-fit');
   await page.waitForTimeout(400);
+  await page.click('#topbar-menu-btn'); // fit 行会关菜单：重开读取倍率标签
+  await page.waitForTimeout(250);
   const fit = await page.evaluate(() => {
-    const label = document.querySelector('#zoom-level').textContent.trim();
+    const label = document.querySelector('#menu-zoom-level')?.textContent.trim() ?? '';
     const tf = document.querySelector('#field').style.transform;
     const z = tf ? parseFloat(tf.replace('scale(', '')) : 1;
     const sc = document.querySelector('#canvas-scroll').getBoundingClientRect();
@@ -1620,6 +1632,9 @@ await openWith({ lang: 'zh', theme: 'dark' });
     return { label, z, out };
   });
   ok('[适配] ⌘1/按钮：标签与倍率一致且节点全部入视口', fit.label === `${Math.round(fit.z * 100)}%` && fit.out === 0, JSON.stringify(fit));
+  await page.click('#menu-zoom-level'); // 复位 100%：fit 落到 ≤0.65 会进 zoom-compact 藏细节行，后续用例看不见
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Escape'); // 关菜单（层 z-60 盖住 ⋮，Playwright 点不到按钮；Esc 等效）
 
   // 8) 快捷键速查：? 打开、Esc 关闭
   await page.keyboard.press('?');
@@ -1666,13 +1681,13 @@ await openWith({ lang: 'zh', theme: 'dark' });
   await page.mouse.move(4, 4);
 
   // 12) 语义缩放：≤65% 卡片收起控件（vol-row 隐藏），复位恢复
-  await page.click('#zoom-level'); // 100%
-  for (let i = 0; i < 4; i++) await page.click('#zoom-out'); // → 60%
+  await menuClick('#menu-zoom-level'); // 100%
+  for (let i = 0; i < 4; i++) await menuClick('#menu-zoom-out'); // → 60%
   await page.waitForTimeout(300);
   const compact = await page.evaluate(() => document.querySelector('#field').classList.contains('zoom-compact'));
   const volHidden = await page.$eval(`.pnode[data-node="${fNode}"] .vol-row`, (el) => el.offsetParent === null).catch(() => null);
   ok('[缩放] ≤65% 进入紧凑模式（控件收起）', compact === true && volHidden === true, `compact=${compact} volHidden=${volHidden}`);
-  await page.click('#zoom-level');
+  await menuClick('#menu-zoom-level');
   await page.waitForTimeout(300);
   ok('[缩放] 复位退出紧凑模式', (await page.evaluate(() => document.querySelector('#field').classList.contains('zoom-compact'))) === false);
 }
@@ -1700,7 +1715,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
   }));
   ok('[图标] 未知应用回退通用图形（img 自移除）', idle.imgs === 0 && idle.svg && !idle.loaded, JSON.stringify(idle));
   // 添加弹层应用行同样叠真实图标
-  await page.click('.fab');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(400);
   await page.click('.seg [data-action="add-tab"][data-tab="app"]');
   await page.waitForTimeout(1000);
@@ -1718,7 +1733,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
   const bar = await page.evaluate(() => {
     const el = document.querySelector('#topbar');
     const brand = el.querySelector('.brand').getBoundingClientRect();
-    const btn = el.querySelector('#settings-btn').getBoundingClientRect();
+    const btn = el.querySelector('#topbar-menu-btn').getBoundingClientRect();
     return { h: getComputedStyle(el).minHeight, overlap: brand.top < btn.bottom - 2 && btn.top < brand.bottom - 2, padL: getComputedStyle(el).paddingLeft };
   });
   ok('[标题栏] 44px 统一高度', bar.h === '44px', bar.h);
@@ -1728,7 +1743,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
 
 /* ---- v14 SEQ：音序器上画布 + 步进开关 + 走带控制 ---- */
 {
-  await page.click('.fab');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(300);
   await page.click('.seg [data-action="add-tab"][data-tab="midi"]');
   await page.waitForTimeout(500);
@@ -1798,7 +1813,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
   await page.click('#modal-layer [data-m="ok"]');
   await page.waitForTimeout(700);
   // 库列表（添加弹层 · 处理 tab）
-  await page.click('.fab');
+  await page.click('#topbar-search-input');
   await page.waitForTimeout(300);
   await page.click('.seg [data-action="add-tab"][data-tab="plugin"]');
   await page.waitForTimeout(300);

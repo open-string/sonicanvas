@@ -22,7 +22,8 @@ export function applyZoomDom() {
     // 端口/连线锚点位置随卡片高度变化，调用方（setZoom/render）随后必重绘连线。
     field.classList.toggle('zoom-compact', canvasZoom <= ZOOM_COMPACT);
   }
-  const label = $('#zoom-level');
+  // 倍率标签：顶栏 ⋮ 菜单内的缩放行（旧顶栏常驻 #zoom-level 已收纳进菜单）
+  const label = $('#menu-zoom-level');
   if (label) label.textContent = `${Math.round(canvasZoom * 100)}%`;
 }
 
