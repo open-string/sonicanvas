@@ -1870,7 +1870,7 @@ async function applyTemplate(id) {
       setGoal(p.id, 'record-app');
       toast(t('toast.appReady'));
       render();
-      await openAddPopover('#topbar-search-input', 'app');
+      await openAddPopover('#topbar-search', 'app');
       return;
     }
     if (id === 'sys') {
@@ -2289,9 +2289,10 @@ function activateFlow(hitEl, at = null) {
   const isUser = g.dataset.flowType === 'user';
   const muted = g.dataset.muted === '1';
   hoverFlow = { type: g.dataset.flowType, edgeId: g.dataset.edgeId || null, hwId: g.dataset.hwId || '', from: g.dataset.from || '' };
-  tip.innerHTML = `<span class="tip-text">${esc(g.dataset.short || g.dataset.label)}</span>
-    <button class="tip-act" data-tip-mute aria-label="${muted ? t('flow.unmute') : t('flow.mute')}" title="${muted ? t('flow.unmute') : t('flow.mute')}">${tiny(muted ? ICON.speaker : ICON.speakerOff, 12)}</button>
-    ${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}`;
+  // 操作钮在文字左侧：浮层贴指针右上展开，静音/断开离光标最近，一步即达
+  tip.innerHTML = `<button class="tip-act" data-tip-mute aria-label="${muted ? t('flow.unmute') : t('flow.mute')}" title="${muted ? t('flow.unmute') : t('flow.mute')}">${tiny(muted ? ICON.speaker : ICON.speakerOff, 12)}</button>
+    ${isUser ? `<button class="tip-del" data-tip-del aria-label="${t('flow.disconnect')}" title="${t('flow.disconnect')}">${tiny(ICON.x, 12)}</button>` : ''}
+    <span class="tip-text">${esc(g.dataset.short || g.dataset.label)}</span>`;
   tip.classList.add('with-action');
   tip.style.display = 'flex';
   if (at) {
@@ -3129,7 +3130,7 @@ function commandList() {
   if (p) {
     cmds.push({ label: t('edit.undoTitle'), icon: ICON.undo, disabled: disabled('#undo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/undo')); }) });
     cmds.push({ label: t('edit.redoTitle'), icon: ICON.redo, disabled: disabled('#redo-btn'), action: () => doAction(async () => { applyUndoDepths(await api('POST', '/api/redo')); }) });
-    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('#topbar-search-input') });
+    cmds.push({ label: t('add.title'), icon: ICON.plus, action: () => openAddPopover('#topbar-search') });
     cmds.push({ label: t('ctx.arrange'), icon: ICON.layout, action: () => autoArrange() });
   }
   cmds.push({ label: t('canvas.fit'), icon: ICON.fit, action: () => zoomToFit() });
@@ -4767,7 +4768,7 @@ const ACTIONS = {
       await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path }); // 文件名即卡片标题
     });
   },
-  'open-add': async () => { await openAddPopover('#topbar-search-input'); },
+  'open-add': async () => { await openAddPopover('#topbar-search'); },
   'toggle-active': async (el, p) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
@@ -6137,7 +6138,7 @@ async function boot() {
   if (ts) {
     const openFromSearch = () => {
       if (popover?.kind === 'add' && popover.externalSearch) return;
-      openAddPopover('#topbar-search-input', undefined, undefined, { externalSearch: true });
+      openAddPopover('#topbar-search', undefined, undefined, { externalSearch: true });
     };
     ts.addEventListener('focus', openFromSearch);
     ts.addEventListener('click', openFromSearch); // 已聚焦（Esc 后焦点弹回）时点击不触发 focus —— click 兜底重开
