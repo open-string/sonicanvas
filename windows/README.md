@@ -24,7 +24,7 @@ Windows 栈为全 Rust：控制面守护进程与桌面壳由 Rust 实现（替�
 ### 一键编译 + 组装 + 运行（推荐入口）
 
 ```sh
-powershell -ExecutionPolicy Bypass -File windows\scriptsuild-app.ps1
+powershell -ExecutionPolicy Bypass -File windows/scripts/build-app.ps1
 ```
 
 编译桌面壳（内嵌守护进程）→ 组装 `build/tauri-dist/` 便携布局（exe +
