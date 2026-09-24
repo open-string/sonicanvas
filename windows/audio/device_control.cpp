@@ -173,21 +173,25 @@ Json device_control(const std::string &method, const Json &params) {
   if (method == "system.setDefault") {
     auto api = policy();
     const auto before = defaults(enumerator.get(), flow);
-    size_t changed = 0;
+    // Windows 11 24H2+ 的 SetDefaultEndpoint 会把 Console 角色级联到
+    // Multimedia（实测 build 26200）。CAS 只防御并发的第三方改动：
+    // 某角色已等于目标（我们前一次 Set 的级联结果）视为预期，跳过重设。
     try {
-      for (; changed < 3; ++changed) {
-        if (defaults(enumerator.get(), flow)[changed] != before[changed])
+      for (size_t role = 0; role < 3; ++role) {
+        if (defaults(enumerator.get(), flow)[role] == id) continue;
+        if (defaults(enumerator.get(), flow)[role] != before[role])
           throw std::runtime_error("system default changed during selection");
         check(api->SetDefaultEndpoint(wide(id).c_str(),
-                                      static_cast<ERole>(changed)),
+                                      static_cast<ERole>(role)),
               "set system default endpoint");
       }
       if (defaults(enumerator.get(), flow) != Json::array({id, id, id}))
         throw std::runtime_error(
             "Windows did not retain the selected default endpoint");
     } catch (...) {
-      for (size_t i = 0; i < changed; ++i)
+      for (size_t i = 0; i < 3; ++i)
         if (!before[i].get<std::string>().empty() &&
+            before[i].get<std::string>() != id &&
             defaults(enumerator.get(), flow)[i] == id)
           api->SetDefaultEndpoint(wide(before[i]).c_str(),
                                   static_cast<ERole>(i));
