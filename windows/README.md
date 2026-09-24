@@ -73,6 +73,9 @@ control-rs/target/release/sonicanvasd-rs.exe \
 - `tests/cli_smoke.py`、`native_protocol.py` 与 C++ ctest 套件照旧。
 - 已随 C# 移除：cli_http / compare_mac_model / installer_tests / release_gate_tests
   及 Inno Setup 安装管线、windows.yml / windows-installer.yml CI；Rust 化 CI 待补。
+- 实机验收（CI 覆盖不了的真实硬件项）按
+  [docs/windows-hardware-acceptance.zh.md](../docs/windows-hardware-acceptance.zh.md)
+  执行并回填结果。
 
 ## 源码布局
 
