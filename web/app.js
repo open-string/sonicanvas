@@ -330,6 +330,7 @@ function reportGuiError(err) {
   }).catch(() => {});
 }
 
+
 /* ---------------- data ---------------- */
 
 async function loadAll() {
@@ -447,6 +448,9 @@ const SERVER_DEFAULT_NAMES = {
   '输入设备': 'input', '输出设备': 'device', '声卡': 'soundcard', '系统音频': 'system',
   '应用程序': 'application', 'MIDI 设备': 'midi', 'MIDI 输出': 'midiout',
 };
+// 反查表：kind → 中文默认名。添加弹层搜索把中文别名并入可匹配文本 ——
+// 英文界面下搜「播放器 / 混音器」等中文也能命中处理器。
+const KIND_ZH = Object.fromEntries(Object.entries(SERVER_DEFAULT_NAMES).map(([zh, k]) => [k, zh]));
 const nodeLabel = (n) => {
   const raw = n.type === 'processor' ? n.params?.name : n.ref?.name;
   if (!raw) return kindLabel(n.kind);
@@ -3979,7 +3983,7 @@ function addBodyHtml() {
       ['add.tabApp', addAppRows(q, d, true)],
       ['add.tabPlugin', addPluginRows(q, d, true)],
       ['add.tabMidi', addMidiRows(q, d, true)],
-    ].filter(([, html]) => html);
+    ].filter(([, html]) => html.trim()); // 模板串即使无行也含换行空白 —— 按裁剪后内容判空，空组头不出现
     return sections.length
       ? sections.map(([label, html]) => `<div class="pop-group"><span>${t(label)}</span></div>${html}`).join('')
       : `<div class="pop-empty">${t('add.noResult')}</div>`;
@@ -3995,7 +3999,7 @@ function addPluginRows(q, d, rowsOnly) {
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
       ['tone', ICON.wave, t('add.pluginToneDesc'), 'var(--kind-input)'],
       ['player', ICON.play, t('add.pluginPlayerDesc'), 'var(--kind-player)'],
-    ].filter(([k, , desc]) => `${kindLabel(k)} ${desc}`.toLowerCase().includes(q));
+    ].filter(([k, , desc]) => `${kindLabel(k)} ${desc} ${KIND_ZH[k] || ''}`.toLowerCase().includes(q));
     // 第三方/系统插件（AU 系统组件 + CLAP/LV2 目录扫描；乐器无音频输入不可加）
     const scanned = state.plugins;
     const fmtOf = (x) => x.format || 'clap';
@@ -4091,7 +4095,7 @@ function addMidiRows(q, d, rowsOnly) {
     }
     if (!devs.length && !q && !rowsOnly) items.push(`<div class="pop-hint">${t('midi.noHw')}</div>`);
     // —— 步进音序器（MIDI 源：音频时钟驱动，可多个）——
-    if (!q || `${kindLabel('seq')} ${t('seq.rowMeta')}`.toLowerCase().includes(q)) {
+    if (!q || `${kindLabel('seq')} ${KIND_ZH.seq || ''} ${t('seq.rowMeta')}`.toLowerCase().includes(q)) {
       items.push(popoverRow({
         icon: ICON.seq, tint: 'var(--kind-seq)', name: kindLabel('seq'), meta: t('seq.rowMeta'),
         state: 'plus', data: { 'data-action': 'add-plugin', 'data-kind': 'seq' },
@@ -4457,7 +4461,7 @@ const ACTIONS = {
     if (!popover) return;
     closePopover();
     toast(t('add.pickHint'));
-    const res = await doAction(() => state.platform === 'windows' && window.chrome?.webview ? pickWindowsAudio('pick-application') : api('POST', '/api/apps/pick', {}));
+    const res = await doAction(() => api('POST', '/api/apps/pick', {}));
     if (!res || res.canceled || !res.name || !p) return;
     await doAction(async () => {
       const cnt = p.nodes.filter((n) => n.kind === 'application' && n.x !== undefined).length;
@@ -4763,7 +4767,7 @@ const ACTIONS = {
   'player-file': async (el, p) => {
     const nodeId = el.dataset.node;
     await doAction(async () => {
-      const res = window.chrome?.webview ? await pickWindowsAudio() : await api('POST', '/api/player/pick', {});
+      const res = await api('POST', '/api/player/pick', {});
       if (!res || res.canceled || !res.path) return;
       await api('PATCH', `/api/profiles/${p.id}/nodes/${nodeId}`, { file: res.path }); // 文件名即卡片标题
     });
