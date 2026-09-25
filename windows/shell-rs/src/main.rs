@@ -10,6 +10,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+#[cfg(target_os = "windows")]
+mod picker;
+
 struct Daemon(Mutex<Option<DaemonHandle>>);
 
 fn exe_dir() -> PathBuf {
@@ -48,6 +51,14 @@ fn resolve_paths() -> (PathBuf, Option<PathBuf>) {
 
 fn main() {
     let app = tauri::Builder::default()
+        .on_window_event(|window, event| {
+            // 托盘常驻（验收手册 G5）：关闭窗口 = 隐藏到托盘；退出走托盘菜单，
+            // 守护进程经 RunEvent::ExitRequested 优雅收尾。
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
             let (web, native) = resolve_paths();
             let home = home_dir();
@@ -81,9 +92,55 @@ fn main() {
             // 无边框窗口保留 DWM 阴影与系统圆角（Win11）。
             #[cfg(target_os = "windows")]
             let _ = window.set_shadow(true);
+            // 托盘：左键恢复窗口，右键菜单（恢复/退出）。
+            #[cfg(target_os = "windows")]
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::TrayIconBuilder;
+                let show = MenuItem::with_id(app, "show", "Show Sonicanvas", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "quit", "Quit Sonicanvas", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show, &quit])?;
+                TrayIconBuilder::with_id("main-tray")
+                    .icon(tauri::include_image!("icons/icon.png"))
+                    .tooltip("Sonicanvas")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let tauri::tray::TrayIconEvent::Click {
+                            button: tauri::tray::MouseButton::Left,
+                            button_state: tauri::tray::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(win) = tray.app_handle().get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    })
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .build(app)?;
+            }
             // 窗口控制器：GUI 经守护进程同源 HTTP 触发原生窗口动作。
             let app_handle = app.handle().clone();
             handle.set_window_controller(Some(Arc::new(move |action: &str| {
+                // 原生选文件：守护进程转来的 pick 动作 → 专用线程弹对话框。
+                #[cfg(target_os = "windows")]
+                if action.starts_with("pick-audio:") || action.starts_with("pick-application:") {
+                    picker::handle(port, action);
+                    return;
+                }
                 let win = match app_handle.get_webview_window("main") {
                     Some(w) => w,
                     None => return,

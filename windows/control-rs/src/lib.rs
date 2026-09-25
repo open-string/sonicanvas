@@ -53,6 +53,8 @@ pub struct App {
     logger: Arc<Logger>,
     shutdown: watch::Sender<bool>,
     window_controller: std::sync::RwLock<Option<WindowController>>,
+    /// 原生对话框选文件的等待方：请求 id → 结果回传通道（壳线程应答）。
+    pick_waiters: std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::SyncSender<Option<Value>>>>,
 }
 
 impl IntoResponse for ModelError {
@@ -814,10 +816,69 @@ async fn midi_send(State(app): State<Arc<App>>, body: Bytes) -> Result<Response,
     ))
 }
 
+/// 原生选文件（播放器/应用）：请求转壳的窗口控制器弹对话框，长等结果回传。
+/// 浏览器模式（无桌面壳）返回 bad request，GUI 回落提示。
+async fn pick_via_shell(app: Arc<App>, command: &str) -> Response {
+    let id = format!(
+        "pick-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Value>>(1);
+    app.pick_waiters.lock().unwrap().insert(id.clone(), tx);
+    let controller = app.window_controller.read().ok().and_then(|g| g.clone());
+    let Some(controller) = controller else {
+        app.pick_waiters.lock().unwrap().remove(&id);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "no desktop shell window attached"})),
+        )
+            .into_response();
+    };
+    controller(&format!("{command}:{id}"));
+    // 对话框打开多久就等多久（上限 10 分钟兜底）。
+    let waited = tokio::task::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(600)).ok()
+    })
+    .await;
+    app.pick_waiters.lock().unwrap().remove(&id);
+    match waited {
+        // 网页端契约：{path}（播放器）/ {name, executablePath}（应用）/ {canceled}
+        Ok(Some(Some(value))) if !value.is_null() => ok(value),
+        _ => ok(json!({ "canceled": true })),
+    }
+}
+
+async fn player_pick(State(app): State<Arc<App>>) -> Response {
+    pick_via_shell(app, "pick-audio").await
+}
+
+async fn apps_pick(State(app): State<Arc<App>>) -> Response {
+    pick_via_shell(app, "pick-application").await
+}
+
+/// 壳进程回传对话框结果：{id, value}（value 为 null 表示取消）。
+async fn shell_pick_result(
+    State(app): State<Arc<App>>,
+    body: Bytes,
+) -> Result<Response, ModelError> {
+    let b = obj(&body)?;
+    let id = j::get(&b, "id").as_str().unwrap_or("").to_string();
+    let value = j::get(&b, "value").clone();
+    let waiter = app.pick_waiters.lock().unwrap().remove(&id);
+    let delivered = waiter.is_some();
+    if let Some(tx) = waiter {
+        let _ = tx.send(Some(value));
+    }
+    Ok(ok(json!({ "delivered": delivered })))
+}
+
 /// 桌面壳窗口动作：同源 HTTP → 壳进程原生窗口操作。
 /// 动作集合与 GUI 侧约定一致；drag 依赖调用时鼠标键仍按下（本地回环延迟 ~1ms）。
-async fn shell_window(State(app): State<Arc<App>>, body: Bytes) -> Response {
-    let controller = app
+async fn shell_window(State(app): State<Arc<App>>, body: Bytes) -> Response {    let controller = app
         .window_controller
         .read()
         .ok()
@@ -1063,6 +1124,7 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<DaemonHandle, String> {
         logger,
         shutdown: shutdown_tx.clone(),
         window_controller: std::sync::RwLock::new(cfg.window.clone()),
+        pick_waiters: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     // 先绑定拿实际端口（port=0 时系统分配），guard 校验用实际端口。
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
@@ -1178,6 +1240,9 @@ fn build_router(state: Arc<App>, port: u16) -> Router {
         .route("/api/midi/send", post(midi_send))
         .route("/api/shell/shutdown", post(shell_shutdown))
         .route("/api/shell/window", post(shell_window))
+        .route("/api/player/pick", post(player_pick))
+        .route("/api/apps/pick", post(apps_pick))
+        .route("/api/shell/pick-result", post(shell_pick_result))
         .route("/api/{*rest}", any(api_unavailable))
         .route("/", get(static_root))
         .route("/{*path}", get(static_path))
