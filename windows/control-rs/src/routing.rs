@@ -561,6 +561,19 @@ impl RoutingEngine {
                     if model::reaches(&others, &to_node, &from_node) {
                         return err("unmuting this edge would create a feedback loop");
                     }
+                    // 线材硬件回环：本边恢复后，声卡捕获端若能经图回到
+                    // 同线材渲染端即成硬件环。
+                    let mut with_edge = others.clone();
+                    let mut candidate = p["edges"][ei].clone();
+                    if let Some(o) = candidate.as_object_mut() {
+                        o.insert("muted".into(), Value::Bool(false));
+                    }
+                    with_edge.push(candidate);
+                    let nodes: Vec<Value> = p["nodes"].as_array().cloned().unwrap_or_default();
+                    let node_refs: Vec<&Value> = nodes.iter().collect();
+                    if model::cable_loop(&node_refs, &with_edge) {
+                        return err("unmuting this edge would create a hardware feedback loop through the virtual cable");
+                    }
                 }
                 let p = &mut profiles_mut(s)[pi];
                 p["edges"][ei]

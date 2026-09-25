@@ -747,6 +747,66 @@ pub fn reaches(edges: &[Value], start: &str, target: &str) -> bool {
     false
 }
 
+/// 经虚拟声卡的线材硬件回环：任一 soundcard 节点沿未静音图路径到达
+/// 「渲染端点 = 该声卡线材 renderEndpointId」的 device 节点 —— 画布无环，
+/// 但环穿过线材硬件，会产生满幅啸叫。仅端点 id 完全一致时判定。
+pub fn cable_loop(nodes: &[&Value], edges: &[Value]) -> bool {
+    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut devices: Vec<(String, String)> = Vec::new();
+    for n in nodes.iter().copied() {
+        match kind_of(n) {
+            "soundcard" => {
+                let endpoint = n
+                    .get("ref")
+                    .and_then(|r| r.get("renderEndpointId"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        n.get("device")
+                            .and_then(|d| d.get("renderEndpointId"))
+                            .and_then(|v| v.as_str())
+                    });
+                if let (Some(id), Some(endpoint)) = (n["id"].as_str(), endpoint) {
+                    sources.push((id.to_string(), endpoint.to_string()));
+                }
+            }
+            "device" => {
+                let render = n.get("ref").and_then(|r| r.get("id")).and_then(|v| v.as_str());
+                if let (Some(id), Some(render)) = (n["id"].as_str(), render) {
+                    devices.push((id.to_string(), render.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if sources.is_empty() || devices.is_empty() {
+        return false;
+    }
+    for (start, endpoint) in sources {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut todo: VecDeque<String> = VecDeque::new();
+        todo.push_back(start);
+        while let Some(n) = todo.pop_back() {
+            if !seen.insert(n.clone()) {
+                continue;
+            }
+            if devices
+                .iter()
+                .any(|(id, render)| id == &n && render == &endpoint)
+            {
+                return true;
+            }
+            for e in edges.iter().filter_map(|v| v.as_object()) {
+                if !flag(get(e, "muted")) && e["from"]["node"].as_str() == Some(n.as_str()) {
+                    if let Some(t) = e["to"]["node"].as_str() {
+                        todo.push_back(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn node_display_name(t: &Value) -> String {
     t["params"]["name"]
         .as_str()
@@ -822,6 +882,15 @@ pub fn validate_edge(profile: &Obj, edge: &mut Obj) -> Result<(), ModelError> {
         }
         if reaches(&edges, &tid, &fid) {
             return err("adding this edge would create a feedback loop");
+        }
+        // 经虚拟声卡的线材硬件回环：加入本边后，声卡捕获端的图路径
+        // 若能回到同线材的渲染端即成硬件环（画布无环）。
+        let mut graph = edges.clone();
+        graph.push(Value::Object(edge.clone()));
+        if cable_loop(&nodes, &graph) {
+            return err(
+                "adding this edge would create a hardware feedback loop through the virtual cable",
+            );
         }
     }
     Ok(())
