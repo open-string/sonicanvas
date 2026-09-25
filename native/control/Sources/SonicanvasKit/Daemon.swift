@@ -64,17 +64,26 @@ public final class Daemon {
     public let plugins: PluginCatalog
     public internal(set) var autolife: AutoLife? = nil
     public let webRoot: String
+    /// 实例身份(契约 §0):SONICANVAS_SHUTDOWN_TOKEN 存在时 = SHA256-hex(token),
+    /// 否则随机生成;写入/删除 endpoint.json 时据此判定归属。arch-unify C4 补报 health。
+    public let instanceId: String
+    /// 桌面壳监听地址(arch-unify C3):壳 spawn daemon 时注入 SONICANVAS_SHELL_URL。
+    /// 非空 = 壳在场(health.desktopShell=true,/api/shell/window 可转发)。
+    public let shellURL: String?
+    var hardwareTimer: DispatchSourceTimer? // C6:硬件状态 poll → SSE hardware 广播
     let eventLogLock = NSLock()
     var eventLog: [JSONValue] = []
 
     init(engine: RoutingEngine, hardware: AudioCore?, server: HttpServer, perms: Perms,
-         plugins: PluginCatalog, webRoot: String) {
+         plugins: PluginCatalog, webRoot: String, instanceId: String, shellURL: String?) {
         self.engine = engine
         self.hardware = hardware
         self.server = server
         self.perms = perms
         self.plugins = plugins
         self.webRoot = webRoot
+        self.instanceId = instanceId
+        self.shellURL = shellURL
     }
 
     public func pushEvent(_ msg: String) {
@@ -93,6 +102,7 @@ public final class Daemon {
 
     public func shutdown() {
         server.stop()
+        hardwareTimer?.cancel()
         autolife?.stop()
         perms.stopWatch()
         hardware?.stop()
@@ -100,6 +110,25 @@ public final class Daemon {
     }
 
     public var url: String { "http://\(server.host):\(server.port)" }
+}
+
+/// 实例身份(arch-unify C4,对齐 windows/control-rs instance_id):
+/// env SONICANVAS_SHUTDOWN_TOKEN 非空 → SHA256-hex(token);否则 16 字节随机 hex。
+func makeInstanceId() -> String {
+    if let token = ProcessInfo.processInfo.environment["SONICANVAS_SHUTDOWN_TOKEN"], !token.isEmpty {
+        return sha256Hex(Data(token.utf8))
+    }
+    var bytes = [UInt8](repeating: 0, count: 16)
+    let st = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
+    if st != errSecSuccess { for i in 0..<16 { bytes[i] = UInt8.random(in: 0...255) } }
+    return bytes.map { String(format: "%02x", $0) }.joined()
+}
+
+/// 桌面壳监听地址(arch-unify C3):壳注入 SONICANVAS_SHELL_URL(http://127.0.0.1:PORT)。
+func readShellURL() -> String? {
+    guard let v = ProcessInfo.processInfo.environment["SONICANVAS_SHELL_URL"],
+          !v.isEmpty, v.hasPrefix("http://127.0.0.1:") else { return nil }
+    return v
 }
 
 final class WeakCoreBox {
@@ -146,6 +175,8 @@ public func setupBundledDriver(appRoot: String, engine: RoutingEngine, hardware:
 /** 创建并绑定 daemon:引擎 + 音频核 + HTTP/SSE + 驱动安装 + 首启种子 + AutoLife。 */
 public func startDaemon(_ opts: DaemonOptions) throws -> Daemon {
     let engine = try RoutingEngine(home: opts.home)
+    // health.logDirectory(arch-unify C4):目录建好再上报,路径始终真实存在
+    try? FileManager.default.createDirectory(atPath: opts.home + "/logs", withIntermediateDirectories: true)
     let webRoot = opts.webRoot ?? findWebRoot() ?? "."
     let helperCmd = opts.helperCmd ?? resolveHelperCmd()
     let plugins = opts.plugins ?? PluginCatalog(helper: helperCmd ?? ["/nonexistent/sc-audio"])
@@ -164,17 +195,24 @@ public func startDaemon(_ opts: DaemonOptions) throws -> Daemon {
     let coreBox = WeakCoreBox(hardware)
     let perms = Perms(helperCmd: helperCmd) { [weak coreBox] in coreBox?.value }
     let server = HttpServer(host: opts.host, port: opts.port)
+    let instanceId = makeInstanceId()
+    let shellURL = readShellURL()
     let daemon = Daemon(engine: engine, hardware: hardware, server: server, perms: perms,
-                        plugins: plugins, webRoot: webRoot)
+                        plugins: plugins, webRoot: webRoot, instanceId: instanceId, shellURL: shellURL)
+
+    /// 快照 + 撤销栈深(GET /api/profiles、SSE profiles 帧、SSE 初始帧共用同一形状)。
+    func snapshotWithDepths() -> JSONValue {
+        var j = engine.snapshot().objectValue ?? [:]
+        j["undoDepth"] = .int(Int64(engine.undoDepth()))
+        j["redoDepth"] = .int(Int64(engine.redoDepth()))
+        return .object(j)
+    }
 
     // SSE 接线:引擎事件 → 广播
     _ = engine.addListener { event in
         switch event {
-        case .profiles(let snap, _):
-            var j = snap.objectValue ?? [:]
-            j["undoDepth"] = .int(Int64(engine.undoDepth()))
-            j["redoDepth"] = .int(Int64(engine.redoDepth()))
-            server.broadcast("profiles", .object(j))
+        case .profiles(_, _):
+            server.broadcast("profiles", snapshotWithDepths())
         case .levels(let lv): server.broadcast("levels", lv)
         case .preferences(let p): server.broadcast("preferences", p)
         case .apps(let a): server.broadcast("apps", a)
@@ -183,6 +221,38 @@ public func startDaemon(_ opts: DaemonOptions) throws -> Daemon {
         case .pluginStatus(let info): server.broadcast("plugin-status", info)
         case .perms(let pm): server.broadcast("perms", pm)
         }
+    }
+    // SSE 连接建立即发 hello(带 platform)+ 初始 profiles 帧(契约 §4,arch-unify C6)
+    server.onSSEOpen = { client in
+        client.send("hello", "{\"ok\":true,\"platform\":\"macos\"}")
+        client.send("profiles", snapshotWithDepths().encoded())
+    }
+    // 硬件状态 poll 变化时广播 SSE hardware(契约 §4 词表收敛,arch-unify C6;
+    // 发布时机对齐 win:变化才发;比对键剔除单调递增的 players.samplesWritten)
+    if hardware != nil {
+        let hwTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        hwTimer.schedule(deadline: .now() + 2, repeating: 2)
+        var lastKey: String? = nil
+        hwTimer.setEventHandler {
+            guard let hw = daemon.hardware else { return }
+            let snap = hw.status()
+            var compare = snap
+            if case .object(var o) = snap, let players = o["players"]?.arrayValue {
+                o["players"] = .array(players.map { p in
+                    guard case .object(var po) = p else { return p }
+                    po.removeValue(forKey: "samplesWritten")
+                    return .object(po)
+                })
+                compare = .object(o)
+            }
+            let key = compare.encoded()
+            if key != lastKey {
+                lastKey = key
+                server.broadcast("hardware", snap)
+            }
+        }
+        hwTimer.resume()
+        daemon.hardwareTimer = hwTimer
     }
     // TCC 变更监视:mtime 变化 → 重查 → 广播(GUI 红点/chip 零轮询自愈)
     perms.watch { [weak daemon, weak perms] in
@@ -209,6 +279,8 @@ public func startDaemon(_ opts: DaemonOptions) throws -> Daemon {
         if req.path.hasPrefix("/api/") {
             var ctx = RouteCtx(engine: engine, hardware: hardware, homeDir: home, perms: perms,
                                plugins: plugins, helper: helper, query: req.query, body: nil)
+            ctx.instanceId = instanceId
+            ctx.shellURL = shellURL
             if req.method == "POST" || req.method == "PATCH" || req.method == "PUT" {
                 let text = String(data: req.body, encoding: .utf8) ?? ""
                 if !text.trimmingCharacters(in: .whitespaces).isEmpty {

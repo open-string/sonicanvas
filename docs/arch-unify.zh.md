@@ -92,3 +92,73 @@ Tauri 在 macOS 技术可行但无必要）；统一收敛在**架构与 API 层
 - C3/C4：`npm test`（Swift 单测 + i18n）与 `npm run test:gui` 全绿；mac 壳手工冒烟
   （拖拽/双击缩放/红绿灯/菜单/TCC 路径不回归）。
 - C6：SSE 词表与 web 监听集对齐表落档。
+
+## 五、执行记录：C3/C4/C6 落地（2026-09-24，分支 ui-refine）
+
+### C3 壳桥统一（mac 补 HTTP 通道，Windows 零改动）
+
+- **Swift daemon**（`native/control/Sources/SonicanvasKit/`）：`Daemon.swift` 读 env
+  `SONICANVAS_SHELL_URL`（壳注入，`readShellURL()` 校验 127.0.0.1 形态）；
+  `ApiServer.swift` 新增 `POST /api/shell/window`——无壳 400 `no desktop shell window attached`、
+  缺/非法 action 400（文案对齐契约 §6.1）、有壳同步 URLSession 转发（5s 超时）并透传壳的
+  状态码与 JSON；`health.desktopShell` 恒输出布尔（shellURL 在场即 true）。
+- **Swift 壳**（`native/sonicanvas-app.swift`）：新增 `ShellBridge`（POSIX socket 自由端口，
+  单线程 accept-parse-respond，~150 行）处理 `POST /` `{"action"}`；动作映射——minimize→
+  miniaturize、maximize/restore/maximize-toggle→zoom 语义（restore 先 deminiaturize）、
+  close→close、drag→`performDrag(with: ShellWebView.lastMouseDown)`，全部主线程派发；
+  spawnDaemon env 注入 `SONICANVAS_SHELL_URL`；**删除** webkit 桥 `windowDrag`/`windowZoom`
+  两个 case（保留 `uiState`/`requestTapPermission`，§6.2）。已知边界：壳 attach 复用已有
+  daemon（终端 serve 场景）时不注入 env → desktopShell:false，窗口控制回退原生红绿灯。
+- **Web**（`web/app.js`）：顶栏拖拽/双击缩放/窗口按钮统一走 `POST /api/shell/window`
+  （`renderWinControls` 扩为平台无关，守卫选择器合并两套历史路径）；`#win-controls` 显隐
+  改 `desktopShell && platform==='windows'`；`app-shell` class = 桥在场或
+  （desktopShell 且非 Windows），health 加载后补挂；浏览器模式零变化（desktopShell falsy）。
+
+### C4 平台能力上报
+
+- Swift health 补齐 `platform:"macos"`/`instanceId`（SONICANVAS_SHUTDOWN_TOKEN→SHA256-hex，
+  否则随机 16 字节 hex，对齐 windows/control-rs instance_id）/`processId`/`dataDirectory`/
+  `logDirectory`（home/logs，启动即建目录）。
+- Swift 新增 `GET /api/capabilities`（契约 §3.46）：公共键对齐 Windows，mac 取真实能力
+  （virtualDeviceCreate:true 自研 HAL 驱动、pluginFormats 含 au、audioGraph=核 ready），
+  另加 mac 扩展键 `systemAudio`/`midiVirtual`。
+- Rust（`windows/control-rs/src/lib.rs`）新增 `platform_name()`（`cfg!(windows)`），
+  health/capabilities/SSE hello 三处由硬编码 `"windows"` 改为按实际 OS——本 crate 在 macOS
+  上为一致性测试构建，上报必须反映真实宿主。
+- Web：`state.platform = health?.platform || UA 回退`；`setPlatform()` 原已有调用（loadAll）。
+
+### C6 SSE/快照收敛
+
+- 快照 `revision`：`Engine.swift` Mutation 计数（emitChanged++，进程内单调、不持久化，与
+  Rust routing.revision 同语义），随 `snapshot()` 下发（GET/SSE/初始帧同形）。
+- SSE 连接即发初始 `profiles` 帧：`HttpServer` 新增 `onSSEOpen` 钩子（hello + 初始快照由
+  Daemon 注入）；web 的 profiles 监听器是全量替换渲染，双帧无害，test:gui 证实。
+- hello 载荷：Swift `{"ok":true,"platform":"macos"}`（保 ok 键的超集，契约已注明 GUI 只读
+  platform，不视为分叉）；Rust 改用 platform_name()。
+- `hardware` SSE：Swift daemon 2s poll `status()`，比对键剔除单调递增的 players.samplesWritten，
+  变化才广播（对齐 win 发布时机）。
+- SSE 头 `Cache-Control: no-cache→no-store`、空闲注释帧 `: ping→: keepalive` 对齐契约 §4。
+
+### conformance 套件 SKIP→PASS 升级（`tests/conformance/run.py`，含注释）
+
+1. health 平台身份键五项 + desktopShell 布尔 → 硬断言（且 platform 必须等于宿主 OS）。
+2. 快照 revision 键 → 硬断言；新增 `check_revision_monotonic`（一次 Mutate 前后严格递增）。
+3. SSE 连接即发初始 profiles 帧 → 硬断言。
+4. SSE hello 载荷 → 硬断言携带 platform 且与 health.platform 一致。
+（tests/conformance/README.md 的「已知差异」节未在本次授权文件清单内，保留为历史记录，
+其中 revision/初始 profiles/health 平台键/hello 负载四条已由上述升级收敛。）
+
+### 验证结果（全绿）
+
+- `swift build --package-path native/control` ✅；`npm test`（91 Swift 单测 + 2 i18n）✅
+- `npm run test:conformance`（swift/rust/cross 三段，SKIP 仅剩音频依赖软断言）✅
+- `npm run test:gui`（浏览器模式全量）✅
+- mac 壳手工冒烟 ✅：最小 .app（swiftc -O 壳 + .build/debug daemon + bin/sc-audio，ad-hoc 签名，
+  无 GUI web 资源——避免真实 GUI 的权限引导链触发 TCC 弹窗；音频核指向不存在路径——daemon
+  无核运行，AutoLife/驱动安装/用户配置写入全部旁路）。断言通过：health `desktopShell:true`、
+  `platform:"macos"`、身份键齐全；`/api/capabilities` 形状；`POST /api/shell/window`
+  minimize→窗口离屏（CGWindowList onscreen 0）→restore→回屏、maximize-toggle 1360x860→
+  1792x1021→还原、非法 action/缺 action→400 契约文案、drag 无缓存事件→500 透传；
+  SSE `Cache-Control: no-store`、hello `{"ok":true,"platform":"macos"}`、初始 profiles 帧
+  带 revision；结束后 SIGTERM 清理无残留。
+

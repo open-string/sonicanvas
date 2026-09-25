@@ -41,6 +41,9 @@ public final class RoutingEngine {
     var userHidden: [String: Int64] = [:]
     var undoStack: [UndoEntry] = []
     var redoStack: [UndoEntry] = []
+    /// 快照修订号(arch-unify C6):每次图/偏好变更(Mutation)单调递增,随 snapshot() 下发。
+    /// 进程内计数、不持久化(重启归零)——与 Rust routing.revision 同语义;SSE 侧用于去重。
+    public private(set) var revision: Int64 = 0
     private var listeners: [(id: Int, fn: (EngineEvent) -> Void)] = []
     private var listenerSeq = 0
     /// 控制面全局锁:Engine 与 AudioCore 共用(Node 单线程事件循环的等价物 —— 任何
@@ -762,6 +765,7 @@ public final class RoutingEngine {
         lock.lock(); defer { lock.unlock() }
         return .obj([
             ("version", .int(Int64(CONFIG_VERSION))),
+            ("revision", .int(revision)),
             ("profiles", .array(profileArray.map { $0.json })),
             ("meta", .object(meta)),
             ("blocks", .array(blockList.map { $0.json })),
@@ -1002,6 +1006,9 @@ public final class RoutingEngine {
     }
 
     func emitChanged(_ meta: ChangeMeta? = nil) {
+        lock.lock()
+        revision += 1 // 契约 §3.2/§5:任何 Mutate → revision++(含 undo/redo/preferences)
+        lock.unlock()
         emit(.profiles(snapshot(), meta))
         scheduleSave()
     }

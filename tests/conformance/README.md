@@ -59,16 +59,21 @@ Swift 的 fake 核无激活图/无音频活动。`hello`/`profiles` 等纯控制
 不比运行时生成的 id),并断言 id 重映射与参数保留。这直接验证「导出即跨平台」承诺
 (fake 设备引用、中文默认节点名在两侧都被原样接受)。
 
-## 已知差异(套件记录为 SKIP,不判 FAIL;待 C4/C6 收敛)
+## 差异收敛记录(arch-unify C3/C4/C6 后)
 
-- **快照无 revision**:契约 §3.2 要求 `revision` 单调递增,Rust 有;Swift 整条快照无此键。
-- **SSE 连接只发 hello**:契约 §4「连接建立即发 hello,随后 profiles」;Swift 连接时不发初始
-  `profiles` 帧(靠 GET 兜底),Rust 符合契约。「变更后 profiles 帧」两侧都硬断言。
-- **health 平台扩展键**:instanceId/processId/platform/dataDirectory/logDirectory 只有 Rust 上报;
-  Rust 的 `platform` 恒为 `"windows"`(在 mac 上跑也是),属 C4「平台能力上报统一」范畴。
-- **SSE hello 负载**:Swift `{"ok":true}` vs Rust `{"platform":"windows"}`(契约写的是后者)。
+以下差异已于 2026-09-25 的 C4/C6 收敛,对应断言已从 SKIP 升级为硬断言(PASS):
+
+- 快照 `revision`(单调递增)—— Swift 已补,并有 `check_revision_monotonic` 断言。
+- SSE 连接即发初始 `profiles` 帧 —— Swift 已补(onSSEOpen 钩子)。
+- health 平台身份键(platform/instanceId/processId/dataDirectory/logDirectory + desktopShell)
+  —— 两侧齐;platform 按宿主 OS 上报(Rust 原来恒报 windows,已修)。
+- SSE hello 负载携带 platform 且与 health 一致(mac 为带 ok:true 的超集,契约 §4 注)。
+
+仍然存在的已知差异(套件不判 FAIL;均为有意的平台语义或契约注记):
+
 - **连边可行性校验**:Swift 在音频核就绪时对 input/device/soundcard 端点做硬件存在性校验
   (fake helper 使其可过);Rust 无此校验(纯模型层)。套件两侧均绿,不构成行为分叉。
+- 音频依赖 SSE 事件(levels/apps/ambient/recordings/source-error)在无核/静置时为软断言。
 
 ## 退出码
 

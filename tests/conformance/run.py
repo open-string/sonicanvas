@@ -11,8 +11,14 @@
   python3 tests/conformance/run.py --daemon rust    # 只跑 Rust
   python3 tests/conformance/run.py --daemon all     # 双侧 + 跨 daemon round-trip(默认)
 
-断言基线:windows/control-rs/API-CONTRACT.md(契约真源)。
+断言基线:docs/API-CONTRACT.md(契约真源)。
 全部为「子集断言」——只校验契约要求的键/行为,容忍响应里的额外字段。
+
+arch-unify C3/C4/C6 收敛后,原「已知差异」中的四项由 SKIP 软断言升为硬断言(2026-09-24):
+  - health 平台身份键 instanceId/processId/platform/dataDirectory/logDirectory(+desktopShell 布尔);
+  - 快照 revision 键(含单调性:任何 Mutate 后严格递增);
+  - SSE 连接即发初始 profiles 帧;
+  - SSE hello 载荷携带 platform(且与 health.platform 一致)。
 
 仅依赖 Python 3 标准库(urllib/json/socket/threading/subprocess/tempfile),无 pip 依赖。
 临时 SONICANVAS_HOME/--home 使用 tempfile 目录,绝不触碰用户 ~/Library 或 ~/.sonicanvas;
@@ -431,14 +437,34 @@ def check_health(res, c):
             res.pass_("health 必填键与形状(契约 §3.1)",
                       "appVersion=%s profiles=%s hardware=%s" % (data["appVersion"], data["profiles"], data["hardware"]))
 
-    # 平台扩展键(instanceId/processId/platform/dataDirectory/logDirectory,契约 §3.1 全表):
-    # Windows 侧上报、macOS Swift 侧尚未补齐(C4 平台能力上报统一前)——软断言并记录差异。
-    ext = ["instanceId", "processId", "platform", "dataDirectory", "logDirectory"]
+    # 平台身份键(instanceId/processId/platform/dataDirectory/logDirectory,契约 §3.1):
+    # arch-unify C4 后两侧均已上报 —— 硬断言(原为软断言/SKIP,升级见本文件底部说明)。
+    # platform 必须等于真实宿主 OS:两侧 daemon 都按实际 OS 上报(Rust 用 cfg!),
+    # 本套件在 macOS 上跑双 daemon → 恒为 "macos";在 Windows 上跑 → "windows"。
+    ext = ["instanceId", "processId", "platform", "dataDirectory", "logDirectory", "desktopShell"]
     missing_ext = [k for k in ext if k not in data]
-    if not missing_ext:
-        res.pass_("health 平台扩展键", "platform=%s" % data.get("platform"))
+    expected_platform = "windows" if os.name == "nt" else "macos"
+    bad_ext = []
+    if data.get("platform") not in ("windows", "macos"):
+        bad_ext.append("platform=%r" % data.get("platform"))
+    elif data["platform"] != expected_platform:
+        bad_ext.append("platform=%r 与宿主 OS 不符(期望 %r,C4:按实际 OS 上报)" % (data["platform"], expected_platform))
+    if not isinstance(data.get("processId"), int):
+        bad_ext.append("processId 非整数")
+    if not isinstance(data.get("instanceId"), str) or not data.get("instanceId"):
+        bad_ext.append("instanceId 非非空字符串")
+    if not isinstance(data.get("dataDirectory"), str) or not data.get("dataDirectory"):
+        bad_ext.append("dataDirectory 非非空字符串")
+    if not isinstance(data.get("logDirectory"), str) or not data.get("logDirectory"):
+        bad_ext.append("logDirectory 非非空字符串")
+    if not isinstance(data.get("desktopShell"), bool):
+        bad_ext.append("desktopShell 非布尔(契约 §3.1:恒输出布尔)")
+    if missing_ext or bad_ext:
+        res.fail("health 平台身份键(契约 §3.1,C4 硬断言)",
+                 "缺 %s;%s" % (missing_ext, ";".join(bad_ext)) if missing_ext else ";".join(bad_ext))
     else:
-        res.skip("health 平台扩展键", "Swift 未上报 %s(契约 §3.1 差异,C4 平台能力上报待统一)" % missing_ext)
+        res.pass_("health 平台身份键(契约 §3.1)", "platform=%s desktopShell=%s processId=%s" % (
+            data["platform"], data["desktopShell"], data["processId"]))
 
 
 def check_snapshot_shape(res, c):
@@ -465,16 +491,35 @@ def check_snapshot_shape(res, c):
                   "profiles=%d blocks=%d undo=%d redo=%d" % (
                       len(data["profiles"]), len(data["blocks"]), data["undoDepth"], data["redoDepth"]))
 
-    # revision:契约 §3.2 要求单调递增 int;Rust 有、Swift 目前整条快照无 revision 键——
-    # 记为差异(不判 FAIL,见 README「已知差异」),但只要有就必须是整数且单调。
+    # revision:契约 §3.2 要求单调递增 int。arch-unify C6 后两侧快照均携带 —— 硬断言
+    # (原 Swift 缺该键记 SKIP,现升级;单调性由 check_revision_monotonic 单独断言)。
     if "revision" in data:
         if isinstance(data["revision"], int):
             res.pass_("快照 revision(契约 §3.2)", "revision=%d" % data["revision"])
         else:
             res.fail("快照 revision(契约 §3.2)", "revision=%r 非整数" % data["revision"])
     else:
-        res.skip("快照 revision(契约 §3.2)", "Swift 快照无 revision 键(契约差异,见 README)")
+        res.fail("快照 revision(契约 §3.2)", "快照缺 revision 键(C6 收敛后应为硬断言,两侧实现均已携带)")
     return data
+
+
+def check_revision_monotonic(res, c, pid):
+    """revision 单调性(契约 §3.2/§5:任何 Mutate → revision++):一次变更前后严格递增。
+    C6 收敛后两侧语义一致,硬断言。"""
+    _, before, err = c.ok("GET", "/api/profiles")
+    if err:
+        res.fail("revision 单调递增(契约 §3.2)", "前置快照读取失败:%s" % err)
+        return
+    status, data, err = c.ok("POST", "/api/profiles/%s/nodes" % pid,
+                             {"kind": "mixer", "inChannels": 1, "pinned": True, "x": 1, "y": 1}, expect=(201,))
+    _, after, err2 = c.ok("GET", "/api/profiles")
+    c.ok("DELETE", "/api/profiles/%s/nodes/%s" % (pid, (data or {}).get("id", "")))  # 还原
+    if err or err2 or not isinstance(before.get("revision"), int) or not isinstance(after.get("revision"), int):
+        res.fail("revision 单调递增(契约 §3.2)", "读写失败 err=%r/%r" % (err, err2))
+    elif after["revision"] <= before["revision"]:
+        res.fail("revision 单调递增(契约 §3.2)", "%d → %d 未递增" % (before["revision"], after["revision"]))
+    else:
+        res.pass_("revision 单调递增(契约 §3.2)", "一次 Mutate:%d → %d" % (before["revision"], after["revision"]))
 
 
 def build_graph(res, c, pid):
@@ -727,7 +772,7 @@ def check_sse(res, c, port):
             res.fail("SSE 连接(GET /api/events)", "socket: %s" % e)
             return None
 
-        # 首帧 hello(契约 §4:连接建立即发)
+        # 首帧 hello(契约 §4:连接建立即发);C4/C6 后负载必须携带 platform
         first = sse.wait_for("hello", timeout=5)
         if first is None:
             res.fail("SSE 首帧 hello(契约 §4)", "5s 内未见 hello;收到 %r" % sse.events()[:5])
@@ -735,22 +780,31 @@ def check_sse(res, c, port):
             idx, data = first
             try:
                 payload = json.loads(data)
-                if isinstance(payload, dict):
-                    res.pass_("SSE 首帧 hello(契约 §4)", "data=%s" % data[:60])
+                if isinstance(payload, dict) and payload.get("platform") in ("windows", "macos"):
+                    # platform 必须与 health 上报一致(同一 daemon 的两个平台自述不能分叉)
+                    _, health, _ = c.ok("GET", "/api/health")
+                    hp = (health or {}).get("platform")
+                    if hp and payload["platform"] != hp:
+                        res.fail("SSE hello 载荷(契约 §4)", "hello.platform=%r 与 health.platform=%r 不一致" % (
+                            payload["platform"], hp))
+                    else:
+                        res.pass_("SSE hello 载荷(契约 §4)", "platform=%s" % payload["platform"])
+                elif isinstance(payload, dict):
+                    res.fail("SSE hello 载荷(契约 §4)", "缺 platform 键(C6 收敛后应为硬断言):%s" % data[:60])
                 else:
-                    res.fail("SSE 首帧 hello(契约 §4)", "data 非 JSON 对象:%s" % data[:60])
+                    res.fail("SSE hello 载荷(契约 §4)", "data 非 JSON 对象:%s" % data[:60])
             except ValueError:
-                res.fail("SSE 首帧 hello(契约 §4)", "data 非 JSON:%s" % data[:60])
+                res.fail("SSE hello 载荷(契约 §4)", "data 非 JSON:%s" % data[:60])
             if idx != 0:
                 res.fail("hello 为首帧", "hello 位于第 %d 帧" % idx)
 
-        # 连接即随发 profiles(契约 §4「随后 profiles」):不动模型静置 2s 观察。
+        # 连接即随发 profiles(契约 §4「随后 profiles」):C6 收敛后两侧均发 —— 硬断言。
         initial = sse.wait_for("profiles", timeout=2)
         if initial is not None:
             res.pass_("SSE 连接即发 profiles(契约 §4)", "静置 2s 内收到初始快照帧")
         else:
-            res.skip("SSE 连接即发 profiles(契约 §4)",
-                     "Swift 连接只发 hello、无初始 profiles 帧(契约 §4/C6 差异,见 README);下面「变更后 profiles 帧」仍硬断言")
+            res.fail("SSE 连接即发 profiles(契约 §4)",
+                     "连接 2s 内无初始 profiles 帧(C6 收敛后应为硬断言;收到 %r)" % sse.events()[:5])
 
         # 模型变更 → 新 profiles 帧(核心词表硬断言)
         mark = len(sse.snapshot())
@@ -951,6 +1005,9 @@ def run_suite(kind):
         nodes = build_graph(res, c, pid)
         check_nodes_shape(res, c, pid, nodes)
         check_node_patch(res, c, pid, nodes)
+
+        # c2. revision 单调性(C6 收敛后硬断言;放在一轮 Mutate 之后做前后对照)
+        check_revision_monotonic(res, c, pid)
 
         # d. edges:重复/成环/删除
         check_edges(res, c, pid, nodes)

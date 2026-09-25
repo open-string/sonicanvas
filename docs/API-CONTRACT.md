@@ -80,7 +80,7 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 | POST .../plugin-replace/preview 与 /plugin-replace | | 语义：替换保留 id/x/y/volume 等，原身份存 replacementBackup；replace 校验 expected 与当前 DeepEquals（历史真源 C# PluginReplacement.cs，现以两侧实现为准） |
 | GET /api/midi | | 核 midi.list {devices,virtualOutput,destinations} |
 | POST /api/midi/keys | | {nodeId,note,on,velocity}→核 midi.note；错误不上抛 GUI（热路径，data 可为核结果或 {ok:true}） |
-| GET /api/capabilities | | **平台扩展：仅 Windows** {platform:"windows",configVersion:4,graphEditing:true,profileExchange:true,blockExchange:true,audioGraph:<核ready>,virtualDeviceCreate:false,pluginFormats:["clap","vst3","lv2"]}（macOS 补齐中，见 arch-unify C4） |
+| GET /api/capabilities | 是(后台) | 平台能力上报 §3.46（arch-unify C4 起双平台） |
 | POST /api/player/pick | | 双平台同路径：弹原生音频文件选择；见 §6.3 |
 | POST /api/apps/pick | | 双平台同路径：弹原生应用选择；见 §6.3 |
 | POST /api/shell/window | | 窗口控制统一通道 §6.1 {action} |
@@ -94,8 +94,11 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 ### 3.1 health data
 {"ok":true,"app":"sonicanvas","instanceId","processId","version":3,"appVersion":"<平台版本串，如 1.1.0-windows-preview.6>","platform":"<windows|macos>","dataDirectory","logDirectory","hardware":<bool>,"profiles":<count>,"activeProfileId":<id|null>,"desktopShell":<bool>}
 
-- `"desktopShell":true` 表示桌面壳在场（注册了窗口控制回调，见 §6.1）；Windows 已交付，macOS 随壳通道（arch-unify C3）注入。
-- 平台差异：macOS 当前 health 尚缺 instanceId/processId/platform/dataDirectory/logDirectory/desktopShell 字段（统一归 arch-unify C3/C4）。
+- `"platform"` 按实际运行 OS 上报（arch-unify C4 已收敛：实现用编译目标判定，非硬编码）。
+- `"desktopShell"` 恒输出布尔（两侧一致）：`true` 表示桌面壳在场（Windows = 壳注册了
+  WindowController 回调；macOS = spawn 时注入了 `SONICANVAS_SHELL_URL`，见 §6.1）。
+- `instanceId` 语义见 §0；macOS `dataDirectory` = home（`SONICANVAS_HOME` 或默认），
+  `logDirectory` = `{home}/logs`。
 
 ### 3.2 快照（GET /api/profiles 与 SSE profiles 事件）
 {"version":4,"profiles":[Profile],"blocks":[BlockDef],"meta":{"activeProfileId","preferences":{...},"autoHidden":{...}},"undoDepth":n,"redoDepth":n,"revision":<单调递增 int>}
@@ -138,20 +141,30 @@ GET data：
 {"available":true,"plugins":[{format:"clap|vst3|lv2",id,path,name,vendor,version,latency,notes,inChannels,outChannels,params:[{id,name,module?,unit?,unitName?,min,max,default,flags}]}],"errors":[{path,error}],"searchedPaths":[...],"formats":["clap","vst3","lv2"]}
 扫描根与探测方式为平台实现细节：Windows 取 CommonProgramFiles 与 LocalAppData\Programs\Common 下 CLAP/VST3/LV2 + 环境变量 SONICANVAS_PLUGIN_PATH，逐 bundle 跑 `<native> plugin-probe <path>`（20s 超时），解析 stdout 行 `SONICANVAS_PLUGIN_RESULT <json数组>`，缓存，?refresh=1 重扫，候选上限 512；macOS 由 Swift 侧插件宿主扫描（独立扫描进程，另按 preferences 的 plugin* 格式开关过滤，含 AU）。扫不到也返回 available:true+空数组。
 
+### 3.46 capabilities — 平台能力上报（双平台，arch-unify C4）
+GET data 公共形状（键集两侧一致，值按平台真实能力）：
+{"platform":"<windows|macos>","configVersion":4,"graphEditing":true,"profileExchange":true,"blockExchange":true,"audioGraph":<音频核 ready>,"virtualDeviceCreate":<bool>,"pluginFormats":[...]}
+
+- `audioGraph`：音频核是否就绪（Windows = native.ready；macOS = sc-audio started+ready）。
+- `virtualDeviceCreate`：Windows `false`（外部线材模式，见 §3.35）；macOS `true`（自有 HAL 驱动可现场建虚拟声卡）。
+- `pluginFormats`：Windows `["clap","vst3","lv2"]`；macOS `["clap","vst3","lv2","au"]`。
+- **平台扩展：仅 macOS** 附加键 `systemAudio:true`（CoreAudio 原声接管/tap 可用）、
+  `midiVirtual:true`（CoreMIDI 虚拟端口可用）。跨平台 GUI 消费这些键时须容忍缺失。
+
 ## 4. SSE（GET /api/events）
 
 - 头：Content-Type: text/event-stream + Cache-Control: no-store（nosniff 等通用头照加）。
 - 帧格式：`event: <name>\ndata: <json 单行>\n\n`。
-- 连接建立即发：`hello` {"platform":"windows"}，随后 `profiles`（全量快照，带 revision）。
-- 每 15s 空闲发 `: keepalive\n\n`。
+- 连接建立即发：`hello`（带 platform），随后 `profiles`（全量快照，带 revision）。
+- 每 15s 空闲发 `: keepalive\n\n`（注释帧，客户端按 SSE 注释语义忽略）。
 - 每通道缓冲上限 128 帧（DropOldest）；快照 revision 单调递增。
 
-事件名与负载（GUI 监听集）：
+事件名与负载（GUI 监听集；arch-unify C6 已收敛，跨平台词表一致，仅标注项除外）：
 | event | data |
 |---|---|
-| hello | {"platform":"windows"} |
-| profiles | 快照（同 GET） |
-| hardware | 同 GET /api/hardware |
+| hello | {"platform":"<windows|macos>"}（macOS 实现额外携带 `"ok":true`——超集，GUI 只读 `platform`，不视为分叉） |
+| profiles | 快照（同 GET，含 revision） |
+| hardware | 同 GET /api/hardware（poll 变化时发布；负载为各平台 hardware 形状，GUI 取所需键） |
 | levels | {"<profileId>":{"nodes":{"<nodeId>":{"in":f,"out":f,"inCh":[f],"outCh":[f]}}},"__ambient":{"<hwId>":{"rms":f,"ch":[f]}},"__seq":{"<nodeId>":{"playing":b,"step":n}}} |
 | apps | 进程数组 |
 | ambient | {"kind":"devices"} 或 {"kind":"plugin-gui","nodeId","open"} |
@@ -159,16 +172,15 @@ GET data：
 | event-log | {time,at,level,message,msg} |
 | source-error | {"nodeId","message"} |
 | recordings | [{nodeId,file,ms,error?}] |
-| perms | TCC 权限状态（**平台扩展：仅 macOS**） |
-| plugin-status | 插件状态（**平台扩展：仅 macOS**） |
+| perms | TCC 权限状态（**平台扩展：仅 macOS**；Windows 无 TCC，GUI 监听器空等——有帧才消费，无帧无害） |
+| plugin-status | 插件状态（**平台扩展：仅 macOS**；同上，Windows 不发布） |
 
-发布时机：profiles=任何 routing 变更（含 undo/redo/preferences PUT）；hardware=poll 变化/故障；levels=每次 poll(≈1s)；apps/ambient{devices}=发现变化；event-log=Log()；recordings=录音集合变化。
+发布时机：profiles=任何 routing 变更（含 undo/redo/preferences PUT）；hardware=poll 变化/故障（两侧同语义：比对到变化才发；macOS 比对键剔除单调递增的运行时计数 players.samplesWritten）；levels=每次 poll(≈1s)；apps/ambient{devices}=发现变化；event-log=Log()；recordings=录音集合变化。
 
-**平台差异**（词表收敛归 arch-unify C6，本表为收敛目标）：
-- 仅 macOS：`perms`、`plugin-status`。
-- 仅 Windows：`hardware` 作为 SSE 事件（macOS 有 GET /api/hardware 但不广播该事件）。
-- `hello` 负载：Windows `{"platform":"windows"}`；macOS 当前 `{"ok":true}`（待带 platform，归 C4/C6）。
-- 空闲 keepalive 注释帧（15s）为 Windows 行为；macOS 当前未发。
+**平台差异**（arch-unify C6 收敛后仅剩标注项）：
+- 仅 macOS 发布：`perms`、`plugin-status`（GUI 监听器跨平台注册，空等无害）。
+- `hello` 负载：契约基线 `{"platform":…}`；macOS 实现为 `{"ok":true,"platform":"macos"}`
+  超集（保留历史 ok 键，GUI 只读 platform，不构成行为分叉）。
 
 ## 5. 内部语义
 
@@ -192,8 +204,8 @@ GET data：
 - `drag` 依赖调用瞬间鼠标键仍按下（本地回环延迟 ~1ms）。
 - 壳在场判定：`GET /api/health` 的 `"desktopShell":true`（§3.1）；GUI 据此决定窗口按钮显隐与拖拽/双击缩放是否走本通道。
 - **Windows 实现**：壳（Tauri 2）与 daemon 同进程内嵌，daemon 启动时注册 WindowController 回调（`windows/control-rs/src/lib.rs`：`window_controller`），收到 action 直接调壳的原生窗口操作。
-- **macOS 实现**（arch-unify C3）：壳起本地 HTTP 监听（自由端口），spawn daemon 时经环境变量 `SONICANVAS_SHELL_URL` 注入自己的地址；daemon 转发 action 到壳，并置 `health.desktopShell=true`；壳侧 drag 用 `ShellWebView` 已缓存的 mouseDown 做 `performDrag`。
-- GUI（web/app.js）：窗口拖拽、双击缩放、窗口按钮统一走本通道；webkit 桥的 `windowDrag`/`windowZoom` 历史路径由此废弃。
+- **macOS 实现**（arch-unify C3，已交付）：壳起本地 HTTP 监听（自由端口，`native/sonicanvas-app.swift` 的 `ShellBridge`），spawn daemon 时经环境变量 `SONICANVAS_SHELL_URL` 注入自己的地址；daemon 据此置 `health.desktopShell=true` 并把 action 同步转发（~5s 超时）到壳、透传壳的响应状态与 JSON；壳侧动作映射为原生窗口操作（zoom 语义 = 标准窗口缩放），drag 用 `ShellWebView` 已缓存的 mouseDown 做 `performDrag`。壳 attach 到已存在的 daemon（复用模式）时不注入 env → 该 daemon `desktopShell:false`，窗口控制走原生红绿灯。
+- GUI（web/app.js）：窗口拖拽、双击缩放、窗口按钮统一走本通道（判定 `state.desktopShell`）；webkit 桥的 `windowDrag`/`windowZoom` 历史路径已删除（双侧 case 均已移除）；`#win-controls` 仅 `desktopShell && platform==="windows"` 显示，mac 壳用原生红绿灯。
 
 ### 6.2 mac 壳菜单/权限通道：WKWebView 消息桥 `sonicanvasShell`（**平台扩展：仅 macOS**）
 
@@ -210,12 +222,12 @@ GET data：
 ### 6.4 历史兼容
 
 - `window.__shellCommand(cmd)` 已由 app.js 定义；浏览器/无壳场景无调用方，daemon 无需处理。
-- macOS webkit 桥的 `pushUiState`/`windowDrag`/`windowZoom`：`windowDrag`/`windowZoom` 由 §6.1 统一通道取代；`uiState` 保留为 §6.2 菜单数据源。
+- macOS webkit 桥的 `uiState` 保留为 §6.2 菜单数据源；`windowDrag`/`windowZoom` 两个 case 已在
+  arch-unify C3 中从壳与网页双侧删除（窗口控制唯一入口是 §6.1）。
 
-## 附录：当前已知实现差异（对齐归 arch-unify C4/C6，本文以上为准）
+## 附录：当前已知实现差异（arch-unify C3/C4/C6 收敛后余量，本文以上为准）
 
-- 未知 `/api/**`：Windows 501 CAPABILITY_UNAVAILABLE；macOS 当前 404 `no route`。
-- health 字段：macOS 缺 instanceId/processId/platform/dataDirectory/logDirectory/desktopShell（§3.1）。
-- SSE：见 §4 平台差异（mac 独有 perms/plugin-status；win 独有 hardware 事件；hello 负载与 keepalive 差异）。
+- 未知 `/api/**`：Windows 501 CAPABILITY_UNAVAILABLE；macOS 404 `no route`（行为差异历史存在，跨平台 GUI 不依赖 501 语义）。
+- SSE：见 §4 平台差异（仅剩 mac 独有 perms/plugin-status 发布与 hello 超集键；词表/hardware 事件/初始 profiles 帧/keepalive/Cache-Control 已在 C6 收敛）。
 - 录音文件列表：Windows ≤100，macOS 当前截 20；定位端点 Windows `/api/record/reveal`，macOS 当前为 `/api/records/reveal`（复数）。
-- `GET /api/capabilities`、`GET /api/diagnostics`、`POST /api/compatibility/probe`：仅 Windows（macOS 补齐中，C4）。
+- `GET /api/diagnostics`、`POST /api/compatibility/probe`：仅 Windows（macOS 无对应，属平台诊断扩展）；`GET /api/capabilities` 已双平台（§3.46）。

@@ -37,6 +37,17 @@ use tokio::sync::{Notify, watch};
 
 const APP_VERSION: &str = "1.1.0-windows-preview.6";
 
+/// 平台标识(arch-unify C4):按实际构建/运行 OS 上报(cfg! 编译期常量),
+/// 不再恒报 "windows" —— 本 crate 在 macOS 上为一致性测试构建运行,
+/// health.platform 必须反映真实宿主(契约 §3.1)。
+fn platform_name() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "macos"
+    }
+}
+
 /// 桌面壳窗口控制器：GUI 经同源 HTTP 触发原生窗口动作（见 /api/shell/window）。
 /// 避开 Tauri 远程页面 IPC 限制 —— webview 加载的是 http:// 外部地址。
 pub type WindowController = Arc<dyn Fn(&str) + Send + Sync>;
@@ -180,7 +191,7 @@ async fn health(State(app): State<Arc<App>>) -> Response {
         "processId": std::process::id(),
         "version": 3,
         "appVersion": APP_VERSION,
-        "platform": "windows",
+        "platform": platform_name(),
         "dataDirectory": app.home.to_string_lossy(),
         "logDirectory": app.home.join("logs").to_string_lossy(),
         "hardware": app.native.ready(),
@@ -192,7 +203,7 @@ async fn health(State(app): State<Arc<App>>) -> Response {
 
 async fn capabilities(State(app): State<Arc<App>>) -> Response {
     ok(json!({
-        "platform": "windows",
+        "platform": platform_name(),
         "configVersion": 4,
         "graphEditing": true,
         "profileExchange": true,
@@ -391,7 +402,10 @@ async fn events(State(app): State<Arc<App>>) -> Response {
     let routing = app.routing.clone();
     let mut rx = hub.subscribe();
     let stream = async_stream::stream! {
-        yield Ok::<Event, Infallible>(Event::default().event("hello").data(r#"{"platform":"windows"}"#));
+        yield Ok::<Event, Infallible>(Event::default().event("hello").data(
+            // 平台标识与 health 一致(arch-unify C4:按实际 OS 上报)
+            serde_json::to_string(&json!({"platform": platform_name()})).unwrap_or_else(|_| "{}".into())
+        ));
         let initial = routing.snapshot();
         let mut seen = initial.get("revision").and_then(|v| v.as_i64()).unwrap_or(0);
         yield Ok(Event::default()

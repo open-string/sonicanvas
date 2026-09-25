@@ -365,11 +365,19 @@ async function loadAll() {
   startPermsWatch();
   state.vdevices = vdevices || { driver: false, devices: [] };
   state.appVersion = health?.appVersion || null;
-  state.platform = health?.platform;
+  // 平台判定(arch-unify C4):daemon 上报为准,UA 嗅探仅作 health 缺失时的回退
+  // (回退逻辑与 i18n.js 的默认探测一致;上报值同步给 i18n 文案门控)
+  state.platform = health?.platform || (/Windows/.test(navigator.userAgent) ? 'windows' : 'macos');
   state.dataDirectory = health?.dataDirectory;
   state.logDirectory = health?.logDirectory;
   state.desktopShell = health?.desktopShell === true; // 无边框壳：顶栏即标题栏
   document.body.classList.toggle('desktop-shell', state.desktopShell);
+  // app-shell 标记(红绿灯留位 CSS):mac 壳(桥在场)或非 Windows 桌面壳(原生红绿灯)
+  // 时挂;Windows 壳用 #win-controls,不需要标题栏留位。boot() 里桥探测已挂过一次,
+  // 这里补 health 路径(mac 壳经 daemon 转发时桥仍在,重挂幂等)。
+  if (window.webkit?.messageHandlers?.sonicanvasShell || (state.desktopShell && state.platform !== 'windows')) {
+    document.documentElement.classList.add('app-shell');
+  }
   renderWinControls();
   setPlatform(state.platform);
   applyLang();
@@ -1159,22 +1167,25 @@ function renderTopbar() {
   renderWinControls();
 }
 
-/* ---------------- 桌面壳窗口控制（desktopShell 模式）----------------
- * 无边框窗口下顶栏即标题栏：窗口按钮走守护进程同源 HTTP
- * （/api/shell/window → 壳进程原生调用），浏览器模式全部隐藏。 */
+/* ---------------- 桌面壳窗口控制（desktopShell 模式,平台无关统一通道）----------------
+ * 无边框窗口下顶栏即标题栏:窗口按钮 / 拖拽 / 双击缩放统一走守护进程同源 HTTP
+ * （POST /api/shell/window → 壳进程原生调用,arch-unify C3;原 mac webkit 桥的
+ * windowDrag/windowZoom 路径已废弃）,浏览器模式全部隐藏。mac 壳用原生红绿灯,
+ * 仅 Windows 壳显示 #win-controls 按钮组。 */
 let winControlsBound = false;
 function renderWinControls() {
   const box = $('#win-controls');
   if (!box) return;
-  box.hidden = !state.desktopShell;
+  box.hidden = !(state.desktopShell && state.platform === 'windows');
   if (!state.desktopShell || winControlsBound) return;
   winControlsBound = true;
   const send = (action) => api('POST', '/api/shell/window', { action }).catch(() => {});
   $('#win-min').addEventListener('click', () => send('minimize'));
   $('#win-max').addEventListener('click', () => send('maximize-toggle'));
   $('#win-close').addEventListener('click', () => send('close'));
-  // 拖拽/双击最大化：命中在顶栏非交互区才生效（与画布空白守卫同思路）
-  const interactive = 'button, input, select, textarea, a, [data-action], [role="toolbar"], .pc-btn, .sync-dot, .conn-off';
+  // 拖拽/双击最大化：命中在顶栏非交互区才生效（与画布空白守卫同思路;选择器合并
+  // 原 win 路径与原 webkit 桥路径两套守卫,label 等表单控件不触发窗口操作）
+  const interactive = 'button, input, select, textarea, label, a, [data-action], [role="toolbar"], .pc-btn, .sync-dot, .conn-off';
   const bar = $('#topbar');
   bar.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.target.closest(interactive)) return;
@@ -6103,7 +6114,9 @@ async function boot() {
   applyLang();
   applyTheme();
   // 统一标题栏（Sonicanvas.app 壳内）：壳已 fullSizeContentView + 透明标题栏，网页 topbar 即工具栏。
-  // 探测壳消息桥 → 打 app-shell 标记（CSS 留红绿灯位/禁换行）；空白处按下 = 拖动移窗，双击 = 缩放。
+  // 探测壳消息桥 → 打 app-shell 标记（CSS 留红绿灯位/禁换行）。窗口拖拽/双击缩放已统一走
+  // POST /api/shell/window（renderWinControls,desktopShell 驱动,arch-unify C3）,
+  // 桥只保留 uiState（菜单数据源）与 requestTapPermission（TCC 归责）两个 mac 壳专属用途。
   const shell = window.webkit?.messageHandlers?.sonicanvasShell;
   // 命令入口无条件暴露（壳内 WKWebView evaluateJavaScript 调用；浏览器模式无人触发，
   // gui-test 借它直接驱动 handleShellCommand 断言菜单命令行为）
@@ -6111,13 +6124,6 @@ async function boot() {
   if (shell) {
     document.documentElement.classList.add('app-shell');
     window.__SONICANVAS_APP_SHELL__ = true;
-    const blank = (e) => !e.target.closest?.('button, .pc-btn, input, select, textarea, label, [data-action], [role="toolbar"]');
-    $('#topbar')?.addEventListener('pointerdown', (e) => {
-      if (e.isPrimary && e.button === 0 && blank(e)) shell.postMessage({ cmd: 'windowDrag' });
-    });
-    $('#topbar')?.addEventListener('dblclick', (e) => {
-      if (blank(e)) shell.postMessage({ cmd: 'windowZoom' });
-    });
   }
   saveSettings(); // 应用 no-meters class 等初始状态
   try {
