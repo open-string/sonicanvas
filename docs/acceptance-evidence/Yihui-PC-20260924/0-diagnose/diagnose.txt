@@ -1,0 +1,1 @@
+{"architecture":"x64","audioObserved":false,"build":26200,"feature":"processLoopback","hresult":"0x00000000","major":10,"minimumBuild":19045,"minor":0,"platform":"windows","processLoopbackRequiresProbe":true,"state":"supported","supportedBaseline":true,"versionKnown":true}

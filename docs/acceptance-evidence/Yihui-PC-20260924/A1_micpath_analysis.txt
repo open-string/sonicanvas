@@ -1,0 +1,11 @@
+format: {'channels': 2, 'rate': 48000, 'sampwidth': 2, 'frames': 481440, 'seconds': 10.03}
+t= 0s  amp@440=7e-05     dB=-83.0
+t= 1s  amp@440=4e-05     dB=-87.1
+t= 2s  amp@440=4e-05     dB=-88.2
+t= 3s  amp@440=4e-05     dB=-88.7
+t= 4s  amp@440=3e-05     dB=-89.2
+t= 5s  amp@440=3e-05     dB=-89.5
+t= 6s  amp@440=4e-05     dB=-89.1
+t= 7s  amp@440=4e-05     dB=-88.9
+t= 8s  amp@440=3e-05     dB=-89.4
+t= 9s  amp@440=4e-05     dB=-88.3

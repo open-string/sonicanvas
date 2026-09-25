@@ -1,0 +1,7 @@
+应用1 pid: 7476 守护已确认
+app node: nd_42fbc5d954
+  event: nd_42fbc5d954: application exited; waiting for its audio session to return
+  event: nd_9a4b4c92c7: application exited; waiting for its audio session to return
+应用2 pid: 12600
+--- 重启后事件 ---
+节点当前 pid: None state: None {"error": null, "attention": null}

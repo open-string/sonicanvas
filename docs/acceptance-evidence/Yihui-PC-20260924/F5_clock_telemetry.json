@@ -1,0 +1,333 @@
+{
+ "appTakeover": {
+  "cardUid": null,
+  "leases": []
+ },
+ "hardware": {
+  "active": true,
+  "available": true,
+  "error": null,
+  "lateQuanta": 0,
+  "platform": "windows",
+  "processId": 17236,
+  "rate": 48,
+  "ready": true,
+  "sourceErrors": {
+   "nd_9a4b4c92c7": "application has no accessible audio session; start playback and retry"
+  },
+  "started": true,
+  "version": 1
+ },
+ "hello": {
+  "audioGraph": true,
+  "name": "sc-audio-win",
+  "operatingSystem": {
+   "architecture": "x64",
+   "build": 26200,
+   "major": 10,
+   "minimumBuild": 19045,
+   "minor": 0,
+   "platform": "windows",
+   "processLoopbackRequiresProbe": true,
+   "supportedBaseline": true,
+   "versionKnown": true
+  },
+  "ownedCableSupport": true,
+  "platform": "windows",
+  "processLoopback": true,
+  "protocol": 1,
+  "quantum": 480,
+  "rate": 48000
+ },
+ "native": {
+  "active": true,
+  "completed": [],
+  "lateQuanta": 0,
+  "levels": {
+   "prf_b15cb16c80": {
+    "nodes": {
+     "nd_3751693c5e": {
+      "in": 0.03497789427638054,
+      "inCh": [
+       0.03497789427638054,
+       0.03497789427638054
+      ],
+      "out": 0.03497789427638054,
+      "outCh": [
+       0.03497789427638054,
+       0.03497789427638054
+      ]
+     },
+     "nd_378bdaaa51": {
+      "in": 1.068850040435791,
+      "inCh": [
+       1.068850040435791,
+       1.068850040435791
+      ],
+      "out": 0.0,
+      "outCh": [
+       0.0,
+       0.0
+      ]
+     },
+     "nd_3e8a46a307": {
+      "in": 0.5313320159912109,
+      "inCh": [
+       0.5313320159912109,
+       0.5313320159912109
+      ],
+      "out": 0.5313320159912109,
+      "outCh": [
+       0.5313320159912109,
+       0.5313320159912109
+      ]
+     },
+     "nd_54b969c70b": {
+      "in": 0.0009884065948426723,
+      "inCh": [
+       0.0007669167825952172,
+       0.0009884065948426723
+      ],
+      "out": 0.0009884065948426723,
+      "outCh": [
+       0.0007669167825952172,
+       0.0009884065948426723
+      ]
+     },
+     "nd_9a4b4c92c7": {
+      "in": 0.0,
+      "inCh": [
+       0.0,
+       0.0
+      ],
+      "out": 0.0,
+      "outCh": [
+       0.0,
+       0.0
+      ]
+     },
+     "nd_9d5687f42e": {
+      "in": 1.0758380889892578,
+      "inCh": [
+       1.0758380889892578,
+       0.03497789427638054
+      ],
+      "out": 0.4389193952083587,
+      "outCh": [
+       0.4389193952083587,
+       0.016366878524422646
+      ]
+     },
+     "nd_a2556cd1b2": {
+      "in": 0.5314838290214539,
+      "inCh": [
+       0.5314838290214539,
+       0.5314838290214539
+      ],
+      "out": 0.5314838290214539,
+      "outCh": [
+       0.5314838290214539,
+       0.5314838290214539
+      ]
+     },
+     "nd_a6813eeaa0": {
+      "in": 0.0,
+      "inCh": [
+       0.0,
+       0.0
+      ],
+      "out": 0.0,
+      "outCh": [
+       0.0,
+       0.0
+      ]
+     },
+     "nd_abec1bb873": {
+      "in": 1.068850040435791,
+      "inCh": [
+       1.068850040435791,
+       1.068850040435791
+      ],
+      "out": 1.068850040435791,
+      "outCh": [
+       1.068850040435791,
+       1.068850040435791
+      ]
+     },
+     "nd_be6f78d168": {
+      "in": 1.068850040435791,
+      "inCh": [
+       1.068850040435791,
+       1.068850040435791
+      ],
+      "out": 0.0,
+      "outCh": [
+       0.0,
+       0.0
+      ]
+     },
+     "nd_f3d5a1702e": {
+      "in": 0.0,
+      "inCh": [
+       0.0,
+       0.0
+      ],
+      "out": 0.0,
+      "outCh": [
+       0.0,
+       0.0
+      ]
+     },
+     "nd_f814640cf7": {
+      "in": 0.0,
+      "inCh": [
+       0.0,
+       0.0
+      ],
+      "out": 0.0,
+      "outCh": [
+       0.0,
+       0.0
+      ]
+     },
+     "nd_fce185a6d8": {
+      "in": 1.0629676580429075,
+      "inCh": [
+       0.0,
+       0.03497789427638054,
+       1.0629676580429075
+      ],
+      "out": 1.068850040435791,
+      "outCh": [
+       1.068850040435791
+      ]
+     }
+    }
+   }
+  },
+  "quanta": 47958,
+  "recordings": [
+   {
+    "channels": 2,
+    "complete": false,
+    "error": "",
+    "file": "C:\\Users\\Yihui\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-152538-171906c1.wav",
+    "files": [
+     "C:\\Users\\Yihui\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-152538-171906c1.wav"
+    ],
+    "frames": 21223200,
+    "ms": 442150,
+    "nodeId": "nd_be6f78d168",
+    "rate": 48000
+   }
+  ],
+  "sourceErrors": {
+   "nd_9a4b4c92c7": "application has no accessible audio session; start playback and retry"
+  },
+  "streams": {
+   "nd_378bdaaa51": {
+    "render": {
+     "bufferedFrames": 1679,
+     "clockCorrectionPpm": -3.823734843212388,
+     "clockRecoveries": 0,
+     "discontinuities": 0,
+     "error": "",
+     "frames": 23047680,
+     "overflows": 0,
+     "running": true,
+     "underruns": 0
+    }
+   },
+   "nd_3e8a46a307": {
+    "capture": {
+     "bufferedFrames": 1394,
+     "clockCorrectionPpm": -13.014456238162188,
+     "clockRecoveries": 0,
+     "discontinuities": 1,
+     "error": "",
+     "frames": 23040480,
+     "overflows": 15840,
+     "running": true,
+     "underruns": 0
+    }
+   },
+   "nd_54b969c70b": {
+    "capture": {
+     "bufferedFrames": 1680,
+     "clockCorrectionPpm": -0.18288713388495187,
+     "clockRecoveries": 0,
+     "discontinuities": 1,
+     "error": "",
+     "frames": 23059680,
+     "overflows": 35040,
+     "running": true,
+     "underruns": 0
+    }
+   },
+   "nd_a2556cd1b2": {
+    "capture": {
+     "bufferedFrames": 1394,
+     "clockCorrectionPpm": -13.041416682639314,
+     "clockRecoveries": 0,
+     "discontinuities": 1,
+     "error": "",
+     "frames": 23022720,
+     "overflows": 0,
+     "running": true,
+     "underruns": 0
+    },
+    "render": {
+     "bufferedFrames": 1675,
+     "clockCorrectionPpm": -20.41361281099333,
+     "clockRecoveries": 0,
+     "discontinuities": 0,
+     "error": "",
+     "frames": 23019840,
+     "overflows": 0,
+     "running": true,
+     "underruns": 0
+    }
+   },
+   "nd_a6813eeaa0": {
+    "capture": {
+     "bufferedFrames": 1200,
+     "clockCorrectionPpm": 0.00010899811324354454,
+     "clockRecoveries": 0,
+     "discontinuities": 0,
+     "error": "",
+     "frames": 23033760,
+     "overflows": 9600,
+     "running": true,
+     "underruns": 0
+    }
+   },
+   "nd_abec1bb873": {
+    "render": {
+     "bufferedFrames": 1675,
+     "clockCorrectionPpm": -20.41307469522059,
+     "clockRecoveries": 0,
+     "discontinuities": 0,
+     "error": "",
+     "frames": 23026560,
+     "overflows": 0,
+     "running": true,
+     "underruns": 0
+    }
+   },
+   "nd_f814640cf7": {
+    "capture": {
+     "bufferedFrames": 1642,
+     "clockCorrectionPpm": 134.55667151749617,
+     "clockRecoveries": 0,
+     "discontinuities": 0,
+     "error": "",
+     "frames": 22744800,
+     "overflows": 0,
+     "running": true,
+     "underruns": 0
+    }
+   }
+  }
+ },
+ "stderr": ""
+}

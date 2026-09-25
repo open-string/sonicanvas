@@ -1,0 +1,1 @@
+PASS Windows lv2 DLL: scan, thread contracts, MIDI synthesis/off/panic, gain, 37-frame latency metadata, state restore, native HWND editor and GUI parameter edits

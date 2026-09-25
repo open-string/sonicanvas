@@ -1,0 +1,38 @@
+{
+  "passed": true,
+  "nativeSha256": "511a26eb3c4dcd3124134be81440e9f4eb7b7a02b2e913ebb92340cc3f2c1f4b",
+  "driverInstalledByTest": false,
+  "probe": {
+    "architecture": "x64",
+    "audioObserved": false,
+    "build": 26200,
+    "feature": "processLoopback",
+    "hresult": "0x00000000",
+    "major": 10,
+    "minimumBuild": 19045,
+    "minor": 0,
+    "platform": "windows",
+    "processLoopbackRequiresProbe": true,
+    "state": "supported",
+    "supportedBaseline": true,
+    "versionKnown": true
+  },
+  "capture": {
+    "ok": true,
+    "data": {
+      "file": "C:\\Users\\Yihui\\lab\\wavway\\docs\\acceptance-evidence\\Yihui-PC-20260924\\A4\\application.wav",
+      "frames": 239040,
+      "packets": 498,
+      "silentFrames": 0,
+      "discontinuities": 0,
+      "timestampErrors": 0,
+      "rate": 48000,
+      "channels": 2,
+      "cancelled": false,
+      "state": "captured"
+    }
+  },
+  "wantedAmplitude": 0.029980278311755874,
+  "unrelatedAmplitude": 1.2520812974721175e-08,
+  "frames": 192000
+}

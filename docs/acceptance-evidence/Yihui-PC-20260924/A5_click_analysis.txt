@@ -1,0 +1,18 @@
+全文件最大跳变（每秒窗）:
+  t= 0s maxjump=7411 (-12.9 dBFS)
+  t= 8s maxjump=1745 (-25.5 dBFS)
+  t=12s maxjump=1358 (-27.7 dBFS)
+  t= 7s maxjump=944 (-30.8 dBFS)
+  t= 6s maxjump=944 (-30.8 dBFS)
+  t= 5s maxjump=944 (-30.8 dBFS)
+
+各参数事件 ±100ms 最大跳变:
+前 10 个样本: [7908, 8018, 8101, 8158, 8187, 8190, 8165, 8113, 8034, 7929]
+样方 440Hz amp0.25 理论最大斜率 ≈ 472
+
+各参数事件 ±100ms 最大跳变:
+  t= 4s freq 440->880          maxjump=944 (-30.8 dBFS)
+  t= 8s amp 0.25->0.10         maxjump=1745 (-25.5 dBFS)
+  t=12s lowpass 20000->500     maxjump=1358 (-27.7 dBFS)
+  t=16s vol 1->0.4             maxjump=138 (-47.5 dBFS)
+  t=20s highpass 300           maxjump=455 (-37.1 dBFS)
