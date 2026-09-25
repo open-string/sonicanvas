@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Sonicanvas",
+  "version": "1.1.0",
+  "identifier": "com.sonicanvas.app",
+  "build": {
+    "frontendDist": "./ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    },
+    "withGlobalTauri": false
+  },
+  "bundle": {
+    "active": false,
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}
