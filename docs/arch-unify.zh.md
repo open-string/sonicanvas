@@ -162,3 +162,31 @@ Tauri 在 macOS 技术可行但无必要）；统一收敛在**架构与 API 层
   SSE `Cache-Control: no-store`、hello `{"ok":true,"platform":"macos"}`、初始 profiles 帧
   带 revision；结束后 SIGTERM 清理无残留。
 
+
+## 五、D 系列：残余差异收敛方案（less but better，2026-09-25）
+
+C1–C6 后契约附录余量七项。处置原则（差异分类学，写入契约总则）：
+
+- **R1 平台语义**（TCC / 驱动 / 壳机制 / 音频栈）→ 保留，契约「平台扩展」标注；
+- **R2 单侧能力**（另一侧无此概念）→ capabilities 声明 + web 按能力降级，**不复制实现**；
+- **R3 其余一切** → 必须收敛；收敛方向 = 删分支 / 统一常数，**禁止兼容垫片与别名**；
+- **R4** 每项收敛必须落入 conformance 断言，防复发。
+
+逐项裁决（已实测核查，含一处对附录自身的勘误）：
+
+| # | 差异 | 裁决 | 动作 |
+|---|---|---|---|
+| D1 | 未知 `/api/**`：win 501 CAPABILITY_UNAVAILABLE vs mac 404 | **收敛（净删码）** | win 删除迁移期遗留的 501 兜底（"not implemented in this build" 信号已过时，web 也不消费 501 语义），两侧统一 404 + mac 现行错误体；conformance 断言未知路径 → 404 `ok:false` |
+| D2 | `/api/record/files`：mac 截 20 vs win ≤100 | **收敛（常数）** | mac `prefix(20)`→`prefix(100)`，契约定 100 |
+| D3 | reveal 路径「复数 vs 单数」 | **勘误（非差异）** | 两侧实现与 web 调用同为 `/api/record/reveal`；附录/§1 表中「macOS 复数」为错记，删除 |
+| D4 | diagnostics/compatibility 仅 win | **保留（R2）** | web 零调用（win 原生帮助菜单专用）；mac 无驱动诊断需求，复制为负收益 |
+| D5 | `GET /api/permissions` win 占位 | **保留（R1）** | win 无 TCC 概念，占位是 GUI 形状兼容的最小实现；契约措辞改为「返回平台可用的权限状态」 |
+| D6 | mac-only：tone / audio/tap / icon-cache / permissions/request | **保留（R1/R2）** | Process Tap、AU 图标缓存、TCC 请求各有 mac 专属语义，已在契约标注 |
+| D7 | win-only：pick-result 壳中转 | **保留（R1）** | §6.3 设计如此；mac 走 daemon 原生对话框 |
+| — | SSE 残余（perms/plugin-status 仅 mac；hello 含 ok 超集键） | **保留（R1）** | web 空等无害，契约 §4 已注 |
+
+执行量：代码 2 处（win 删兜底约 10 行、mac 改 1 常数）+ 契约勘误 3 处 + conformance 新增
+2 组断言（未知路由 404、reveal 非法 file 400）+ 全门禁复跑。预计半小时级。
+
+净效果：代码净删、1 处事实勘误、5 项从「悬而未决」变为「有规则的保留」——less but better：
+差异收敛的终点不是两侧完全相同，而是**每条差异都有存在理由且被测试锁定**。
