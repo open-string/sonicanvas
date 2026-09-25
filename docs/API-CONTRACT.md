@@ -21,6 +21,7 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 - **Origin 校验**（有 Origin 头才查）：必须同源 `http://{host}:{port}`，否则 403 `invalid Origin`。EventSource 会带 Origin，同源放行。
 - 所有响应加 `X-Content-Type-Options: nosniff`、`Cache-Control: no-store`、`X-Frame-Options: DENY`。
 - 成功信封：200（创建类 POST 201），`{"ok":true,"data":<payload>}`。GUI 拆包：取 `data`，`ok===false` 抛 error。
+- **差异分类学（arch-unify D 系列）**：实现差异只允许两类存在——R1 平台语义（TCC/驱动/壳/音频栈，契约以「平台扩展」标注）与 R2 单侧能力（另一侧无此概念，经 capabilities 声明、GUI 按能力降级，**不复制实现**）；其余（R3）必须收敛，收敛方向是删分支/统一常数，禁止兼容垫片与别名；每项收敛（R4）须落入 tests/conformance 断言。
 - 错误信封：`{"ok":false,"error":"<msg>"}`。错误映射：消息含 `not found`（区分大小写）→404，否则 400。未知 `/api/**` 路径 → 501 `{"ok":false,"error":"<平台名> {path} is not implemented in this build","code":"CAPABILITY_UNAVAILABLE"}`（错误文案含平台标识，如 `Windows {path} is not implemented in this build`）。
 - 静态文件：`GET /{path}` 服务 web 根目录（空→index.html），防目录穿越，不存在 404。MIME：.html text/html、.js text/javascript、.css text/css、.svg image/svg+xml、.png image/png、.json application/json、.ico image/x-icon、其余 application/octet-stream。
 - JSON 字段名区分大小写，全部按本文拼写（camelCase）。
@@ -64,7 +65,7 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 | POST /api/compatibility/probe | | **平台扩展：仅 Windows** 核 core.compatibility |
 | GET /api/system-audio | 是 | {"active":bool}（激活 profile 含 kind=system 节点） |
 | POST /api/system-audio | | {action:on|off,profileId?}；on→自动建 system+recorder(2ch)+2 边并激活；data {active:true,mode:"process-loopback-exclude-self"}（mode 值为 Windows 进程环回语义；macOS 侧为原声接管/tap，措辞见实现） |
-| GET /api/permissions | 是 | Windows 恒 {"available":false,"platform":"windows","mic":"unknown","audioCapture":"notRequired"}（stub）；**平台扩展：仅 macOS** 返回真实 TCC 权限状态（perms.status()） |
+| GET /api/permissions | 是 | 返回**平台可用的权限状态**（R1）：macOS 为真实 TCC 状态（perms.status()）；Windows 无 TCC 概念，恒 {"available":false,"platform":…,"mic":"unknown","audioCapture":"notRequired"} 占位（GUI 据此显示隐私设置指引而非状态） |
 | POST /api/permissions/request | | **平台扩展：仅 macOS** {kind}→发起 TCC 权限请求（mic/audioCapture）；Windows 无对应（无 TCC） |
 | POST /api/permissions/open-settings | | 打开系统麦克风隐私设置页→{"opened":true}（Windows：ShellExecute ms-settings:privacy-microphone；macOS：系统设置对应面板，支持 {kind}） |
 | GET /api/vdevices | 是 | **平台扩展：仅 Windows** 外部线材模式 §3.35 |
@@ -72,8 +73,8 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 | GET /api/record/status | 是 | 核 status.recordings 数组 [{nodeId,file,ms,error?}] |
 | POST /api/record/start | | {nodeId}→同步图→核 record.start{nodeId,file:<home>/recordings/sonicanvas-<ts>-<rand>.wav} |
 | POST /api/record/stop | | {nodeId}→核 record.stop→data {"wav":<核结果>}（GUI 读 wav.error/wav.file） |
-| GET /api/record/files | | [{file,name,size,mtime}] 新→旧≤100（macOS 当前截 20） |
-| POST /api/record/reveal | | {file}→校验目录/.wav/存在→在系统文件管理器定位（Windows：explorer /select；macOS：`open -R`，路径为 `/api/records/reveal`，收敛见附录） |
+| GET /api/record/files | | [{file,name,size,mtime}] 新→旧≤100（D2 收敛：macOS 原截 20） |
+| POST /api/record/reveal | | {file}→校验目录/.wav/存在→在系统文件管理器定位（Windows：explorer /select；macOS：`open -R`）；非法路径或不存在的文件一律 **400**（参数错误，两侧同语义，D3 收敛） |
 | GET /api/plugins | 是(后台) | §3.44；扫描经各平台核/宿主（Windows：sc-audio-win plugin-probe） |
 | POST .../plugin-retry | | 核 plugin.retry{nodeId,parameters} |
 | POST .../plugin-gui | | 激活 profile 才可用(400 "plugin editor requires the active profile")；核 plugin.gui{nodeId,open}→SSE ambient {kind:"plugin-gui",nodeId,open} |
@@ -85,7 +86,7 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 | POST /api/apps/pick | | 双平台同路径：弹原生应用选择；见 §6.3 |
 | POST /api/shell/window | | 窗口控制统一通道 §6.1 {action} |
 | POST /api/shell/shutdown | | 头 X-Sonicanvas-Shell:<token> 校验（无 env 或不匹配→403）；优雅退出，data {"stopping":true} |
-| 其余 /api/** | | 501 CAPABILITY_UNAVAILABLE |
+| 其余 /api/** | | 未知路由一律 404 `{"ok":false,"error":"no route: <METHOD> <path>"}`（D1 收敛，两侧同形）；**已注册但该平台未实现**的能力桩保留 501 CAPABILITY_UNAVAILABLE（如 Windows 的 plugin-replace） |
 
 （/api/shell/power、driver/status、driver/repair：无壳场景可直接 501；compatibility/probe 保留。）
 
@@ -225,9 +226,14 @@ GET data 公共形状（键集两侧一致，值按平台真实能力）：
 - macOS webkit 桥的 `uiState` 保留为 §6.2 菜单数据源；`windowDrag`/`windowZoom` 两个 case 已在
   arch-unify C3 中从壳与网页双侧删除（窗口控制唯一入口是 §6.1）。
 
-## 附录：当前已知实现差异（arch-unify C3/C4/C6 收敛后余量，本文以上为准）
+## 附录：合法实现差异清单（D 系列收敛后，均带存在理由标签）
 
-- 未知 `/api/**`：Windows 501 CAPABILITY_UNAVAILABLE；macOS 404 `no route`（行为差异历史存在，跨平台 GUI 不依赖 501 语义）。
-- SSE：见 §4 平台差异（仅剩 mac 独有 perms/plugin-status 发布与 hello 超集键；词表/hardware 事件/初始 profiles 帧/keepalive/Cache-Control 已在 C6 收敛）。
-- 录音文件列表：Windows ≤100，macOS 当前截 20；定位端点 Windows `/api/record/reveal`，macOS 当前为 `/api/records/reveal`（复数）。
-- `GET /api/diagnostics`、`POST /api/compatibility/probe`：仅 Windows（macOS 无对应，属平台诊断扩展）；`GET /api/capabilities` 已双平台（§3.46）。
+以下差异经 arch-unify D 系列（docs/arch-unify.zh.md §五）裁决为**允许存在**，标签即存在理由：
+
+- 【R1】`GET /api/permissions` 形状：Windows 无 TCC 概念，恒占位（§1 行内说明）。
+- 【R1】mac 独有端点：`POST /api/audio/tone`、`POST /api/audio/tap/:id`（Process Tap）、`{home}/icon-cache`、`POST /api/permissions/request`（TCC 请求）。
+- 【R1】Windows 独有：`POST /api/shell/pick-result`（壳中转文件对话框，§6.3）。
+- 【R2】`GET /api/diagnostics`、`POST /api/compatibility/probe`：仅 Windows（原生帮助菜单专用，GUI 零调用；macOS 无驱动诊断需求）。
+- 【R1】SSE 词表残余：perms/plugin-status 仅 macOS 发布（Windows 无对应概念，GUI 空等无害）；hello 载荷 macOS 为带 `ok:true` 的超集（§4 注）。
+
+已收敛销账：未知路由 404（D1）、record/files ≤100（D2）；「reveal 复数路径」为勘误——两侧实现与 GUI 调用本就同为 `/api/record/reveal`（D3）。

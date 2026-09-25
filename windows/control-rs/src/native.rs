@@ -285,7 +285,7 @@ impl NativeCore {
             || full.extension().map(|e| e != "wav").unwrap_or(true)
             || !full.is_file()
         {
-            return Err(ModelError("recording file not found".into()));
+            return Err(ModelError("recording file must be an existing .wav inside the recordings directory".into())); // 400:参数错误(路径非法或已过期),与 macOS 两段校验同为 400(arch-unify D3)
         }
         if std::fs::symlink_metadata(&full)
             .map(|m| m.file_type().is_symlink())

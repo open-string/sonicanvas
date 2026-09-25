@@ -875,7 +875,7 @@ public func routeRequest(_ c: inout RouteCtx, _ req: HttpRequest) -> HttpRespons
                                 "size": .int(Int64(st.st_size)), "mtime": .double(mtime * 1000)]))
         }
         out.sort { ($0["mtime"]?.doubleValue ?? 0) > ($1["mtime"]?.doubleValue ?? 0) }
-        return ok(.array(Array(out.prefix(20))))
+        return ok(.array(Array(out.prefix(100)))) // 上限 100 与 Windows/契约 §1 对齐（arch-unify D2）
     }
     if method == "POST", req.path == "/api/record/reveal" {
         let file = body?["file"]?.stringValue ?? ""

@@ -963,6 +963,24 @@ def check_export_import(res, c, pid):
     return payload if imported is not None else None
 
 
+def check_route_errors(res, c):
+    """D1/D3 收敛断言：未知 /api/** 统一 404 + failMessage 形状；reveal 非法 file 400。
+
+    错误体本身是断言对象 —— 用 request() 原样拿(status, payload)，不经 ok() 拆包。
+    """
+    for method, path in (("GET", "/api/__conformance_no_such__"), ("POST", "/api/__conformance_no_such__")):
+        status, body = c.request(method, path, {} if method == "POST" else None)
+        shape_ok = status == 404 and isinstance(body, dict) and body.get("ok") is False \
+            and "no route" in str(body.get("error", ""))
+        (res.pass_ if shape_ok else res.fail)(
+            "未知路由 %s → 404 + {ok:false,error:no route...}(D1)" % method,
+            "HTTP %d body=%r" % (status, body))
+    status, body = c.request("POST", "/api/record/reveal", {"file": "/tmp/__not_in_recordings__.wav"})
+    shape_ok = status == 400 and isinstance(body, dict) and body.get("ok") is False
+    (res.pass_ if shape_ok else res.fail)(
+        "reveal 非法 file → 400(D3 勘误后同路径两侧同语义)", "HTTP %d body=%r" % (status, body))
+
+
 # ---------------------------------------------------------------- 单 daemon 全套
 
 def run_suite(kind):
@@ -1017,6 +1035,9 @@ def run_suite(kind):
 
         # f. preferences
         check_preferences(res, c)
+
+        # f2. 未知路由 404 / reveal 非法参数 400(D1/D3 收敛断言)
+        check_route_errors(res, c)
 
         # g. SSE(在模型变更断言之前开流,顺带覆盖 preferences PUT 的 preferences 帧)
         check_sse(res, c, port)

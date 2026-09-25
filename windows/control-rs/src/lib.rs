@@ -13,7 +13,7 @@ mod store;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -964,8 +964,17 @@ async fn shell_shutdown(State(app): State<Arc<App>>, request: Request) -> Respon
     response
 }
 
-async fn api_unavailable(request: Request) -> Response {
-    unavailable(request.uri().path())
+async fn api_not_found(method: Method, uri: Uri) -> Response {
+    // 未知 /api/** 统一 404,错误体对齐 macOS(failMessage 形状);501 仅保留给
+    // 「已注册但该平台未实现」的能力桩(如 plugin_replace_unavailable)。
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({
+            "ok": false,
+            "error": format!("no route: {} {}", method.as_str(), uri.path()),
+        })),
+    )
+        .into_response()
 }
 
 fn not_found() -> Response {
@@ -1257,7 +1266,7 @@ fn build_router(state: Arc<App>, port: u16) -> Router {
         .route("/api/player/pick", post(player_pick))
         .route("/api/apps/pick", post(apps_pick))
         .route("/api/shell/pick-result", post(shell_pick_result))
-        .route("/api/{*rest}", any(api_unavailable))
+        .route("/api/{*rest}", any(api_not_found))
         .route("/", get(static_root))
         .route("/{*path}", get(static_path))
         .fallback(fallback_not_found)
