@@ -3613,12 +3613,12 @@ function renderTopbarMenu(el) {
       <button id="menu-zoom-level" title="${t('canvas.zoomReset')}">${Math.round(canvasZoom * 100)}%</button>
       <button id="menu-zoom-in" title="${t('canvas.zoomIn')}" aria-label="${t('canvas.zoomIn')}">+</button>
     </div>
-    <button class="tm-item" data-menu="fit">${tiny(ICON.fit, 14)}<span>${t('canvas.fit')}</span></button>
-    <button class="tm-item" data-menu="arrange">${tiny(ICON.layout, 14)}<span>${t('canvas.arrange')}</span></button>
+    <button id="menu-zoom-fit" class="tm-item" data-menu="fit">${tiny(ICON.fit, 14)}<span>${t('canvas.fit')}</span></button>
+    <button id="menu-arrange" class="tm-item" data-menu="arrange">${tiny(ICON.layout, 14)}<span>${t('canvas.arrange')}</span></button>
     <div class="tm-sep"></div>
-    <button class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
+    <button id="menu-shortcuts" class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
     <div class="tm-sep"></div>
-    <button class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
+    <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
   const zoom = (dz) => {
     setZoom(canvasZoom + dz);
     $('#menu-zoom-level', el).textContent = `${Math.round(canvasZoom * 100)}%`;

@@ -1138,9 +1138,11 @@ await page.keyboard.press('Escape');
     });
     ok('[缩放] 放大后左上角内容仍可滚动到达', Math.abs(reach.dx) < 2 && Math.abs(reach.dy) < 2,
       `dx=${reach.dx.toFixed(1)} dy=${reach.dy.toFixed(1)}（原点错在中心时为大负值）`);
-    await menuClick('#menu-zoom-level'); // 复位 100%，不影响后续用例
+    await menuClick('#menu-zoom-level'); // 复位 100%
     await page.waitForTimeout(200);
   }
+  await page.keyboard.press('Escape'); // 缩放行设计为不关菜单 —— 显式关掉，别挡住后续点击
+  await page.waitForTimeout(200);
 
 // v4 批：undo/redo 按钮（左下工具条）+ 胶囊同步点 + 色弱冗余编码（系统流恒粗 1px 圆头）
 ok('[编辑] 撤销/重做按钮', (await page.locator('#undo-btn').count()) === 1 && (await page.locator('#redo-btn').count()) === 1);
@@ -1618,19 +1620,27 @@ await openWith({ lang: 'zh', theme: 'dark' });
   await page.waitForTimeout(400);
   await page.click('#topbar-menu-btn'); // fit 行会关菜单：重开读取倍率标签
   await page.waitForTimeout(250);
-  const fit = await page.evaluate(() => {
-    const label = document.querySelector('#menu-zoom-level')?.textContent.trim() ?? '';
-    const tf = document.querySelector('#field').style.transform;
-    const z = tf ? parseFloat(tf.replace('scale(', '')) : 1;
-    const sc = document.querySelector('#canvas-scroll').getBoundingClientRect();
-    const out = [...document.querySelectorAll('.card, .pnode')].filter((el) => {
-      const r = el.getBoundingClientRect();
-      return r.left < sc.left - 6 || r.right > sc.right + 6 || r.top < sc.top - 6 || r.bottom > sc.bottom + 6;
-    }).length;
-    return { label, z, out };
-  });
+  // fit 是异步动画：节点有时在判定瞬间仍压视口边（历史闪烁）—— 短轮询等它稳定
+  let fit = null;
+  for (let i = 0; i < 6; i++) {
+    fit = await page.evaluate(() => {
+      const label = document.querySelector('#menu-zoom-level')?.textContent.trim() ?? '';
+      const tf = document.querySelector('#field').style.transform;
+      const z = tf ? parseFloat(tf.replace('scale(', '')) : 1;
+      const sc = document.querySelector('#canvas-scroll').getBoundingClientRect();
+      const out = [...document.querySelectorAll('.card, .pnode')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left < sc.left - 6 || r.right > sc.right + 6 || r.top < sc.top - 6 || r.bottom > sc.bottom + 6;
+      }).length;
+      return { label, z, out };
+    });
+    if (fit.label === `${Math.round(fit.z * 100)}%` && fit.out === 0) break;
+    await page.waitForTimeout(250);
+  }
   ok('[适配] ⌘1/按钮：标签与倍率一致且节点全部入视口', fit.label === `${Math.round(fit.z * 100)}%` && fit.out === 0, JSON.stringify(fit));
-  await page.click('#topbar-menu-btn'); // 关菜单（toggle）
+  await page.click('#menu-zoom-level'); // 复位 100%：fit 落到 ≤0.65 会进 zoom-compact 藏细节行，后续用例看不见
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Escape'); // 关菜单（层 z-60 盖住 ⋮，Playwright 点不到按钮；Esc 等效）
 
   // 8) 快捷键速查：? 打开、Esc 关闭
   await page.keyboard.press('?');

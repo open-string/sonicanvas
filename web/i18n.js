@@ -578,6 +578,12 @@ const zh = {
   'shortcuts.addSel': '加选 / 减选节点或连线',
   'shortcuts.marquee': '空白处框选多项',
   'shortcuts.rename': '双击节点标题重命名',
+
+  /* 以下键的 Windows 文案由文件末尾 windowsText 覆盖层提供；基础词典补齐后，
+     无关平台的路径（如 macOS 文件选择超时）不会漏字回退成 key 本身 */
+  'player.pickTimeout': '文件选择已超时，请重新打开',
+  'windows.pluginsPending': '此 Windows 预览版暂未开放第三方插件；上方内置音源、处理器和 Block 可用。',
+  'windows.permissionHint': '应用声音使用 Windows 回环捕获。麦克风如无信号，请在隐私设置中允许桌面应用访问麦克风。',
 };
 
 const en = {
@@ -1155,6 +1161,10 @@ const en = {
   'shortcuts.addSel': 'Add / remove from selection',
   'shortcuts.marquee': 'Marquee-select on empty canvas',
   'shortcuts.rename': 'Double-click a title to rename',
+
+  'player.pickTimeout': 'File selection timed out; open it again',
+  'windows.pluginsPending': 'Third-party plugins are not available in this Windows preview. Built-in processors, sources and Blocks are available above.',
+  'windows.permissionHint': 'App audio uses Windows loopback capture. For microphone access, allow desktop apps in Windows privacy settings.',
 };
 
 const DICTS = { zh, en };
