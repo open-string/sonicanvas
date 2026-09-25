@@ -1,7 +1,7 @@
 # sonicanvasd-rs —— Rust 版 Windows 控制面守护进程
 
 用 Rust 重写的 Windows 控制面（替代 `windows/control` 的 C# 实现），与现有 Web GUI、
-C++ 原生音频核（`sc-audio-win.exe`）协同工作。行为契约见 [API-CONTRACT.md](API-CONTRACT.md)。
+C++ 原生音频核（`sc-audio-win.exe`）协同工作。行为契约见 [docs/API-CONTRACT.md](../../docs/API-CONTRACT.md)（仓库级跨平台真源；本目录 API-CONTRACT.md 仅为历史指针）。
 
 ## 与 C# 版的差异（设计决定）
 

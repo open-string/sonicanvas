@@ -14,7 +14,7 @@ Windows 栈为全 Rust：控制面守护进程与桌面壳由 Rust 实现（替�
 | 桌面壳 | `shell-rs/` | Tauri 2：同进程内嵌守护进程 + WebView2 窗口；无边框（标题栏与 Web 顶栏融合）、无原生菜单栏 |
 | 原生音频核 | `audio/` + `include/` | C++（MSVC 或 MinGW）；JSON 行协议见 `audio/core_protocol.hpp` |
 | 自有驱动（可选） | `driver/` | WaveRT 测试签名包，默认不装 —— 虚拟声卡走外部线材（VB-CABLE/Voicemeeter），守护进程自动识别并注入 |
-| 行为契约 | `control-rs/API-CONTRACT.md` | HTTP 端点/SSE/字段形状（GUI 兼容性真源） |
+| 行为契约 | [docs/API-CONTRACT.md](../docs/API-CONTRACT.md) | 仓库级跨平台 HTTP 端点/SSE/字段形状真源（macOS Swift 与 Windows Rust 共用） |
 
 早期 C# 时代的验证记录见 `../docs/windows-preview-*-validation.zh.md`（历史证据，
 不作为当前 Rust 栈的测试结果）。
@@ -81,7 +81,7 @@ control-rs/target/release/sonicanvasd-rs.exe \
 
 ```text
 windows/
-  control-rs/            Rust 控制面（lib+bin，API-CONTRACT.md 为行为契约）
+  control-rs/            Rust 控制面（lib+bin，行为契约见 ../docs/API-CONTRACT.md）
   shell-rs/              Tauri 2 桌面壳
   audio/                 WASAPI 常驻核、图引擎、插件宿主（C++）
   include/sonicanvas/    用户态公共头
