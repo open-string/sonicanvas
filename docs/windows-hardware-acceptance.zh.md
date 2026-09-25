@@ -34,8 +34,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build-app.ps1   # 编译壳（�
 诊断基线（每台机器先跑一次，输出存为证据 `0-diagnose`）：
 
 ```powershell
-.\build\tauri-dist\sc-audio-win.exe diagnose
-.\build\tauri-dist\sc-audio-win.exe list    # 记下播放/录制 endpointId，后续章节要用
+..\build\tauri-dist\sc-audio-win.exe diagnose
+..\build\tauri-dist\sc-audio-win.exe list    # 记下播放/录制 endpointId，后续章节要用
 ```
 
 ### 驱动测试环境（仅 C 章需要）
@@ -208,3 +208,22 @@ Win11 开启 Secure Boot + 内存完整性（HVCI）下重复 C1/C2/C6；此为�
 | 状态 | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | |
 
 机器/系统：＿＿＿＿　验证人：＿＿＿＿　日期：＿＿＿＿　构建 commit：＿＿＿＿
+
+### 已回填：inkstone / Win11 26200 / 150% 缩放（2026-09-24，commit de61ac0，代执行：ZCode）
+
+设备：Realtek 板载输出 + 内置麦克风阵列 + VB-CABLE；无 USB 声卡/蓝牙/MIDI 键盘/DAW/第三方插件。证据与逐项说明见 [acceptance-evidence/Yihui-PC-20260924/REPORT.md](acceptance-evidence/Yihui-PC-20260924/REPORT.md)。
+
+| 章节 | A1 | A2 | A3 | A4 | A5 | B1 | B2 | B3 | C1–C7 | D | E1 | E2 | E3 | E4 | E5 | F1 | F2 | F3 | F4 | F5 | F6 | G1 | G2 | G3 | G4 | G5 | H1 | H2 | H3 | H4 | I |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 状态 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ⚠️ | ➖ | ⚠️ | ➖ | ⚠️ | ➖ | ✅ | ➖ | ✅ | ➖ | ➖ | ✅ | ⚠️ | ➖ | ❌ | ✅ | ⚠️ | ✅ | ❌ | ➖ | ➖ | ➖ | ➖ | ➖ |
+
+- B2 ❌：私有默认设备选择 ABI 在 26200 上因 PolicyConfig 角色级联与核心 CAS 冲突而必然失败（4/4 复现）；外部线材路由与接管端点显示通过。
+- B3 ⚠️：system 路径防环结构性成立 + 画布环明确拒绝；经 soundcard 节点的线材硬件回环无抑制无提示（新发现）。
+- D ⚠️：fixture（CLAP/VST3/LV2）五项机制脚本全通过；本机无真实厂商插件。
+- E2 ⚠️：MIDI 合成/panic 机制已验证；软件键盘 GUI 弹奏留人工。
+- F4 ✅：状态/连线保持，编辑触发即时重绑；会话回归后的自动重绑约 2.5 分钟一轮，偏慢。
+- F5 ⚠️：时钟校正遥测正常；双实体输出设备听感测试无硬件留人工。
+- G1 ❌：壳未实现 WebView2 pick-audio 桥，播放器选文件无响应。
+- G3 ⚠️：150% 渲染正常；单屏无法测跨屏。
+- G5 ❌：托盘未实现。
+- 其余 ➖ 原因：C 缺测试签名环境（VB-CABLE 降级识别已过）；E1/E3/E5 缺 MIDI 硬件/DAW；F2 需休眠中断会话；F3 需管理员+可拔设备；F6 需管理员+小分区；H 无版本化安装包；I 可后置。
