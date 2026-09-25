@@ -825,6 +825,52 @@ impl Supervisor {
             .get("sourceErrors")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // 应用会话回归的快速重绑：等待态的应用节点一旦在发现列表里出现
+        // 同可执行路径的唯一会话，立即强制图重同步（核按路径重绑），
+        // 不再等模型变更或周期重试。
+        if errors.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
+            let mut waiting: Vec<String> = Vec::new();
+            if let Some(active) = self.routing.active_profile() {
+                if let Some(nodes) = active["nodes"].as_array() {
+                    for n in nodes {
+                        if n["kind"].as_str() != Some("application") {
+                            continue;
+                        }
+                        let Some(nid) = n["id"].as_str() else { continue };
+                        let Some(err) = errors.get(nid).and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if err.contains("waiting") || err.contains("no accessible audio session") {
+                            if let Some(path) = n["ref"]["executablePath"].as_str() {
+                                if !path.is_empty() {
+                                    waiting.push(path.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !waiting.is_empty() {
+                let apps = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .apps
+                    .clone();
+                let available: Vec<&str> = apps
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x["executablePath"].as_str()).collect())
+                    .unwrap_or_default();
+                let rebound = waiting.iter().any(|path| {
+                    // 与核 resolve_process 一致：同路径唯一候选才可自动重绑
+                    available.iter().filter(|p| p.eq_ignore_ascii_case(path)).count() == 1
+                });
+                if rebound {
+                    self.applied_key = None;
+                    self.synchronize().await?;
+                }
+            }
+        }
         // 播放器自然结束后自动关停。
         if let Some(streams) = status.get("streams").and_then(|v| v.as_object()) {
             if let Some(active) = self.routing.active_profile() {
