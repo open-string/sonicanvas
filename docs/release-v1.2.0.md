@@ -14,15 +14,15 @@
 
 ## 下载与安装
 
+本次正式 Release 先提供 macOS。Windows 安装包待最终安装验证完成后补充。
+
 从 [v1.2.0 Release](https://github.com/open-string/sonicanvas/releases/tag/v1.2.0) 下载：
 
 | 文件 | 用途 |
 |---|---|
 | `Sonicanvas_1.2.0_arm64.dmg` | Apple 芯片 Mac，拖入 Applications |
 | `Sonicanvas_1.2.0_x86_64.dmg` | Intel Mac，拖入 Applications |
-| `Sonicanvas_1.2.0_Windows_x64-Setup.exe` | Windows x64 安装程序 |
-| `Sonicanvas_1.2.0_Windows_x64-Portable.zip` | Windows 便携版，完整解压后运行 Sonicanvas.exe |
-| `Sonicanvas_1.2.0_macOS-Windows.zip` | 两种架构 DMG 与 Windows 安装程序合集 |
+| `Sonicanvas_1.2.0_macOS.zip` | 两种架构 DMG 安装包合集 |
 
 macOS 13+；按应用捕获需要 macOS 14.2+。Mac 包采用 ad-hoc 签名，未经 Apple 公证，首次打开可能需要在「隐私与安全性」允许打开。
 
@@ -30,9 +30,11 @@ Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。安装器
 
 ## 发布验证
 
-正式发布前运行 Swift/DSP、国际化、GUI、双控制面契约，以及 Windows C++ 音频文件和安装测试。GUI 增加 macOS/Windows 桌面模式下的 Profile、双语页签、防裁字与窗口按钮回归。构建日志与 `Windows-validation.zip` 随 GitHub Release 提供。
+已通过 91 项 Swift/DSP、2 项国际化、231 项 GUI 回归和 52 项跨控制面契约检查（9 项依赖音频事件的检查按环境说明跳过）。Mac 双架构 DMG 已核对版本、架构、界面文件与签名完整性；Apple 芯片版已使用隔离配置和模拟设备验证原生窗口交互。
 
-GitHub 正式 Release 不代表 Apple 公证、Windows 发布者签名或实机声卡认证。本次 CI 的文件播放/录音、安装、重装、卸载与窗口测试不替代 Win10/Win11 真实硬件验收；早期 C# 预览版的用户反馈不作为本次 Rust 构建的验收证据。
+GUI 增加 macOS/Windows 桌面模式下的 Profile、双语页签、防裁字与窗口按钮回归。`Sonicanvas_1.2.0_Validation.zip` 提供测试记录与截图。Windows C++ 与文件音频测试已通过，最终安装验证仍待重跑；此次不发布 Windows 二进制。
+
+GitHub 正式 Release 不代表 Apple 公证、Windows 发布者签名或实机声卡认证。CI 的文件播放/录音、安装与窗口测试不替代 Win10/Win11 真实硬件验收；早期 C# 预览版的用户反馈不作为本次 Rust 构建的验收证据。
 
 ## 构建与发布流程
 

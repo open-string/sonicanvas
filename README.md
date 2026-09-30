@@ -11,11 +11,9 @@
 
 ## Windows
 
-v1.2.0 includes a Rust/Tauri desktop app and Windows x64 installer alongside the macOS builds. Download the [Windows installer](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_Windows_x64-Setup.exe) or [portable ZIP](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_Windows_x64-Portable.zip).
+The `main` branch also contains the Rust/Tauri Windows app. Windows v1.2.0 installers will follow after final installation validation; this release currently provides macOS downloads only. See the [Windows build guide](windows/README.md) for source builds.
 
-Targets Windows 10 22H2 (19045) and Windows 11 x64. The installer sets up Microsoft WebView2 if needed. Virtual routing uses an independently installed cable such as VB-CABLE; this package includes no Windows kernel driver and does not require test-signing mode. Windows binaries are unsigned. Automated installer and audio-file tests do not establish real-device acceptance on either OS. See the [release notes](docs/release-v1.2.0.md) and [Windows build guide](windows/README.md).
-
-The feature overview below describes macOS; Windows uses WASAPI and does not support Apple AU plugins.
+The Windows target is Windows 10 22H2 (19045) / Windows 11 x64. Virtual routing uses an independently installed cable such as VB-CABLE; the current installer recipe includes no Windows kernel driver. Real-device acceptance remains separate from automated tests. The feature overview below describes macOS; Windows uses WASAPI and does not support Apple AU plugins.
 
 ![Canvas](docs/canvas-en-light.png)
 *Solid green wires carry live audio; every node has its own volume and real-time meters*

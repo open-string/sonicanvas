@@ -11,11 +11,9 @@
 
 ## Windows
 
-v1.2.0 同时提供 Rust/Tauri 桌面应用、Windows x64 安装程序与 macOS 版本。下载 [Windows 安装程序](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_Windows_x64-Setup.exe) 或 [便携 ZIP](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_Windows_x64-Portable.zip)。
+`main` 分支同时包含 Rust/Tauri Windows 应用。Windows v1.2.0 安装包将在最终安装验证完成后补充；本次正式 Release 先提供 macOS 下载。源码构建见 [Windows 构建指南](windows/README.md)。
 
-目标系统为 Windows 10 22H2（19045）和 Windows 11 x64；缺少 WebView2 时安装程序会引导安装。虚拟路由使用自行安装的 VB-CABLE 等外部线材；此包不含 Windows 内核驱动，也无需开启测试签名模式。Windows 应用与安装程序未签名。自动安装与音频文件测试不代表两种系统的真实设备验收。详见 [发布说明](docs/release-v1.2.0.md) 和 [Windows 构建指南](windows/README.md)。
-
-以下功能概览介绍 macOS；Windows 使用 WASAPI，不支持 Apple AU 插件。
+Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。虚拟路由使用自行安装的 VB-CABLE 等外部线材，当前安装配方不含 Windows 内核驱动。真实设备验收与自动化测试分开记录。以下功能概览介绍 macOS；Windows 使用 WASAPI，不支持 Apple AU 插件。
 
 ![画布](docs/canvas-zh-dark.png)
 *绿色实线 = 正在流动的音频；每个节点自带音量与实时电平*
