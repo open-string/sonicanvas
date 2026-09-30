@@ -18,34 +18,42 @@
         <span class="brand-name">Sonicanvas</span>
       </div>
       <div class="spacer"></div>
+      <div id="topbar-search" role="search">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <input id="topbar-search-input" type="search" aria-haspopup="dialog" autocomplete="off" spellcheck="false" enterkeyhint="enter" />
+      </div>
+      <div class="spacer"></div>
       <div id="profile-actions"></div>
       <nav id="profile-capsule" aria-label="Profile"></nav>
-      <button id="shortcuts-btn" class="btn icon" data-action="open-shortcuts" title="Shortcuts" aria-label="Shortcuts"></button>
       <div id="edit-widget" role="toolbar" aria-label="编辑">
         <button id="undo-btn" aria-label="撤销" title="撤销（⌘Z）"></button>
         <button id="redo-btn" aria-label="重做" title="重做（⇧⌘Z）"></button>
       </div>
-      <button id="settings-btn" class="btn icon" data-action="open-settings" title="Settings" aria-label="Settings"></button>
+      <button id="topbar-menu-btn" class="btn icon" data-action="open-topbar-menu" aria-haspopup="true" aria-expanded="false"></button>
+      <!-- 桌面壳（无边框窗口）模式：窗口控制并入顶栏；浏览器模式隐藏 -->
+      <div id="win-controls" role="toolbar" hidden>
+        <button id="win-min" aria-label="最小化" title="最小化">
+          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 8.5h9" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="win-max" aria-label="最大化 / 还原" title="最大化 / 还原">
+          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.8" y="1.8" width="8.4" height="8.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="win-close" aria-label="关闭" title="关闭">
+          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+      </div>
     </header>
     <div id="workbench">
       <div id="goal-hud" hidden></div>
       <main id="main"></main>
     </div>
     <footer id="status-bar" aria-hidden="true"></footer>
-    <aside id="inspector" aria-hidden="true"></aside>
   </div>
   <div id="settings-layer" aria-hidden="true"></div>
   <div id="perms-layer" aria-hidden="true"></div>
   <div id="popover-layer" aria-hidden="true"></div>
   <div id="modal-layer" aria-hidden="true"></div>
   <div id="toast-layer" aria-live="polite"></div>
-  <div id="zoom-widget" role="toolbar">
-    <button id="zoom-out" aria-label="缩小画布" title="缩小（⌘−）">−</button>
-    <button id="zoom-level" title="重置缩放（⌘0）">100%</button>
-    <button id="zoom-in" aria-label="放大画布" title="放大（⌘+）">+</button>
-    <button id="zoom-fit" aria-label="适配窗口" title="适配窗口（⌘1）"></button>
-    <button id="arrange-btn" aria-label="整理布局" title="整理布局"></button>
-  </div>
   <svg id="minimap" role="img" aria-label="画布概览"></svg>
   <script type="module" src="/app.js"></script>
 </body>

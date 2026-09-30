@@ -75,7 +75,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (url, opts) => realFetch(url.startsWith('http') ? url : BASE + url, opts);
 
 // index.html 里的骨架元素
-for (const id of ['app', 'topbar', 'main', 'profile-capsule', 'profile-actions', 'settings-btn',
+for (const id of ['app', 'topbar', 'main', 'profile-capsule', 'profile-actions', 'topbar-menu-btn',
   'settings-layer', 'modal-layer', 'canvas-scroll', 'field', 'flow-svg']) {
   byId.set(id, fakeEl());
 }
