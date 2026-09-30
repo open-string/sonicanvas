@@ -30,21 +30,24 @@ public enum RouteResult {
     case sse   // 交由服务器接管为事件流
 }
 
-final class SSEClient {
+/// 单个 SSE 长连接(onSSEOpen 钩子向 Daemon 暴露 write 能力,故公开;构造仅限内部)。
+public final class SSEClient {
     let fd: Int32
     let lock = NSLock()
     var closed = false
     init(fd: Int32) { self.fd = fd }
-    func write(_ text: String) {
+    public func write(_ text: String) {
         lock.lock(); defer { lock.unlock() }
         if closed { return }
         if !writeAll(fd, Data(text.utf8)) { closed = true }
     }
-    func close() {
+    public func close() {
         lock.lock(); defer { lock.unlock() }
         if !closed { closed = true }
         Darwin.close(fd)
     }
+    /// 单帧便捷写(契约 §4 帧格式)。
+    public func send(_ event: String, _ data: String) { write("event: \(event)\ndata: \(data)\n\n") }
 }
 
 @discardableResult
@@ -75,6 +78,10 @@ public final class HttpServer {
     let clientsLock = NSLock()
     var pingTimer: DispatchSourceTimer?
     var stopping = false
+    /// SSE 连接建立回调(arch-unify C6):由 Daemon 注入 hello 帧(带 platform)与初始
+    /// profiles 帧(契约 §4「连接建立即发 hello,随后 profiles」)。nil 时退化为只发
+    /// 旧版 hello {"ok":true}(测试桩/独立使用)。
+    public var onSSEOpen: ((SSEClient) -> Void)?
 
     public init(host: String = "127.0.0.1", port: UInt16 = 0) {
         self.host = host
@@ -117,7 +124,8 @@ public final class HttpServer {
         acceptThread = t
         let ping = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
         ping.schedule(deadline: .now() + 15, repeating: 15)
-        ping.setEventHandler { [weak self] in self?.forEachClient { $0.write(": ping\n\n") } }
+        // 空闲注释帧(契约 §4:15s;文案对齐契约,客户端按 SSE 注释语义忽略)
+        ping.setEventHandler { [weak self] in self?.forEachClient { $0.write(": keepalive\n\n") } }
         ping.resume()
         pingTimer = ping
     }
@@ -205,10 +213,15 @@ public final class HttpServer {
             sendResponse(fd, res)
             close(fd)
         case .sse:
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+            // 头对齐契约 §4:Cache-Control: no-store(其余通用头由 handler 层补不上,这里直连)
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
             guard writeAll(fd, Data(head.utf8)) else { close(fd); return }
             let client = SSEClient(fd: fd)
-            client.write("event: hello\ndata: {\"ok\":true}\n\n")
+            if let onSSEOpen {
+                onSSEOpen(client)
+            } else {
+                client.write("event: hello\ndata: {\"ok\":true}\n\n")
+            }
             clientsLock.lock()
             clients[ObjectIdentifier(client)] = client
             clientsLock.unlock()

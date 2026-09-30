@@ -9,6 +9,16 @@
 
 [English README →](README.md)
 
+## Windows 预览版
+
+Windows 10 22H2（build 19045）/ Windows 11 x64 预览版位于 [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5)，从 `codex/windows-migration` 分支创建。**根据 2026 年 9 月 16 日对先前预览版的用户测试反馈，应用声音获取和绝大部分应用层功能已经跑通。** 该反馈不代表本次 Win10 兼容性已验收。 反馈范围与剩余验收见 [分支当前状态](docs/windows-branch-status.zh.md)。
+
+虚拟声卡采用 **Sonicanvas 自研 WaveRT 驱动**，不依赖 VB-CABLE。**虚拟声卡和原声接管仍需准备驱动测试签名环境后测试。** 安装包包含测试签名驱动文件，但不会自动安装内核驱动或修改 Windows 启动设置；准备步骤见 [驱动测试指南](windows/driver/WINDOWS-DRIVER-TEST.md)。复制模式的单应用取音、录音可以先在未安装驱动的环境中测试。
+
+Preview 6 新增实际兼容性探测、受保护的设备管理服务和正式安装包构建入口；Win10 实机验收与微软驱动签名仍需完成，见 [正式版推进说明](docs/windows-release-readiness.zh.md)。
+
+下载见 [单文件 EXE 安装包](docs/windows-preview-6-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，自动化证据见 [Preview 5 验证记录](docs/windows-preview-5-validation.zh.md)，逐项对齐见 [功能对齐表](windows/parity.md)。以下功能概览介绍 macOS 版本。
+
 ![画布](docs/canvas-zh-dark.png)
 *绿色实线 = 正在流动的音频；每个节点自带音量与实时电平*
 

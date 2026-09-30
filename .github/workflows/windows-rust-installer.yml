@@ -1,0 +1,67 @@
+name: windows-rust-installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ui-refine]
+    paths:
+      - '.github/workflows/windows-rust-installer.yml'
+      - 'packaging/windows-rust/**'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\build\rust-installer-target
+      RUSTFLAGS: '-C target-feature=+crt-static'
+      DELIVERY_TAG: ui-refine-installers-20260930
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/rust-installer-target
+          key: windows-rust-installer-${{ hashFiles('windows/shell-rs/Cargo.lock', 'windows/control-rs/Cargo.lock') }}
+      - name: Build native engine, Rust app and installer
+        shell: pwsh
+        run: packaging/windows-rust/build.ps1
+      - name: Install, open, reinstall and uninstall the packaged app
+        shell: pwsh
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/windows-rust/smoke.py build/windows-rust-installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save build and installation evidence to delivery draft
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $out = 'build/windows-rust-installer'
+          if (Test-Path "$out/payload/BUILD-INFO.json") {
+            Copy-Item "$out/payload/BUILD-INFO.json" "$out/evidence"
+          }
+          if (Test-Path "$out/evidence") {
+            Compress-Archive -Path "$out/evidence/*" -DestinationPath "$out/Windows-validation.zip" -Force
+            if (Test-Path "$out/Windows-validation.zip") {
+              gh release upload $env:DELIVERY_TAG "$out/Windows-validation.zip" --clobber
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+      - name: Save installer and portable ZIP to delivery draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $files = Get-ChildItem build/windows-rust-installer/*-Setup.exe, build/windows-rust-installer/*-Portable.zip, build/windows-rust-installer/SHA256SUMS.txt
+          gh release upload $env:DELIVERY_TAG @($files.FullName) --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

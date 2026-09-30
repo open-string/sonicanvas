@@ -16,6 +16,10 @@ public struct RouteCtx {
     public var broadcast: (String, JSONValue) -> Void = { _, _ in }
     public var pushEvent: (String) -> Void = { _ in }
     public var recentEvents: () -> [JSONValue] = { [] }
+    /// 实例身份(arch-unify C4):health.instanceId 上报用。
+    public var instanceId: String = ""
+    /// 桌面壳监听地址(arch-unify C3):非空 = 壳在场。
+    public var shellURL: String? = nil
 }
 
 func ok(_ data: JSONValue, _ status: Int = 200) -> HttpResponse {
@@ -338,12 +342,66 @@ public func routeRequest(_ c: inout RouteCtx, _ req: HttpRequest) -> HttpRespons
         var o: [String: JSONValue] = [:]
         o["ok"] = true
         o["app"] = "sonicanvas"
+        // 平台身份/实例信息(契约 §3.1,arch-unify C4):对齐 Windows 侧字段集
+        o["platform"] = .string("macos")
+        o["instanceId"] = .string(c.instanceId)
+        o["processId"] = .int(Int64(ProcessInfo.processInfo.processIdentifier))
+        o["dataDirectory"] = .string(c.homeDir)
+        o["logDirectory"] = .string(c.homeDir + "/logs")
         o["version"] = .int(3)
         o["appVersion"] = appVersionJson()
+        // 壳在场恒输出布尔(对齐 win;无壳 false)
+        o["desktopShell"] = .bool(c.shellURL != nil)
         o["profiles"] = .int(Int64(c.engine.profileCount))
         o["activeProfileId"] = c.engine.activeProfileId.map { .string($0) } ?? .null
         o["hardware"] = .bool(h?.started ?? false)
         return ok(.object(o))
+    }
+    if method == "GET", req.path == "/api/capabilities" {
+        // 平台能力上报(契约 §1 / arch-unify C4):形状对齐 Windows;mac 按真实能力取值
+        // —— 第三方插件(clap/vst3/lv2/au)可用、自研 HAL 驱动可建虚拟声卡、CoreAudio
+        // 原声接管(tap)与 CoreMIDI 虚拟端口可用;后两者为 mac 平台扩展键。
+        return ok(.object([
+            "platform": .string("macos"),
+            "configVersion": .int(Int64(CONFIG_VERSION)),
+            "graphEditing": .bool(true),
+            "profileExchange": .bool(true),
+            "blockExchange": .bool(true),
+            "audioGraph": .bool(c.hardware?.ready ?? false),
+            "virtualDeviceCreate": .bool(true),
+            "pluginFormats": .array(["clap", "vst3", "lv2", "au"].map { .string($0) }),
+            "systemAudio": .bool(true),
+            "midiVirtual": .bool(true),
+        ]))
+    }
+    if method == "POST", req.path == "/api/shell/window" {
+        // 窗口控制统一通道(契约 §6.1,arch-unify C3):转发到壳的本地 HTTP 监听,
+        // 透传壳的响应状态与 JSON;无壳 400、缺/非法 action 400(文案对齐契约)。
+        guard let shellBase = c.shellURL else {
+            return failMessage("no desktop shell window attached")
+        }
+        guard let action = body?["action"]?.stringValue, !action.isEmpty else {
+            return failMessage("action is required")
+        }
+        guard ["minimize", "maximize", "restore", "maximize-toggle", "close", "drag"].contains(action) else {
+            return failMessage("action must be minimize, maximize, restore, maximize-toggle, close or drag")
+        }
+        // 路由跑在每连接线程上,同步等待(~5s 上限)不阻塞其它连接
+        var request = URLRequest(url: URL(string: shellBase) ?? URL(string: "http://127.0.0.1:1")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5
+        request.httpBody = Data(JSONValue.object(["action": .string(action)]).encoded().utf8)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let sem = DispatchSemaphore(value: 0)
+        var status = 502
+        var payload = Data("{\"ok\":false,\"error\":\"shell bridge unreachable\"}".utf8)
+        URLSession.shared.dataTask(with: request) { data, resp, _ in
+            if let http = resp as? HTTPURLResponse { status = http.statusCode }
+            if let data = data, !data.isEmpty { payload = data }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 6)
+        return HttpResponse.json(status, String(data: payload, encoding: .utf8) ?? "{}")
     }
     if method == "GET", req.path == "/api/profiles" {
         var snap = c.engine.snapshot().objectValue ?? [:]
@@ -817,7 +875,7 @@ public func routeRequest(_ c: inout RouteCtx, _ req: HttpRequest) -> HttpRespons
                                 "size": .int(Int64(st.st_size)), "mtime": .double(mtime * 1000)]))
         }
         out.sort { ($0["mtime"]?.doubleValue ?? 0) > ($1["mtime"]?.doubleValue ?? 0) }
-        return ok(.array(Array(out.prefix(20))))
+        return ok(.array(Array(out.prefix(100)))) // 上限 100 与 Windows/契约 §1 对齐（arch-unify D2）
     }
     if method == "POST", req.path == "/api/record/reveal" {
         let file = body?["file"]?.stringValue ?? ""

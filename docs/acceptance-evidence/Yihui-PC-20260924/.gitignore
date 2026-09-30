@@ -1,0 +1,3 @@
+*.wav
+__pycache__/
+repro_search_player.png

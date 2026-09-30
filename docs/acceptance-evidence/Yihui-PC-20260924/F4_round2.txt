@@ -1,0 +1,11 @@
+app node: nd_a56b22c6c5 pid: 1788
+--- 杀进程后的 SSE 节点事件 ---
+  data: {"__ambient":{"{0.0.0.00000000}.{8fc8ad1b-65e8-4820-be20-90a6d02d3fb9}":{"ch":[0.9850425720214844,0.9850425720214844,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.328
+  data: {"active":true,"available":true,"error":null,"lateQuanta":0,"platform":"windows","processId":3956,"rate":48,"ready":true,"sourceErrors":{"nd_42fbc5d954":"application exited; waiting for its audio session to return"
+  data: {"message":"application exited; waiting for its audio session to return","nodeId":"nd_a56b22c6c5"}
+  data: {"at":1790262575669,"level":"info","message":"nd_a56b22c6c5: application exited; waiting for its audio session to return","msg":"nd_a56b22c6c5: application exited; waiting for its audio session to return","time":17
+  data: {"__ambient":{"{0.0.0.00000000}.{8fc8ad1b-65e8-4820-be20-90a6d02d3fb9}":{"ch":[0.9850425720214844,0.9850425720214844,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.328
+  data: {"__ambient":{"{0.0.0.00000000}.{8fc8ad1b-65e8-4820-be20-90a6d02d3fb9}":{"ch":[0.9769607782363892,0.9769607782363892,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.328
+重启 pid: 18784
+--- 重启后节点事件（恢复）---
+  data: {"__ambient":{"{0.0.0.00000000}.{8fc8ad1b-65e8-4820-be20-90a6d02d3fb9}":{"ch":[0.969673752784729,0.969673752784729,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.3283064365386963e-10,2.32830

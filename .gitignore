@@ -17,3 +17,18 @@ native/control/.build/
 bin/sonicanvasd
 bin/sonicanvas
 bin/SonicanvasApp
+
+# Windows SDK/WDK build and IDE state (source .vcxproj files remain tracked)
+windows/**/.vs/
+windows/**/obj/
+windows/**/bin/
+windows/**/x64/
+windows/**/Debug/
+windows/**/Release/
+windows/**/packages/
+windows/**/*.vcxproj.user
+windows/driver/.reference/
+
+# Python validation tools
+__pycache__/
+*.py[cod]

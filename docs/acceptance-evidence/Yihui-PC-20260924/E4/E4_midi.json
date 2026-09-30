@@ -1,0 +1,18 @@
+{
+  "available": true,
+  "backend": "WinMM",
+  "destinations": [
+    {
+      "id": "winmm:out:1:27:Microsoft GS Wavetable Synth",
+      "name": "Microsoft GS Wavetable Synth"
+    }
+  ],
+  "devices": [],
+  "maxSysexBytes": 65536,
+  "sysex": true,
+  "virtualOutput": false,
+  "virtualService": {
+    "available": false,
+    "error": "Windows MIDI Services helper is missing from this package"
+  }
+}

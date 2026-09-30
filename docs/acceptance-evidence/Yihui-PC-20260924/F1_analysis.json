@@ -1,0 +1,10 @@
+{
+ "file": "C:/Users/Yihui/AppData/Local/Sonicanvas/recordings/sonicanvas-20260924-162908-af2c1f19.wav",
+ "seconds": 1890.0,
+ "channels": 2,
+ "rate": 48000,
+ "amp440_min": 0.05,
+ "amp440_mean": 0.05,
+ "max_jump": 95,
+ "jumps_over_half_fs": 0
+}

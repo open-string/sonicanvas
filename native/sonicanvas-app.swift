@@ -218,12 +218,141 @@ func shellTriggerTapFallback() -> Bool {
 
 /// 统一标题栏：窗口 fullSizeContentView + 透明标题栏后，网页 topbar 即工具栏。
 /// 空白处拖动移窗需要原生 NSEvent 调 performDrag —— 暂存最近一次 mouseDown，
-/// 等网页桥消息 'windowDrag' 到达时取用（按钮仍按住的瞬间）。
+/// 等窗口控制通道(POST /api/shell/window → 壳桥)的 drag 动作到达时取用(按钮仍按住的瞬间)。
 final class ShellWebView: WKWebView {
     var lastMouseDown: NSEvent?
     override func mouseDown(with event: NSEvent) {
         lastMouseDown = event
         super.mouseDown(with: event)
+    }
+}
+
+// ---------------- 壳窗口控制桥(arch-unify C3,契约 §6.1) ----------------
+
+/// 极简本地 HTTP 监听(POSIX socket,单线程 accept-parse-respond):
+/// daemon 把 POST /api/shell/window 的 {action} 转发到这里,壳执行原生窗口操作。
+/// 双平台窗口控制统一走 daemon 同源 HTTP,取代原 webkit 桥的 windowDrag/windowZoom。
+final class ShellBridge {
+    private weak var delegate: AppDelegate?
+    private var listenFd: Int32 = -1
+    private(set) var port: UInt16 = 0
+
+    /** 绑 127.0.0.1:0(自由端口)并开始监听;失败返回 nil(壳退化为无窗口控制通道)。 */
+    @discardableResult
+    func start(delegate: AppDelegate) -> UInt16? {
+        self.delegate = delegate
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
+        guard bound, listen(fd, 8) == 0 else { Darwin.close(fd); return nil }
+        var got = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &got) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        }
+        port = UInt16(bigEndian: got.sin_port)
+        listenFd = fd
+        let t = Thread { [weak self] in self?.acceptLoop() }
+        t.name = "shell-bridge"
+        t.start()
+        return port
+    }
+
+    func stop() {
+        guard listenFd >= 0 else { return }
+        let fd = listenFd
+        listenFd = -1
+        shutdown(fd, SHUT_RDWR)
+        close(fd)
+    }
+
+    private func acceptLoop() {
+        while listenFd >= 0 {
+            var addr = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let cfd = withUnsafeMutablePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(listenFd, $0, &len) }
+            }
+            if cfd < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            handle(cfd)
+        }
+    }
+
+    /// 单连接:读头+体 → 解析 {"action"} → 主线程派发 → 回 envelope JSON。
+    private func handle(_ fd: Int32) {
+        defer { close(fd) }
+        var buf = Data()
+        var chunk = [UInt8](repeating: 0, count: 16384)
+        var headerEnd: Int? = nil
+        while headerEnd == nil {
+            let n = read(fd, &chunk, chunk.count)
+            if n <= 0 { return }
+            buf.append(chunk, count: n)
+            if let r = buf.range(of: Data("\r\n\r\n".utf8)) { headerEnd = r.upperBound }
+            if buf.count > 1 << 20 { return }
+        }
+        let head = String(data: buf.subdata(in: 0..<headerEnd!), encoding: .utf8) ?? ""
+        let contentLength = Int(head.components(separatedBy: "\r\n")
+            .first { $0.lowercased().hasPrefix("content-length:") }?
+            .split(separator: ":", maxSplits: 1).last?
+            .trimmingCharacters(in: .whitespaces) ?? "0") ?? 0
+        var body = buf.subdata(in: headerEnd!..<buf.count)
+        while body.count < contentLength {
+            let n = read(fd, &chunk, min(chunk.count, contentLength - body.count))
+            if n <= 0 { return }
+            body.append(chunk, count: n)
+        }
+        let action: String?
+        if let text = String(data: body, encoding: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
+            action = obj["action"] as? String
+        } else { action = nil }
+        guard let action, !action.isEmpty else {
+            respond(fd, 400, "{\"ok\":false,\"error\":\"action is required\"}")
+            return
+        }
+        guard ["minimize", "maximize", "restore", "maximize-toggle", "close", "drag"].contains(action) else {
+            respond(fd, 400, "{\"ok\":false,\"error\":\"action must be minimize, maximize, restore, maximize-toggle, close or drag\"}")
+            return
+        }
+        // 窗口操作全部派发到主线程;桥线程串行 accept,同步等结果(本地回环,毫秒级)
+        var handled = false
+        if let delegate = delegate {
+            DispatchQueue.main.sync { handled = delegate.performWindowAction(action) }
+        }
+        if handled {
+            respond(fd, 200, "{\"ok\":true,\"data\":{\"handled\":true,\"action\":\"\(action)\"}}")
+        } else {
+            respond(fd, 500, "{\"ok\":false,\"error\":\"window unavailable\"}")
+        }
+    }
+
+    private func respond(_ fd: Int32, _ status: Int, _ json: String) {
+        let reason = status == 200 ? "OK" : (status == 500 ? "Internal Server Error" : "Bad Request")
+        let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n"
+        var data = Data(head.utf8)
+        data.append(Data(json.utf8))
+        var offset = 0
+        _ = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            guard let base = raw.baseAddress else { return true }
+            while offset < data.count {
+                let n = write(fd, base + offset, data.count - offset)
+                if n <= 0 { if n < 0 && errno == EINTR { continue }; return false }
+                offset += n
+            }
+            return true
+        }
     }
 }
 
@@ -239,6 +368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var terminating = false
     var booting = true // 首次加载完成前显示启动页
     var daemonRestarts = 0 // daemon 连续意外退出次数（成功就绪后清零）
+    // 窗口控制桥(arch-unify C3):daemon POST /api/shell/window 转发到这里执行原生窗口操作
+    let shellBridge = ShellBridge()
     // 菜单栏（Chrome 式 unified toolbar 配套）：网页推送 uiState（profiles/selected/prefs），
     // 原生命令经 window.__shellCommand 转发回网页执行 —— 数据单源在网页，壳只做呈现与入口
     var uiState: [String: Any]?
@@ -248,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func applicationDidFinishLaunching(_ n: Notification) {
         makeMenu()
         makeWindow()
+        _ = shellBridge.start(delegate: self) // 窗口控制桥先起,spawn daemon 时注入地址
         bootDaemon()
     }
 
@@ -265,8 +397,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
         terminating = true
+        shellBridge.stop()
         stopDaemon()
         return .terminateNow
+    }
+
+    // ----- 窗口控制通道(arch-unify C3,契约 §6.1;主线程执行) -----
+
+    /** 壳侧窗口动作:macOS 语义映射 —— maximize/restore 用 zoom(标准窗口缩放),
+     *  maximize-toggle 为 zoom 翻转;restore 同时解除最小化与缩放;drag 用
+     *  ShellWebView 缓存的 mouseDown 发起系统窗口拖拽(要求调用瞬间鼠标键仍按下)。 */
+    func performWindowAction(_ action: String) -> Bool {
+        guard let win = window else { return false }
+        switch action {
+        case "minimize":
+            win.miniaturize(nil)
+        case "maximize":
+            if !win.isZoomed { win.zoom(nil) }
+        case "restore":
+            if win.isMiniaturized { win.deminiaturize(nil) }
+            if win.isZoomed { win.zoom(nil) }
+        case "maximize-toggle":
+            win.zoom(nil)
+        case "close":
+            win.close()
+        case "drag":
+            guard let ev = (webView as? ShellWebView)?.lastMouseDown else { return false }
+            win.performDrag(with: ev)
+        default:
+            return false
+        }
+        return true
     }
 
     // ----- 菜单 -----
@@ -460,6 +621,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
         env["SONICANVAS_HOME"] = homeDir
         env["SONICANVAS_SUPERVISED"] = "1"
+        // 窗口控制统一通道(arch-unify C3):把自己的桥地址注入 daemon,
+        // daemon 据此上报 health.desktopShell=true 并转发 /api/shell/window
+        if shellBridge.port != 0 {
+            env["SONICANVAS_SHELL_URL"] = "http://127.0.0.1:\(shellBridge.port)"
+        }
         // 安装版 bundle 内没有 package.json，daemon 的版本兜底读不到 —— 壳把打包时写入
         // Info.plist 的版本号传下去（裸二进制开发态无此键，仍走 package.json 兜底）
         if let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -550,24 +716,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     // ----- Web 导航守卫：只允许本机 daemon -----
 
-    /** GUI 消息桥：{"cmd":"requestTapPermission"} —— 由壳进程（有效签名身份）代为发起
-     *  系统音频录制 TCC 请求（裸 helper 的请求会被 tccd 拒绝弹窗）。结果异步回推。 */
+    /** GUI 消息桥:{"cmd":"uiState"|"requestTapPermission"} —— 菜单数据源与 TCC 归责
+     *  (契约 §6.2 mac 壳专属)。窗口控制(windowDrag/windowZoom)已由统一通道
+     *  POST /api/shell/window(§6.1,经 ShellBridge)取代,本桥不再处理。 */
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         if cmd == "uiState" {
             // 菜单栏数据源：网页在每次 topbar 渲染后推送 profiles/selected/prefs
             DispatchQueue.main.async { [weak self] in self?.applyUiState(body) }
-        }
-        if cmd == "windowDrag" {
-            // 工具栏空白处拖动移窗：用 ShellWebView 暂存的 mouseDown 发起窗口拖拽
-            DispatchQueue.main.async { [weak self] in
-                guard let ev = (self?.webView as? ShellWebView)?.lastMouseDown else { return }
-                _ = self?.window?.performDrag(with: ev)
-            }
-        }
-        if cmd == "windowZoom" {
-            // 工具栏空白处双击 = 缩放窗口（macOS 标题栏惯例）
-            DispatchQueue.main.async { [weak self] in self?.window?.zoom(nil) }
         }
         if cmd == "requestTapPermission" {
             DispatchQueue.global().async { [weak self] in

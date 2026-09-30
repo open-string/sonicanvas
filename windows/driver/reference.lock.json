@@ -1,0 +1,36 @@
+{
+  "repository": "https://github.com/microsoft/Windows-driver-samples",
+  "commit": "97429c5623590d52f001249460daf43e6749d777",
+  "license": "MS-PL",
+  "purpose": "read-only SysVAD design reference, not a Sonicanvas driver binary",
+  "files": [
+    {
+      "path": "audio/sysvad/EndpointsCommon/minwavertstream.cpp",
+      "sha256": "5c565c2f02dfa2a2fafa31b9acce0c0143724964656cd3ab95f3b57698043dd8"
+    },
+    {
+      "path": "audio/sysvad/EndpointsCommon/minwavertstream.h",
+      "sha256": "e3558aab3705fa11c03c2388e20e9bfeeca24ba3d5285d5fae8f3e70ffddfddd"
+    },
+    {
+      "path": "audio/sysvad/TabletAudioSample/minipairs.h",
+      "sha256": "55505eb437fa32207e8e9428d4f0ddeff981f8372caa860243f8367c866e8bd2"
+    },
+    {
+      "path": "audio/sysvad/TabletAudioSample/micinwavtable.h",
+      "sha256": "7faefcd6bc67cdf58bfb271141b61c98ea49cde6922a0414897d355647768382"
+    },
+    {
+      "path": "audio/sysvad/EndpointsCommon/speakerwavtable.h",
+      "sha256": "064c8470af808765648f281d2c453208041dc9758f6888234fd428ed9c3d85ac"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "07639618c7b94ab9953cc61715f6325877e1854dca611ed9b1bd54497cf5e93a"
+    },
+    {
+      "path": "audio/sysvad/README.md",
+      "sha256": "dee33e0799de385f5e1def67d5b3f31531fa863def73e0448c314241b259cbc1"
+    }
+  ]
+}

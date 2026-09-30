@@ -1,0 +1,4 @@
+创建后 sourceErrors: {}
+杀死后 sourceErrors: {"nd_01888b8aa0": "application exited; waiting for its audio session to return", "nd_42fbc5d954": "application exited; waiting for its audio session to return", "nd_9a4b4c92c7": "application exited; w
+重启 pid: 14028
+45s 内未清除: {"nd_01888b8aa0": "application exited; waiting for its audio session to return", "nd_42fbc5d954": "application exited; waiting for its audio session to return", "nd_9a4b4c92c7": "application exited; waiting for its audio session to return"}

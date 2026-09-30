@@ -1,0 +1,16 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix midi: <http://lv2plug.in/ns/ext/midi#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+@prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+<urn:sonicanvas:fixture> doap:name "Sonicanvas LV2 ABI fixture" ; lv2:requiredFeature urid:map ;
+ ui:ui <urn:sonicanvas:fixture:ui> ; lv2:port
+ [ a lv2:AudioPort, lv2:InputPort ; lv2:index 0 ; lv2:symbol "in_l" ],
+ [ a lv2:AudioPort, lv2:InputPort ; lv2:index 1 ; lv2:symbol "in_r" ],
+ [ a lv2:AudioPort, lv2:OutputPort ; lv2:index 2 ; lv2:symbol "out_l" ],
+ [ a lv2:AudioPort, lv2:OutputPort ; lv2:index 3 ; lv2:symbol "out_r" ],
+ [ a atom:AtomPort, lv2:InputPort ; lv2:index 4 ; lv2:symbol "midi" ; atom:bufferType atom:Sequence ; atom:supports midi:MidiEvent ],
+ [ a lv2:ControlPort, lv2:OutputPort ; lv2:index 5 ; lv2:symbol "latency" ; lv2:designation lv2:latency ; lv2:minimum 0 ; lv2:maximum 480000 ],
+ [ a lv2:ControlPort, lv2:InputPort ; lv2:index 7 ; lv2:symbol "gain" ; lv2:name "Gain" ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:default 0.5 ] .
+<urn:sonicanvas:fixture:ui> a ui:WindowsUI ; ui:binary <sc_fixture_lv2.dll> .
