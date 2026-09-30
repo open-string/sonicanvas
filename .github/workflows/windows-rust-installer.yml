@@ -9,7 +9,7 @@ on:
       - 'packaging/windows-rust/**'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -18,6 +18,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\build\rust-installer-target
       RUSTFLAGS: '-C target-feature=+crt-static'
+      DELIVERY_TAG: ui-refine-installers-20260930
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -33,26 +34,34 @@ jobs:
       - name: Install, open, reinstall and uninstall the packaged app
         shell: pwsh
         run: |
-          python -m pip install psutil Pillow playwright
+          python -m pip install playwright
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/windows-rust/smoke.py build/windows-rust-installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload build and installation evidence
+      - name: Save build and installation evidence to delivery draft
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Sonicanvas-Windows-build-evidence
-          path: |
-            build/windows-rust-installer/evidence
-            build/windows-rust-installer/payload/BUILD-INFO.json
-          if-no-files-found: warn
-      - name: Upload installer and portable ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: Sonicanvas-Windows-x64
-          path: |
-            build/windows-rust-installer/*.exe
-            build/windows-rust-installer/*.zip
-            build/windows-rust-installer/SHA256SUMS.txt
-          if-no-files-found: error
-          compression-level: 0
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $out = 'build/windows-rust-installer'
+          if (Test-Path "$out/payload/BUILD-INFO.json") {
+            Copy-Item "$out/payload/BUILD-INFO.json" "$out/evidence"
+          }
+          if (Test-Path "$out/evidence") {
+            Compress-Archive -Path "$out/evidence/*" -DestinationPath "$out/Windows-validation.zip" -Force
+            if (Test-Path "$out/Windows-validation.zip") {
+              gh release upload $env:DELIVERY_TAG "$out/Windows-validation.zip" --clobber
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+      - name: Save installer and portable ZIP to delivery draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $files = Get-ChildItem build/windows-rust-installer/*-Setup.exe, build/windows-rust-installer/*-Portable.zip, build/windows-rust-installer/SHA256SUMS.txt
+          gh release upload $env:DELIVERY_TAG @($files.FullName) --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

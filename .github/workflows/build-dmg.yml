@@ -18,6 +18,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      delivery_tag:
+        description: 'Existing draft release for installer delivery (bypasses Actions artifact quota)'
+        required: false
+        type: string
 
 permissions:
   contents: write # tag 构建创建 Release 需要
@@ -52,11 +57,20 @@ jobs:
           test -s "$DMG"
 
       - name: Upload artifact
+        if: inputs.delivery_tag == ''
         uses: actions/upload-artifact@v4
         with:
           name: Sonicanvas-dmg-${{ matrix.arch }}
           path: dist/*.dmg
           if-no-files-found: error
+
+      - name: Upload DMG to existing delivery draft
+        if: inputs.delivery_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DELIVERY_TAG: ${{ inputs.delivery_tag }}
+        run: gh release upload "$DELIVERY_TAG" dist/*.dmg --clobber
 
   release:
     name: Release（tag）

@@ -9,7 +9,6 @@ import sys
 import time
 import urllib.request
 
-import psutil
 from playwright.sync_api import sync_playwright
 
 root = Path(sys.argv[1]).resolve()
