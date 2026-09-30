@@ -767,6 +767,10 @@ html[data-theme="light"] .popover { box-shadow: var(--shadow-2), 0 0 0 0.5px rgb
 }
 /* 图标 block 化收进行盒（inline svg 贴文字基线会上浮；同 brand-mark 的 descender 问题） */
 .seg button svg { flex: none; width: 12px; height: 12px; }
+/* Category labels have different lengths across languages. Preserve their intrinsic
+   width; on narrow windows wrap instead of clipping icons or words. */
+.pop-add .seg { flex-wrap: wrap; }
+.pop-add .seg button { flex: 1 0 auto; }
 .seg button:hover { color: var(--text); }
 .seg button.active { background: var(--elevated); color: var(--text); box-shadow: var(--shadow-pop); font-weight: 600; }
 html[data-theme="light"] .seg button.active { background: #ffffff; }

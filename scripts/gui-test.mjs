@@ -101,6 +101,8 @@ const FAKE_AU = {
 if (!daemonUrl) {
   // 密闭环境：spawn 原生 Swift daemon（bin/sonicanvasd，缺失时现场构建）
   const home = mkdtempSync(join(tmpdir(), 'sonicanvas-gui-'));
+  // Prevent legacy settings migration from copying the user's real profiles into this fixture.
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ version: 4, profiles: [], blocks: [], meta: {} }));
   const DAEMON_BIN = join(ROOT, 'bin', 'sonicanvasd');
   if (!existsSync(DAEMON_BIN)) {
     console.error('bin/sonicanvasd 不存在 — 先构建:npm run build:control');
@@ -269,8 +271,11 @@ for (const platform of ['macos', 'windows']) {
     ok(`[桌面·${platform}·${lang}] 窗口按钮仅 Windows 显示`,
       await shellPage.locator('#win-controls').isVisible() === (platform === 'windows'));
     await shellPage.click('#topbar-search-input');
-    await shellPage.locator('[data-action="add-tab"]').first().waitFor();
-    const tabs = await shellPage.$$eval('[data-action="add-tab"]', els => els.map(el => ({
+    await shellPage.locator('.seg [data-action="add-tab"]').first().waitFor();
+    await shellPage.locator('.pop-add').evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+    });
+    const tabs = await shellPage.$$eval('.seg [data-action="add-tab"]', els => els.map(el => ({
       label: el.textContent.trim(), width: el.clientWidth, content: el.scrollWidth,
       height: el.clientHeight, contentHeight: el.scrollHeight,
     })));
@@ -279,7 +284,7 @@ for (const platform of ['macos', 'windows']) {
     await shellPage.screenshot({ path: join(SHOT_DIR, `shell-${platform}-${lang}.png`) });
     await shellPage.keyboard.press('Escape');
     ok(`[桌面·${platform}·${lang}] Escape 关闭添加弹层`,
-      !await shellPage.locator('[data-action="add-tab"]').first().isVisible());
+      !await shellPage.locator('.seg [data-action="add-tab"]').first().isVisible());
   }
   await shellPage.close();
 }
