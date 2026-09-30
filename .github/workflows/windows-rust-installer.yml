@@ -2,11 +2,11 @@ name: windows-rust-installer
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ui-refine]
-    paths:
-      - '.github/workflows/windows-rust-installer.yml'
-      - 'packaging/windows-rust/**'
+    inputs:
+      delivery_tag:
+        description: 'Existing draft release to receive installers and validation evidence'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -18,7 +18,7 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\build\rust-installer-target
       RUSTFLAGS: '-C target-feature=+crt-static'
-      DELIVERY_TAG: ui-refine-installers-20260930
+      DELIVERY_TAG: ${{ inputs.delivery_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -28,6 +28,7 @@ jobs:
             ~/.cargo/git
             build/rust-installer-target
           key: windows-rust-installer-${{ hashFiles('windows/shell-rs/Cargo.lock', 'windows/control-rs/Cargo.lock') }}
+          restore-keys: windows-rust-installer-
       - name: Build native engine, Rust app and installer
         shell: pwsh
         run: packaging/windows-rust/build.ps1

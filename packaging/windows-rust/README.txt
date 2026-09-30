@@ -1,4 +1,4 @@
-Sonicanvas - ui-refine - Windows x64
+Sonicanvas - Windows x64
 
 INSTALL: Run the Setup.exe. Requires Windows 10 22H2 (19045) or Windows 11.
 The installer adds a Start menu shortcut and an uninstaller.
@@ -13,9 +13,9 @@ as VB-CABLE (https://vb-audio.com/Cable/). No kernel driver is bundled or
 installed by this package. Physical inputs, outputs and the audio engine
 are included in the application.
 
-This is an unsigned test build. Windows may show an unknown-publisher prompt.
+This application and installer are not code signed. Windows may show an unknown-publisher prompt.
 Build and installer checks do not constitute real audio-hardware acceptance.
 Source commit and build details are recorded in BUILD-INFO.json.
 
 Settings are stored in %LOCALAPPDATA%\Sonicanvas and retained on uninstall.
-Source: https://github.com/open-string/Sonicanvas/tree/ui-refine
+Source: https://github.com/open-string/Sonicanvas/tree/main

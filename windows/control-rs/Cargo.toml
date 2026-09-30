@@ -1,6 +1,6 @@
 [package]
 name = "sonicanvasd-rs"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Sonicanvas Windows control-plane daemon (Rust rewrite of windows/control)"
 

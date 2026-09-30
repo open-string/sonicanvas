@@ -1,22 +1,8 @@
-# build-dmg — 双架构 DMG 编译（x86_64 + arm64）
-#
-# 触发：push 到 main / 手动 / 打 tag（v*）。
-#   - 每次 build 产出两个架构的 DMG，上传为 workflow artifacts（GitHub 页面可下载）。
-#   - tag（v*）额外创建 Release 并附上两个 DMG（公开直链，分发用）。
-#
-# 架构映射（build-dmg.sh 按 uname -m 自动探测，与 runner 匹配即可）：
-#   - macos-15-intel → x86_64（Intel 镜像 2027-08 退役，届时 GitHub 不再提供 x86_64 macOS runner）
-#   - macos-15      → arm64（Apple Silicon）
-#
-# 依赖全部为 macOS runner 自带工具（swiftc / clang / hdiutil / sips / iconutil），
-# 内嵌 Node 由 build-dmg.sh 从 nodejs.org 下载（dist/cache 缓存复用）。
-
 name: build-dmg
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       delivery_tag:
@@ -25,7 +11,7 @@ on:
         type: string
 
 permissions:
-  contents: write # tag 构建创建 Release 需要
+  contents: write # Upload to an existing draft; publication is a separate reviewed step.
 
 concurrency:
   group: build-dmg-${{ github.ref }}
@@ -58,6 +44,7 @@ jobs:
 
       - name: Upload artifact
         if: inputs.delivery_tag == ''
+        continue-on-error: true # Optional diagnostics; release builds use draft assets.
         uses: actions/upload-artifact@v4
         with:
           name: Sonicanvas-dmg-${{ matrix.arch }}
@@ -71,29 +58,3 @@ jobs:
           GH_REPO: ${{ github.repository }}
           DELIVERY_TAG: ${{ inputs.delivery_tag }}
         run: gh release upload "$DELIVERY_TAG" dist/*.dmg --clobber
-
-  release:
-    name: Release（tag）
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true # 两个架构的 DMG 合到同一目录
-
-      - name: Attach DMGs to Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }} # 本 job 无 checkout（无 .git），gh 无法从 remote 推断仓库，必须显式指定
-        run: |
-          ls -lh dist/
-          # 只有「Release 已存在」才走 upload 兜底 —— 无脑 `|| upload` 会把权限/网络等
-          # 真实错误一并吞掉（且 create 失败时 upload 多半同样失败，错误被顶替）
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/*.dmg \
-              --title "Sonicanvas $GITHUB_REF_NAME" --generate-notes
-          fi

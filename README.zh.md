@@ -9,15 +9,13 @@
 
 [English README →](README.md)
 
-## Windows 预览版
+## Windows
 
-Windows 10 22H2（build 19045）/ Windows 11 x64 预览版位于 [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5)，从 `codex/windows-migration` 分支创建。**根据 2026 年 9 月 16 日对先前预览版的用户测试反馈，应用声音获取和绝大部分应用层功能已经跑通。** 该反馈不代表本次 Win10 兼容性已验收。 反馈范围与剩余验收见 [分支当前状态](docs/windows-branch-status.zh.md)。
+v1.2.0 同时提供 Rust/Tauri 桌面应用、Windows x64 安装程序与 macOS 版本。下载 [Windows 安装程序](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_Windows_x64-Setup.exe) 或 [便携 ZIP](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_Windows_x64-Portable.zip)。
 
-虚拟声卡采用 **Sonicanvas 自研 WaveRT 驱动**，不依赖 VB-CABLE。**虚拟声卡和原声接管仍需准备驱动测试签名环境后测试。** 安装包包含测试签名驱动文件，但不会自动安装内核驱动或修改 Windows 启动设置；准备步骤见 [驱动测试指南](windows/driver/WINDOWS-DRIVER-TEST.md)。复制模式的单应用取音、录音可以先在未安装驱动的环境中测试。
+目标系统为 Windows 10 22H2（19045）和 Windows 11 x64；缺少 WebView2 时安装程序会引导安装。虚拟路由使用自行安装的 VB-CABLE 等外部线材；此包不含 Windows 内核驱动，也无需开启测试签名模式。Windows 应用与安装程序未签名。自动安装与音频文件测试不代表两种系统的真实设备验收。详见 [发布说明](docs/release-v1.2.0.md) 和 [Windows 构建指南](windows/README.md)。
 
-Preview 6 新增实际兼容性探测、受保护的设备管理服务和正式安装包构建入口；Win10 实机验收与微软驱动签名仍需完成，见 [正式版推进说明](docs/windows-release-readiness.zh.md)。
-
-下载见 [单文件 EXE 安装包](docs/windows-preview-6-validation.zh.md)，使用步骤见 [Windows 测试指南](windows/WINDOWS-TEST-GUIDE.md)，自动化证据见 [Preview 5 验证记录](docs/windows-preview-5-validation.zh.md)，逐项对齐见 [功能对齐表](windows/parity.md)。以下功能概览介绍 macOS 版本。
+以下功能概览介绍 macOS；Windows 使用 WASAPI，不支持 Apple AU 插件。
 
 ![画布](docs/canvas-zh-dark.png)
 *绿色实线 = 正在流动的音频；每个节点自带音量与实时电平*
@@ -44,8 +42,8 @@ Preview 6 新增实际兼容性探测、受保护的设备管理服务和正式�
 
 | 安装包 | 机型 |
 |---|---|
-| [`Sonicanvas_1.1.0_arm64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_arm64.dmg) | Apple 芯片（M1 及以后） |
-| [`Sonicanvas_1.1.0_x86_64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.1.0_x86_64.dmg) | Intel 芯片 |
+| [`Sonicanvas_1.2.0_arm64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.2.0_arm64.dmg) | Apple 芯片（M1 及以后） |
+| [`Sonicanvas_1.2.0_x86_64.dmg`](https://github.com/open-string/sonicanvas/releases/latest/download/Sonicanvas_1.2.0_x86_64.dmg) | Intel 芯片 |
 
 > 不确定机型：苹果菜单 →「关于本机」，显示「芯片」即 Apple 芯片。新版本发布后文件名会带新版本号，从 [Releases 页面](https://github.com/open-string/sonicanvas/releases/latest)取最新即可。
 

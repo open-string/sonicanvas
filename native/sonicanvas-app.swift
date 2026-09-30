@@ -617,7 +617,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         proc.executableURL = URL(fileURLWithPath: launch.daemonBin)
         proc.arguments = ["serve", "--port", String(port)]
         var env = ProcessInfo.processInfo.environment
-        let homeDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/sonicanvas")
+        // Match the daemon's explicit data-directory override (also used for isolated acceptance runs).
+        let customHome = env["SONICANVAS_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+        let homeDir = customHome ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/sonicanvas")
         try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
         env["SONICANVAS_HOME"] = homeDir
         env["SONICANVAS_SUPERVISED"] = "1"

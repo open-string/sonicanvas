@@ -3444,7 +3444,7 @@ dependencies = [
 
 [[package]]
 name = "sonicanvas-shell"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rfd",
  "serde_json",
@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "sonicanvasd-rs"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-stream",
  "axum",
