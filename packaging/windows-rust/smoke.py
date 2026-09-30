@@ -54,15 +54,20 @@ def launch(label):
                 except Exception:
                     time.sleep(.5)
             assert browser, 'WebView2 did not start'
-            deadline = time.monotonic() + 30
-            page = None
-            while time.monotonic() < deadline:
-                pages = [p for context in browser.contexts for p in context.pages if p.url.startswith('http://127.0.0.1:')]
-                if pages:
-                    page = pages[0]
-                    break
-                time.sleep(.2)
-            assert page, 'No Sonicanvas page in WebView2'
+            # Sync Playwright delivers CDP events while executing Playwright calls.
+            # Polling cached context.pages/page.url with time.sleep can miss a window
+            # created just after connect_over_cdp, even while the app is fully loaded.
+            assert browser.contexts, 'No WebView2 browser context'
+            context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=60000)
+            try:
+                page.wait_for_url(lambda url: str(url).startswith('http://127.0.0.1:'), timeout=60000)
+            except Exception:
+                (evidence / (label + '-pages.json')).write_text(json.dumps([
+                    {'url': p.url} for c in browser.contexts for p in c.pages
+                ], indent=2), encoding='utf-8')
+                page.screenshot(path=str(evidence / (label + '-failed.png')))
+                raise
             page.wait_for_load_state('domcontentloaded')
             page.locator('body').wait_for()
             page.wait_for_timeout(2500)

@@ -21,7 +21,8 @@ jobs:
       DELIVERY_TAG: ${{ inputs.delivery_tag }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -30,6 +31,7 @@ jobs:
           key: windows-rust-installer-${{ hashFiles('windows/shell-rs/Cargo.lock', 'windows/control-rs/Cargo.lock') }}
           restore-keys: windows-rust-installer-
       - name: Build native engine, Rust app and installer
+        id: package
         shell: pwsh
         run: packaging/windows-rust/build.ps1
       - name: Install, open, reinstall and uninstall the packaged app
@@ -66,3 +68,12 @@ jobs:
           $files = Get-ChildItem build/windows-rust-installer/*-Setup.exe, build/windows-rust-installer/*-Portable.zip, build/windows-rust-installer/SHA256SUMS.txt
           gh release upload $env:DELIVERY_TAG @($files.FullName) --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Cache compiled dependencies even when installation checks fail
+        if: always() && steps.package.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/rust-installer-target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
