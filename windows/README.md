@@ -1,6 +1,6 @@
 # Windows 开发入口
 
-状态日期：2026-09-18；分支：`rust`。
+状态日期：2026-09-30；分支：`ui-refine`。
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。`rust` 分支起
 Windows 栈为全 Rust：控制面守护进程与桌面壳由 Rust 实现（替代早期 C#/.NET 版，
@@ -54,6 +54,27 @@ cmake --build build/windows-mingw --target sc-audio-win -j
 
 MinGW 注意：CMakeLists 已带 GCC 去虚化误编译修复（`-fno-devirtualize`），勿回退。
 
+### Windows x64 安装包与便携 ZIP（MSVC）
+
+在安装了 Visual Studio 2022 C++ 工具、Rust、CMake、Python 与 Inno Setup 6 的
+Windows 机器上，从仓库根目录运行：
+
+```powershell
+pwsh -File packaging/windows-rust/build.ps1
+python -m pip install playwright
+python packaging/windows-rust/smoke.py build/windows-rust-installer
+```
+
+该入口从当前 checkout 重编 C++ 音频核、Rust 控制面与 Tauri 壳，运行 C++/Rust
+测试和原生文件播放录音测试，再生成 `build/windows-rust-installer/*-Setup.exe`
+与 `*-Portable.zip`。安装测试覆盖带空格/中文路径、文件哈希、实际 WebView2 窗口、
+音频核就绪、重装与卸载保留用户数据；不代表真实声卡与端点传音验收。
+
+安装程序按用户安装；缺少 WebView2 时运行微软签名的在线引导安装程序。
+此包不含虚拟声卡内核驱动。未配置发布证书，产物是未签名测试构建。
+对应流水线：`.github/workflows/windows-rust-installer.yml`。本次交付使用预先创建的
+GitHub 草稿 Release 存储产物，以避开 Actions artifact 存储额度限制。
+
 ## 运行
 
 守护进程（浏览器模式）：
@@ -72,7 +93,8 @@ control-rs/target/release/sonicanvasd-rs.exe \
   测试，`--control` 直接传 Rust exe（`.dll` 仍走 `--dotnet` 前缀，兼容历史产物）。
 - `tests/cli_smoke.py`、`native_protocol.py` 与 C++ ctest 套件照旧。
 - 已随 C# 移除：cli_http / compare_mac_model / installer_tests / release_gate_tests
-  及 Inno Setup 安装管线、windows.yml / windows-installer.yml CI；Rust 化 CI 待补。
+  及旧 Inno Setup 安装管线、windows.yml / windows-installer.yml CI。
+  Rust 安装包与验证改用 `packaging/windows-rust/` 和 `windows-rust-installer.yml`。
 - 实机验收（CI 覆盖不了的真实硬件项）按
   [docs/windows-hardware-acceptance.zh.md](../docs/windows-hardware-acceptance.zh.md)
   执行并回填结果。
