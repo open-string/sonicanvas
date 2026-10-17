@@ -788,6 +788,7 @@ final class MixNode {
     var seqState: SeqState? // 仅 seq 节点持有
     var pluginInst: GraphPluginInstance? // plugin 节点：格式宿主实例（CLAP/AU/LV2；实例缓存所有权的强引用副本）
     var pluginError: String? // 加载失败原因（节点降级直通）
+    var sepEngine: SeparatorEngine? // separator 节点：音乐分离 worker 引擎（SeparatorCache 所有权的强引用副本）
     var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int, delay: EdgeDelay?)] = [] // delay = PDC 对齐环
     // —— 延迟补偿（PDC）——
     var totalLatency = 0 // 本节点输出的累计延迟（parseGraph 拓扑序回填；汇合点据此给快边挂环）
@@ -1347,6 +1348,11 @@ final class CoreSession: @unchecked Sendable {
                     node.pluginError = "加载失败: \(plid)"
                 }
             }
+            // separator 节点：worker 引擎缓存按节点键采纳/新建（失败降级静音，不阻塞整图）。
+            // acquire 内同步等 handshake（权重加载 1-3s；期间旧图继续驱动，无咔哒）。
+            if kind == "separator" {
+                node.sepEngine = SeparatorCache.shared.acquire(nodeKey: key, config: SepConfig.fromEnv())
+            }
             // 步进音序器：16 步 + 走带参数 + 路由目标（乐器实例/MIDI 出口在此解析，驱动期零查表）
             if let sq = n["seq"] as? [String: Any] {
                 node.seqBpm = min(300, max(30, (sq["bpm"] as? NSNumber)?.doubleValue ?? 120))
@@ -1435,7 +1441,7 @@ final class CoreSession: @unchecked Sendable {
                 }
                 node.edgesIn[i].delay = adopted ?? EdgeDelay(frames: need)
             }
-            node.totalLatency = inLat + min((node.pluginInst?.latency ?? 0) + node.extraLatency, 96000)
+            node.totalLatency = inLat + min((node.pluginInst?.latency ?? 0) + node.extraLatency + (node.sepEngine?.latencySamples ?? 0), 96000)
         }
         // —— 音序器目标回填（乐器实例 + MIDI 出口）：控制线程解析，驱动期零查表 ——
         for n in nodesRaw {
@@ -1444,6 +1450,7 @@ final class CoreSession: @unchecked Sendable {
             node.seqOuts = MidiManager.shared.resolveOuts(n["seqOuts"] as? [String] ?? [])
         }
         PluginInstanceCache.shared.reconcile(activeKeys: Set(nodes.filter { $0.kind == "plugin" }.map { $0.key }))
+        SeparatorCache.shared.reconcile(activeKeys: Set(nodes.filter { $0.kind == "separator" }.map { $0.key }))
         return MixGraph(order: order)
     }
 
@@ -1828,6 +1835,29 @@ final class CoreSession: @unchecked Sendable {
                             for c in 0..<D { ob[f * D + c] = s }
                         }
                     }
+                }
+                hasOut = true
+            } else if node.kind == "separator" {
+                // 音乐分离：inScratch（交错立体声）→ worker 引擎 → outScratch（交错 4ch，
+                // drums/bass/other/vocals 单声道）。引擎内部环形缓冲 + 子进程管线，音频
+                // 线程只做短临界区拷贝；预热期/失败/溢出输出静音（引擎内已处理）。
+                if let eng = node.sepEngine {
+                    node.inScratch.withUnsafeBufferPointer { ib in
+                        node.outScratch.withUnsafeMutableBufferPointer { ob in
+                            eng.process(inBuf: inCh > 0 ? ib.baseAddress : nil, inCh: inCh,
+                                        outBuf: ob.baseAddress!, outCh: D, frames: frames)
+                        }
+                    }
+                    if gRamp || gEnd != 1.0 {
+                        node.outScratch.withUnsafeMutableBufferPointer { ob in
+                            for f in 0..<frames {
+                                let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                                for c in 0..<D { ob[f * D + c] *= gf }
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..<frames * D { node.outScratch[i] = 0 }
                 }
                 hasOut = true
             } else {
@@ -2974,8 +3004,10 @@ func runGraphSelftest() {
     if getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] graph applied\n".data(using: .utf8)!) }
     let ticks = max(1, (obj["ticks"] as? NSNumber)?.intValue ?? 100)
     let frames = max(1, (obj["frames"] as? NSNumber)?.intValue ?? 480)
+    let tickMs = max(0, (obj["tickMs"] as? NSNumber)?.doubleValue ?? 0)
     for t in 0..<ticks {
         session.driveMix(frames: frames)
+        if tickMs > 0 { usleep(UInt32(tickMs * 1000)) } // 实时节奏（separator 等子进程节点测试）
         if t == 0 && getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] first tick done\n".data(using: .utf8)!) }
     }
     // reapply：同一张图再 mix.set 一次（模拟拖参数滑杆触发的重编译），继续跑几拍。
