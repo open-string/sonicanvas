@@ -45,6 +45,7 @@ export const ICON = {
   block: I('<rect x="4" y="10.5" width="16" height="9" rx="2"/><path d="M8 10.5V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3.5"/><path d="M4 14.5h16"/>'),
   crosshair: I('<circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/>'),
   dots: I('<circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/>'),
+  split: I('<path d="M3.5 12H8"/><path d="M8 12c5 0 3-7.5 8.5-7.5h4"/><path d="M8 12c5 0 3-2.5 8.5-2.5h4"/><path d="M8 12c5 0 3 2.5 8.5 2.5h4"/><path d="M8 12c5 0 3 7.5 8.5 7.5h4"/>'),
 };
 
 export const kindIcon = {
@@ -61,6 +62,7 @@ export const kindIcon = {
   recorder: ICON.rec,
   plugin: ICON.knobs,
   block: ICON.block,
+  separator: ICON.split,
   device: ICON.speaker,
 };
 

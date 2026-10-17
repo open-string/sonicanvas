@@ -1733,6 +1733,12 @@ function procNodeHtml(n) {
         </button>
         ${meta ? '' : `<span class="pp-miss" title="${t('plugin.metaMissing')}">${ICON.warn}</span>`}
       </div>`;
+  } else if (n.kind === 'separator') {
+    // 音乐分离：4 个输出端口对应 stem 单声道（drums/bass/other/vocals，L+R 下混）
+    body = `
+      <div class="sep-stems">
+        ${['drums', 'bass', 'other', 'vocals'].map((s, i) => `<span class="sep-stem" title="out ${i + 1}">${t(`sep.stem.${s}`)}</span>`).join('')}
+      </div>`;
   } else if (n.kind === 'recorder') {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
     body = `
@@ -4008,6 +4014,7 @@ function addPluginRows(q, d, rowsOnly) {
       ['mixer', ICON.flow, t('add.pluginMixerDesc'), 'var(--kind-mixer)'],
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
+      ['separator', ICON.split, t('add.pluginSeparatorDesc'), 'var(--kind-separator)'],
       ['tone', ICON.wave, t('add.pluginToneDesc'), 'var(--kind-input)'],
       ['player', ICON.play, t('add.pluginPlayerDesc'), 'var(--kind-player)'],
     ].filter(([k, , desc]) => `${kindLabel(k)} ${desc} ${KIND_ZH[k] || ''}`.toLowerCase().includes(q));

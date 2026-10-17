@@ -53,6 +53,7 @@
   --kind-player: #4ade80;
   --kind-seq: #22d3ee;
   --kind-block: #818cf8;
+  --kind-separator: #f97316;
 
   /* meters & controls */
   --lvl-low: #3ddc84;
@@ -144,6 +145,7 @@ html[data-theme="light"] {
   --kind-player: #16a34a;
   --kind-seq: #0891b2;
   --kind-block: #4f46e5;
+  --kind-separator: #ea580c;
 
   --lvl-low: #16a34a;
   --lvl-mid: #ca8a04;
@@ -463,6 +465,18 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .pnode.kind-recorder { --kind: var(--kind-recorder); }
 .pnode.kind-plugin { --kind: var(--kind-plugin); }
 .pnode.kind-block { --kind: var(--kind-block); }
+.pnode.kind-separator { --kind: var(--kind-separator); }
+
+/* 音乐分离卡：4 个输出端口对应的 stem 标签 */
+.sep-stems {
+  display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px;
+}
+.sep-stem {
+  font-size: 10px; line-height: 1; padding: 3px 6px; border-radius: 4px;
+  color: var(--kind-separator);
+  background: color-mix(in srgb, var(--kind-separator) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--kind-separator) 35%, transparent);
+}
 
 /* ================= 端口（每声道一个） ================= */
 

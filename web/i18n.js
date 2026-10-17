@@ -68,6 +68,13 @@ const zh = {
   'kind.midi': 'MIDI 设备',
   'kind.seq': '音序器',
   'kind.block': 'Block',
+  'kind.separator': '音乐分离',
+
+  // —— 音乐分离节点（SCNet 四分轨）——
+  'sep.stem.drums': '鼓',
+  'sep.stem.bass': '贝斯',
+  'sep.stem.other': '其他',
+  'sep.stem.vocals': '人声',
 
   // —— 步进音序器（v14）——
   'seq.play': '播放',
@@ -364,6 +371,7 @@ const zh = {
   'add.pluginMixerDesc': '多路输入混成一路，每路独立音量',
   'add.pluginFilterDesc': '低通 / 高通 / 增益',
   'add.pluginRecDesc': '把输入录制成 WAV 文件',
+  'add.pluginSeparatorDesc': '立体声进，分出鼓/贝斯/其他/人声四路单声道',
   'add.actPin': '固定',
   'add.actPinned': '已固定',
   'add.actAdd': '添加',
@@ -651,6 +659,13 @@ const en = {
   'kind.midi': 'MIDI device',
   'kind.seq': 'Sequencer',
   'kind.block': 'Block',
+  'kind.separator': 'Music separator',
+
+  // —— Music separator node (SCNet 4-stem) ——
+  'sep.stem.drums': 'Drums',
+  'sep.stem.bass': 'Bass',
+  'sep.stem.other': 'Other',
+  'sep.stem.vocals': 'Vocals',
 
   // —— Step sequencer (v14) ——
   'seq.play': 'Play',
@@ -947,6 +962,7 @@ const en = {
   'add.pluginMixerDesc': 'Mix several inputs into one, with per-input volume',
   'add.pluginFilterDesc': 'Low-pass · high-pass · gain',
   'add.pluginRecDesc': 'Record the input to a WAV file',
+  'add.pluginSeparatorDesc': 'Stereo in, splits drums/bass/other/vocals mono stems',
   'add.actPin': 'Pin',
   'add.actPinned': 'Pinned',
   'add.actAdd': 'Add',
