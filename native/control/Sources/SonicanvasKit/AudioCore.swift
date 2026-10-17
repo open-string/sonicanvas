@@ -1025,6 +1025,9 @@ open class AudioCore {
                 }
             } else if node.kind == "recorder" {
                 core["kind"] = .string("recorder")
+            } else if node.kind == "separator" {
+                // 音乐分离：核内 kind=separator，配置（权重/档位）走核进程环境变量
+                core["kind"] = .string("separator")
             } else if node.kind == "soundcard" {
                 core["kind"] = .string("soundcard")
                 core["source"] = .string(node.id)

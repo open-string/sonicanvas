@@ -6,7 +6,7 @@ public let MAX_CHANNELS = 64
 public let CONFIG_VERSION = 4
 
 public let SOURCE_KINDS = ["input", "application", "system", "tone", "midi", "player", "seq"]
-public let PROCESSOR_KINDS = ["mixer", "filter", "recorder", "plugin", "block"]
+public let PROCESSOR_KINDS = ["mixer", "filter", "recorder", "plugin", "block", "separator"]
 public let PLUGIN_FORMATS = ["clap", "au", "lv2", "vst3"]
 public let OUTPUT_KINDS = ["device", "midiout"]
 public let SOUNDCARD_KINDS = ["soundcard"]
@@ -17,7 +17,7 @@ public let KIND_TYPE: [String: String] = [
     "midi": "source", "player": "source", "seq": "source",
     "midiout": "output",
     "mixer": "processor", "filter": "processor", "recorder": "processor",
-    "plugin": "processor", "block": "processor",
+    "plugin": "processor", "block": "processor", "separator": "processor",
     "device": "output", "soundcard": "soundcard",
 ]
 
@@ -26,6 +26,7 @@ public let KIND_LABEL: [String: String] = [
     "midi": "MIDI 设备", "player": "播放器", "seq": "音序器", "midiout": "MIDI 输出",
     "mixer": "混音器", "filter": "滤波器", "recorder": "录音机", "plugin": "音频插件",
     "block": "Block", "device": "输出设备", "soundcard": "声卡",
+    "separator": "音乐分离",
 ]
 
 public let FILTER_TYPES = ["gain", "lowpass", "highpass"]
@@ -301,6 +302,12 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         ch = 0
     } else if kind == "block" {
         ch = min(blockDef!.outputs.count, 8)
+    } else if kind == "separator" {
+        // 音乐分离：输出恒为 4 个 stem 单声道（drums/bass/other/vocals，L+R 下混）
+        if let v = channelsOk(spec["channels"]), v != 4 {
+            throw ModelError("separator 输出通道恒为 4（drums/bass/other/vocals 单声道）")
+        }
+        ch = 4
     } else {
         let fallback = kind == "plugin" ? (pluginSpec?["outChannels"]?.doubleValue ?? 2) : 2
         guard let v = channelsOk(spec["channels"] ?? .double(Double(fallback))) else {
@@ -317,6 +324,13 @@ public func createNode(_ spec: JSONValue) throws -> Node {
     } else if kind == "plugin", roundedInt(spec["inChannels"] ?? pluginSpec?["inChannels"]) == 0 {
         inChannels = 0 // 乐器插件:无音频输入端口,声音由 MIDI 连线驱动
     } else if type == "processor" {
+        if kind == "separator" {
+            // 立体声输入固定（spec 里显式给别的值直接拒绝，先于通用覆盖链）
+            if let v = channelsOk(spec["inChannels"]), v != 2 {
+                throw ModelError("separator 输入通道恒为 2（立体声）")
+            }
+            inChannels = 2
+        } else {
         let raw: JSONValue?
         if kind == "filter" {
             raw = .double(Double(ch))
@@ -333,6 +347,7 @@ public func createNode(_ spec: JSONValue) throws -> Node {
             throw ModelError("inChannels must be an integer between 1 and \(MAX_CHANNELS)")
         }
         inChannels = v
+        }
     } else if kind == "application" {
         inChannels = 2 // 应用常驻输入端口:送音(经虚拟输入设备)
     }
