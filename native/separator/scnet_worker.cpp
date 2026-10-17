@@ -1676,6 +1676,7 @@ struct Job {
     Arr spec;             // (4, Fr, T) normalized input
     float mean = 0, sd = 1;
     bool do_norm = false;
+    bool silent = false;  // 全零上下文：流水线各级直接放行（stems 已预置零）——空闲图不烧 CPU
     // intermediates (owned by whichever stage currently holds the job)
     Arr x;                // encoder out
     std::vector<Arr> skips;
@@ -1723,6 +1724,10 @@ static void pipe_stage(int sid, const Model& model, Stft& stft, Chan& in, Chan& 
     tpool_depth = 1;  // parfor stays serial inside a pipeline stage
     while (Job* jp = in.pop()) {
         Job& j = *jp;
+        if (j.silent) {  // 静音旁路：stems 预置零，sink 照常发射（保持流连续）
+            out.push(jp);
+            continue;
+        }
         double t0 = prof_now0();
         if (sid == 0) {  // encoder: 3 sd_blocks
             Arr x = j.spec;
@@ -2113,7 +2118,19 @@ static int run_stream(const std::string& wdir, int ctx_frames, int emit_frames,
                        (size_t)n * 4);
         }
         double sum = 0;
-        for (int64_t i = 0; i < C; i++) sum += 0.5 * (seg[i] + seg[(size_t)C + i]);
+        float maxAbs = 0;
+        for (int64_t i = 0; i < C; i++) {
+            const float m = 0.5f * (seg[i] + seg[(size_t)C + i]);
+            sum += m;
+            maxAbs = std::max(maxAbs, std::fabs(m));
+        }
+        if (maxAbs < 1e-9f) {
+            // 全零上下文：跳过归一化/STFT/前向（stems 已预置零），流水线直通 ——
+            // 空闲图（无输入或上游静音）不再满核空转
+            j->silent = true;
+            chans[0].push(j);
+            return;
+        }
         double mean = sum / C;
         double var = 0;
         for (int64_t i = 0; i < C; i++) {
