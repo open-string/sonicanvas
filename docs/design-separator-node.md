@@ -27,7 +27,7 @@ Apple Accelerate + AVX2），vendor 为 `native/separator/scnet_worker.cpp` 并�
   `{"ok":true,"latency_sec":…,"out_channels":4,"stems":[…],"sample_rate":48000}`，
   之后 raw 交错 f32 4ch @48k。日志全部走 stderr。
 - 延迟：算法延迟 `nfft + (N-1)·hop`（Sechet readout，与上下文 T 无关）+ 一次前向的
-  计算余量 margin + 重采样群延迟。默认 T=80/N=32/margin=0.9s ≈ **1.71s**，在 PDC
+  计算余量 margin + 重采样群延迟。默认 T=64/N=32/margin=0.9s ≈ **1.71s**，在 PDC
   2s 上限内；handshake 上报后计入 `totalLatency`（parseGraph 拓扑序累计），
   并行干路经 PDC 对齐不梳状滤波。
 
@@ -36,9 +36,18 @@ Apple Accelerate + AVX2），vendor 为 `native/separator/scnet_worker.cpp` 并�
 - `SeparatorEngine`：spawn worker → 同步等 handshake（权重加载 1-3s，期间旧图继续
   驱动无咔哒；超时 15s）→ 双 SPSC ring + writer/reader 线程。音频线程入口
   `process()` 只做 ring 短临界区拷贝（零堆分配；锁先例 = recorder 分支）。
-- **抖动缓冲 playpoint**：out-ring 水位 ≥ latencySamples 才起播（预热），此后恒速
-  读取——worker 每趟整块产出（步进 743ms 音频/趟），ring 吸收集散。
-  不足补零并计 underrun（CPU 瞬时超载自愈）；in-ring 满溢丢最旧计 overflow。
+- **自适应 playpoint（NetEQ 式）**：基准门限 = handshake 延迟（水位一律按 4ch 帧数
+  比较——初版曾错拿帧数比 ring 的 float 计数，门限实际只有设计值 1/4，已修）。
+  欠载事件 → 目标额外延迟 +32ms（上限 +1.5s）并**暂停消费**直到水位回充：代价是
+  插入一段静音间隙，换取此后整块不断流，暂停期不重复计欠载；连续 30s 干净回放 →
+  在头部 16ms 窗口内四声道最大幅度最小的帧处丢弃 ≤8ms 缓慢回收（近似零交叉丢弃，
+  咔哒最小化）。全部在音频线程内完成，零分配；状态经 `SeparatorCache.statuses()`
+  随 graph-selftest 输出（targetExtraMs/holding/outUnderflow），供回归断言。
+  worker 每趟整块产出（步进 743ms 音频/趟），ring 吸收集散；in-ring 满溢丢最旧计
+  overflow。
+- **线程 QoS**：worker 的 5 级流水/生产者/sink 线程与核侧 writer/reader 线程均设
+  USER_INITIATED——满核时明确低于交互/音频带（核无输出端点的 10ms 兜底线程是普通
+  优先级，default QoS 的 5 个满核线程会同带竞争饿死它）。
 - **降级**：worker 缺失/权重坏/handshake 失败/中途退出 → 节点输出静音（照
   pluginError 模式不阻塞整图）；下一次 mix.set 重编译重新 acquire 即重试。
   SIGPIPE 进程级忽略，worker 死亡不会带崩核。
@@ -50,19 +59,25 @@ Apple Accelerate + AVX2），vendor 为 `native/separator/scnet_worker.cpp` 并�
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `SONICANVAS_SEPARATOR_BIN` | 核同目录 `scnet-worker` | worker 可执行文件 |
-| `SONICANVAS_SEPARATOR_WEIGHTS` | lab 下 `pretrained/scnet_scratch_t80` | 权重束目录（weights.bin + manifest.txt） |
-| `SONICANVAS_SEPARATOR_CTX_FRAMES` | 80 | 上下文 STFT 帧数 T，**必须与权重束匹配**（worker 启动时校验 manifest，错配直接失败） |
+| `SONICANVAS_SEPARATOR_WEIGHTS` | lab 下 `pretrained/scnet_scratch_t64` | 权重束目录（weights.bin + manifest.txt） |
+| `SONICANVAS_SEPARATOR_CTX_FRAMES` | 64 | 上下文 STFT 帧数 T，**必须与权重束匹配**（worker 启动时校验 manifest，错配直接失败） |
 | `SONICANVAS_SEPARATOR_EMIT_FRAMES` | 32 | 每趟发射 hop 数 N（算力/延迟权衡：N=1 → 93ms 但需 GPU；N=32 → 813ms+margin） |
-| `SONICANVAS_SEPARATOR_MARGIN_SEC` | 0.9 | 延迟余量（覆盖单趟计算时间；本机级 t80 单趟最慢级 ~725ms） |
+| `SONICANVAS_SEPARATOR_MARGIN_SEC` | 0.9 | 延迟余量（覆盖单趟计算波动；另有自适应 playpoint 兜底，见上） |
 | `SONICANVAS_SEPARATOR_SELFTEST` | — | 测试钩子：worker 以 `--self-test <秒>` 回环模式运行（不加载权重；ch0=L、ch1=R、ch2=(L+R)/2、ch3=静音） |
+| `SONICANVAS_SEPARATOR_SELFTEST_STALL` | — | 测试钩子：`"N,M"` = 每 N 块注入 M 毫秒停顿，验证自适应 playpoint |
 
 权重束后缀语义（export_weights.py）：`t64/t80/t96` = 上下文帧数档（1.46s/1.83s/2.21s，
-质量随窗长升、t80 为部署甜点）；`w2/w3` = 窗秒档（OLA 用）。
+质量随窗长升、t80 为离线甜点）；`w2/w3` = 窗秒档（OLA 用）。
+
+**默认档 = t64**：t80 在本机级 CPU 上 RTF≈0.98 临界（热节流即欠载）；t64 换约
+1.8× 吞吐裕量，分离质量差零点几 dB。要切回 t80：`WEIGHTS=…t80` + `CTX_FRAMES=80`。
+两档延迟相同（算法延迟只依赖 N，与 T 无关，默认 ≈1.71s）。
 
 ## 性能特征（本机级 CPU，i7-9750H 实测口径）
 
-- t80/N=32：流水化吞吐 = 最慢级 ≈ 725ms / 743ms 音频步进 → RTF ≈ 0.98（**偏紧**，
-  热节流时会欠载静音；换 `scnet_scratch_t64` 权重 + CTX_FRAMES=64 可到 RTF≈0.56）。
+- t80/N=32：流水化吞吐 = 最慢级 ≈ 725ms / 743ms 音频步进 → RTF ≈ 0.98（**偏紧**）。
+- t64/N=32（默认档）：实测全速 10s/8.6s → RTF ≈ 0.86（含启动开销；干净环境下
+  文档口径 ~0.56），配合自适应 playpoint 可吸收趟级波动。
 - 5 级流水（enc / dp0-1 / dp2-3 / dp4-5 / dec+iSTFT 各一线程）是单流实时的前提
   （单线程全趟 ≈ 1.94s > 步进预算）。
 
@@ -92,5 +107,10 @@ Apple Accelerate + AVX2），vendor 为 `native/separator/scnet_worker.cpp` 并�
   录音分段 RMS 与 worker 直连一致；频谱确认 stem 路由正确（bass→80Hz、other→3kHz、
   vocals→颤音谐波族、drums 近静音）。首次 E2E 曾出现时间线异常，根因是上一个 worker
   在后台满核分离静音抢占 CPU（RTF>1 欠载）——由此加入静音旁路（空闲 CPU 416%→2.3%）。
-- 回归：`npm test` 93/93（含 separator API/DSP 新测试）、`npm run test:gui` 全过、
-  conformance swift/rust/cross 全过。
+- **自适应 playpoint**：self-test 回环每 20 块注入 700ms 停顿 ×2 → 欠载事件 2 次、
+  targetExtraMs=64、hold 吸收间隙其余部分（outUnderflow 仅首拍）、停顿后恢复播放
+  （RMS 0.339 ≈ 全信号×间歇占比）；DspTest 常驻回归。
+- 回归：`npm test` 94/94（含 separator API/DSP/自适应三测试）、`npm run test:gui`
+  全过、conformance swift/rust/cross 全过。
+- **口径修正**：初版 priming 门限错拿「帧数」比 ring 的「float 计数」，实际门限仅
+  设计值 1/4（欠载裕量虚小）；随自适应重构统一为帧数比较修复。
