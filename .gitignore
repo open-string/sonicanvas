@@ -18,6 +18,9 @@ bin/sonicanvasd
 bin/sonicanvas
 bin/SonicanvasApp
 
+# 音乐分离 worker 构建产物(npm run build:worker)
+bin/scnet-worker
+
 # Windows SDK/WDK build and IDE state (source .vcxproj files remain tracked)
 windows/**/.vs/
 windows/**/obj/
