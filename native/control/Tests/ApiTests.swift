@@ -322,6 +322,26 @@ func registerApiTests() {
         try ok(hw["available"]?.boolValue == true)
         try eq(hw["coreaudioDevices"]?.arrayValue?.count, 5)
     }
+
+    it("api: separator 节点(2入4出恒定;非法通道 400;可多实例)") {
+        let home = tempHome("sc-api-")
+        let (daemon, http) = try startTestDaemon(home: home)
+        defer { daemon.shutdown() }
+        let p = try http.api("POST", "/api/profiles", body: ["name": "SEP", "active": true])
+        let pid = p["id"]!.stringValue!
+        let node = try http.api("POST", "/api/profiles/\(pid)/nodes", body: ["kind": "separator"])
+        try eq(node["type"]?.stringValue, "processor")
+        try eq(node["kind"]?.stringValue, "separator")
+        try eq(node["inChannels"]?.intValue, 2)
+        try eq(node["channels"]?.intValue, 4)
+        try ok((node["params"]?["volume"]?.doubleValue ?? 1) == 1, "通用 volume 参数照常")
+        // 显式匹配的端口数可接受；第二个实例同 profile 合法（各起一个 worker）
+        _ = try http.api("POST", "/api/profiles/\(pid)/nodes", body: ["kind": "separator", "channels": 4, "inChannels": 2])
+        let (s1, _, _) = http.request("POST", "/api/profiles/\(pid)/nodes", body: ["kind": "separator", "channels": 8])
+        try eq(s1, 400)
+        let (s2, _, _) = http.request("POST", "/api/profiles/\(pid)/nodes", body: ["kind": "separator", "inChannels": 6])
+        try eq(s2, 400)
+    }
 }
 
 var didTouchProfile = false

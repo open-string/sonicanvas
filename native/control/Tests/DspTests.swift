@@ -140,4 +140,39 @@ func registerDspTests() {
         let ch = direct["sources"]?["s"]?["ch"]?.doubleArray ?? []
         try ok((ch.count > 1 ? ch[1] : 0) > 0.1, "每通道 RMS(源双通道均有)")
     }
+
+    it("DSP: separator 节点 2入4出(worker self-test 回环;预热静音→回声)") {
+        // 依赖 bin/scnet-worker（npm run build:worker；fresh checkout / arm64 跳过）
+        let root = candidateAppRoots().first { fileExists($0 + "/bin/sc-audio") }
+        guard let root, fileExists(root + "/bin/scnet-worker") else {
+            throw TestFailure(message: "SKIP: bin/scnet-worker missing (npm run build:worker)")
+        }
+        setenv("SONICANVAS_SEPARATOR_BIN", root + "/bin/scnet-worker", 1)
+        setenv("SONICANVAS_SEPARATOR_SELFTEST", "0.1", 1)
+        defer {
+            unsetenv("SONICANVAS_SEPARATOR_BIN")
+            unsetenv("SONICANVAS_SEPARATOR_SELFTEST")
+        }
+        let m = try dspRun(.object([
+            "nodes": .array([
+                .object(["key": "s", "kind": "source", "channels": 2, "tone": .object(["freq": .double(440), "amp": .double(0.5)])]),
+                .object(["key": "p", "kind": "separator", "channels": 4, "inChannels": 2]),
+            ]),
+            "edges": .array([
+                .object(["from": .object(["node": "s", "ch": 0]), "to": .object(["node": "p", "ch": 0])]),
+                .object(["from": .object(["node": "s", "ch": 1]), "to": .object(["node": "p", "ch": 1])]),
+            ]),
+            "ticks": 300, "frames": 480, "tickMs": 10, // 实时节奏（子进程管线需要真实时间供数）
+        ]))
+        let src = srcRms(m, "s")
+        try ok(src > 0.3, "源电平正常 rms=\(src)")
+        let out = m["devices"]?["p"]?["output"]?["ch"]?.doubleArray ?? []
+        try ok(out.count == 4, "4 路输出端口 meters")
+        guard out.count == 4 else { return }
+        // 0.1s 延迟预热 + 首 chunk 铺垫后为延迟回声：3s 里 ≈97% 有信号
+        try ok(out[0] > src * 0.7, "ch0(drums)=回声L rms=\(out[0])")
+        try ok(abs(out[1] / out[0] - 1) < 0.05, "ch1(bass)=回声R 与 ch0 一致")
+        try ok(abs(out[2] / out[0] - 1) < 0.05, "ch2(other)=(L+R)/2 与 ch0 一致")
+        try ok(out[3] < 1e-5, "ch3(vocals)=self-test 恒静音 rms=\(out[3])")
+    }
 }

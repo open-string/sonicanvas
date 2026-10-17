@@ -105,11 +105,12 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 {"version":4,"profiles":[Profile],"blocks":[BlockDef],"meta":{"activeProfileId","preferences":{...},"autoHidden":{...}},"undoDepth":n,"redoDepth":n,"revision":<单调递增 int>}
 
 Profile：{"id":"prf_<10hex>","name","nodes":[Node],"edges":[Edge],"createdAt":ms,"updatedAt":ms,"autolife"?:bool,"importWarnings"?:[{nodeId,reason}]}
-Node：{"id":"nd_<10hex>","type":"source|processor|output|soundcard","kind":"input|application|system|tone|midi|player|seq|mixer|filter|recorder|plugin|block|device|soundcard|midiout","channels":n,"inChannels":n,"createdAt":ms,
+Node：{"id":"nd_<10hex>","type":"source|processor|output|soundcard","kind":"input|application|system|tone|midi|player|seq|mixer|filter|recorder|plugin|block|separator|device|soundcard|midiout","channels":n,"inChannels":n,"createdAt":ms,
  "params":{volume,muted,origin:"auto|manual",pinned,mono?,name,filterType?("gain|lowpass|highpass"),freq?,amp?,on?,file?,loop?,steps?[{on,note}x16],bpm?,division?,gate?,playing?,pluginParams?{id:num},pluginState?,inputGains?[num]},
  "ref":{id,name,...随 kind},"x":n,"y":n,"block"?:定义,"replacementBackup"?:obj}
  - ref 形状：input/device {id,name,uid?,platform?,endpointId?...}；soundcard 同+virtual:true；application {id:"app:<name>",name,muteOriginal?,platform?,pid?,executablePath?,processCreatedAt?}；system {id:"system",name:"系统声音"}；tone/seq/player {id:"tone|seq|player",name}；midi {id:"keyboard"|hwId,name,virtual?}；plugin {id:"<format>:<path>#<pluginId>",name,format,path,pluginId,vendor,version,notes?}；block {id:"block",name}
  - GUI 端口计算：source outPorts=物理通道||channels；soundcard 同(cardCh)；processor out=channels(recorder=0)；output out=0；inPorts：output/soundcard=物理||channels；processor=inChannels；source=0
+ - separator（**平台扩展：仅 macOS/x86_64**）：音乐分离处理器（SCNet 四分轨）。创建 spec `{kind:"separator"}`；端口恒为 inChannels=2（立体声）、channels=4（drums/bass/other/vocals 依次对应 out 1..4，每 stem 为 L+R 下混单声道）；显式传其它 channels/inChannels →400。无 NodePatch 专属字段（volume/muted 等通用字段照常）。推理子进程配置走核进程环境变量（SONICANVAS_SEPARATOR_WEIGHTS/BIN/CTX_FRAMES/EMIT_FRAMES/MARGIN_SEC，见 docs/design-separator-node.md）；worker 缺失或权重加载失败时节点降级为静音输出，不影响整图。延迟（默认配置约 1.7s）计入 PDC 补偿。
 Edge：{"id":"ed_<10hex>","from":{"node","ch"},"to":{"node","ch"},"midi"?:bool,"muted"?:bool}
 BlockDef：{"id":"blk_<10hex>","name","nodes":[Node],"edges":[Edge],"createdAt":ms,"inputs":[{node,ch}],"outputs":[{node,ch}],"midiIns":[{node}]}
 
@@ -118,7 +119,7 @@ BlockDef：{"id":"blk_<10hex>","name","nodes":[Node],"edges":[Edge],"createdAt":
 - soundcard：{kind,device:{id,name,uid?},channels?}（BindNode 用 physical.cards 匹配覆写 device 为整卡对象）
 - application：{kind,app:"chrome",executablePath?}；按 executablePath(忽略大小写)或 name 匹配 core.processes，多匹配 400、唯一匹配补 pid/platform/executablePath/processCreatedAt
 - plugin：{kind,plugin:{format,id,path,name?,vendor?,version?,inChannels?,outChannels?,notes?},pluginParams?}（也接受顶层 ref）
-- mixer/recorder：{kind,inChannels?}（mixer 出恒 1ch）；filter：{kind,filterType?}；tone：{kind,on?,freq?,amp?}；player：{kind,file?,loop?,on?}；seq：{kind,steps?,bpm?,division?,gate?,playing?}；midi/midiout：{kind,virtual:true} 或 {kind,device:{id,name}}；block：{kind,blockId} 或 {kind,block:<完整定义>}
+- mixer/recorder：{kind,inChannels?}（mixer 出恒 1ch）；filter：{kind,filterType?}；tone：{kind,on?,freq?,amp?}；player：{kind,file?,loop?,on?}；seq：{kind,steps?,bpm?,division?,gate?,playing?}；midi/midiout：{kind,virtual:true} 或 {kind,device:{id,name}}；block：{kind,blockId} 或 {kind,block:<完整定义>}；separator：{kind}（端口恒 2 入 4 出）
 - 重复设备/应用节点（同 NodeKey=kind+ref.id）→400 "节点已存在：…"
 - 建节点副作用：auto 节点（origin:auto）被连线后置 pinned:true
 
