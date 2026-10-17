@@ -163,6 +163,13 @@ func registerDspTests() {
                 .object(["from": .object(["node": "s", "ch": 1]), "to": .object(["node": "p", "ch": 1])]),
             ]),
             "ticks": 300, "frames": 480, "tickMs": 10, // 实时节奏（子进程管线需要真实时间供数）
+            // 随后替换为去掉 separator 的图：引擎应退役并在宽限后收尸 worker 进程
+            "regraph": .object([
+                "nodes": .array([
+                    .object(["key": "s", "kind": "source", "channels": 2, "tone": .object(["freq": .double(440), "amp": .double(0.5)])]),
+                ]),
+                "edges": .array([]),
+            ]),
         ]))
         let src = srcRms(m, "s")
         try ok(src > 0.3, "源电平正常 rms=\(src)")
@@ -174,6 +181,10 @@ func registerDspTests() {
         try ok(abs(out[1] / out[0] - 1) < 0.05, "ch1(bass)=回声R 与 ch0 一致")
         try ok(abs(out[2] / out[0] - 1) < 0.05, "ch2(other)=(L+R)/2 与 ch0 一致")
         try ok(out[3] < 1e-5, "ch3(vocals)=self-test 恒静音 rms=\(out[3])")
+        // 退役收尸：regraph 后引擎表清空、worker 进程全部退出（曾靠"下一次
+        // reconcile"收尸——图稳定后没有下一次 mix.set，worker 永活）
+        try eq((m["separatorEngines"]?.objectValue ?? [:]).count, 0, "regraph 后引擎退役")
+        try eq(m["separatorWorkersAlive"]?.intValue ?? -1, 0, "worker 进程收尸")
     }
 
     it("DSP: separator 自适应 playpoint（欠载→增延迟并恢复；期间不断流）") {

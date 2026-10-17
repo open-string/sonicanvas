@@ -275,6 +275,9 @@ final class SeparatorEngine {
         return stopped
     }
 
+    /// worker 进程是否仍在运行（诊断/退役断言）。
+    var isProcessRunning: Bool { proc.isRunning }
+
     private func fail(_ msg: String) {
         stateLock.lock()
         if error == nil { error = msg }
@@ -498,7 +501,6 @@ final class SeparatorCache {
     static let shared = SeparatorCache()
     private let lock = NSLock()
     private var byNode: [String: SeparatorEngine] = [:]
-    private var retired: [(engine: SeparatorEngine, at: Date)] = []
     private var createdCount = 0
 
     // worker 意外死亡后写 stdin 会触发 SIGPIPE —— 进程级忽略（写失败由 writer 线程降级）
@@ -514,13 +516,22 @@ final class SeparatorCache {
     func acquire(nodeKey: String, config: SepConfig) -> SeparatorEngine? {
         _ = SeparatorCache.ignoreSigpipe
         let wanted = config.identity
+        var replaced: SeparatorEngine?
         lock.lock()
-        if let old = byNode[nodeKey], old.config.identity == wanted, !old.failed {
-            lock.unlock()
-            return old
+        if let old = byNode[nodeKey] {
+            if old.config.identity == wanted, !old.failed {
+                lock.unlock()
+                return old
+            }
+            byNode.removeValue(forKey: nodeKey) // 换配置/旧已失败：先退役再重建
+            replaced = old
         }
-        if let old = byNode.removeValue(forKey: nodeKey) { retired.append((old, Date())) }
         lock.unlock()
+        if let replaced {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { [weak replaced] in
+                replaced?.shutdown()
+            }
+        }
 
         guard let engine = SeparatorEngine(config: config) else { return nil }
         lock.lock()
@@ -530,29 +541,34 @@ final class SeparatorCache {
         return engine
     }
 
-    /// 图重编译后：未出现的节点键退役；1s 宽限后停子进程（音频线程不再持有）。
+    /// 图重编译后：未出现的节点键退役。与插件缓存不同，退役物是**子进程**——
+    /// 不能等下一次 reconcile 再收尸（图稳定后不会有下一个 mix.set，worker 会
+    /// 一直活着），退役即调度 1s 宽限后的 shutdown（宽限让旧图的音频周期走完；
+    /// shutdown 本身线程安全：音频线程只碰 ring，proc 句柄由收尸闭包独占）。
     func reconcile(activeKeys: Set<String>) {
+        var toRetire: [SeparatorEngine] = []
         lock.lock()
         for (k, e) in byNode where !activeKeys.contains(k) {
-            retired.append((e, Date()))
+            toRetire.append(e)
             byNode.removeValue(forKey: k)
         }
-        let now = Date()
-        var toStop: [SeparatorEngine] = []
-        retired.removeAll { entry in
-            if now.timeIntervalSince(entry.at) > 1.0 {
-                toStop.append(entry.engine)
-                return true
-            }
-            return false
-        }
         lock.unlock()
-        for e in toStop { e.shutdown() }
+        for e in toRetire {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { [weak e] in
+                e?.shutdown()
+            }
+        }
     }
 
     /// 诊断快照（graph-selftest 输出自适应 playpoint 状态供回归断言）。
     func statuses() -> [String: [String: Any]] {
         lock.lock(); defer { lock.unlock() }
         return byNode.mapValues { $0.statusDict() }
+    }
+
+    /// 存活 worker 进程数（graph-selftest 断言退役收尸用）。
+    func aliveProcessCount() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return byNode.values.filter { $0.isProcessRunning }.count
     }
 }

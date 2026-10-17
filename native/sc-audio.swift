@@ -3018,9 +3018,17 @@ func runGraphSelftest() {
         _ = session.applyGraphParams(params)
         for _ in 0..<10 { session.driveMix(frames: frames) }
     }
+    // regraph：随后应用一张替代图（如删掉 separator 节点），验证引擎退役收尸——
+    // 退役宽限 1s + worker 排空退出，等 1.8s 再数存活进程。meters 快照取自
+    // regraph 之前（被删节点才还有读数），引擎/进程状态取自之后。
     var snap = session.meterSnapshot()
+    if let regraph = obj["regraph"] as? [String: Any] {
+        _ = session.applyGraphParams(regraph)
+        Thread.sleep(forTimeInterval: 1.8)
+    }
     snap["pluginInstancesCreated"] = PluginInstanceCache.shared.created
     if let seps = SeparatorCache.shared.statuses() as [String: Any]? { snap["separatorEngines"] = seps }
+    snap["separatorWorkersAlive"] = SeparatorCache.shared.aliveProcessCount()
     if let out = try? JSONSerialization.data(withJSONObject: snap) {
         FileHandle.standardOutput.write(out)
     }
