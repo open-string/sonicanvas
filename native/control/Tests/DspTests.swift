@@ -175,4 +175,40 @@ func registerDspTests() {
         try ok(abs(out[2] / out[0] - 1) < 0.05, "ch2(other)=(L+R)/2 与 ch0 一致")
         try ok(out[3] < 1e-5, "ch3(vocals)=self-test 恒静音 rms=\(out[3])")
     }
+
+    it("DSP: separator 自适应 playpoint（欠载→增延迟并恢复；期间不断流）") {
+        let root = candidateAppRoots().first { fileExists($0 + "/bin/sc-audio") }
+        guard let root, fileExists(root + "/bin/scnet-worker") else {
+            throw TestFailure(message: "SKIP: bin/scnet-worker missing (npm run build:worker)")
+        }
+        setenv("SONICANVAS_SEPARATOR_BIN", root + "/bin/scnet-worker", 1)
+        setenv("SONICANVAS_SEPARATOR_SELFTEST", "0.2", 1)
+        // self-test 回环每 50 块（≈4.3s）注入 600ms 停顿：0.2s 基准门限必然被击穿
+        // → 欠载事件 → playpoint 自适应增长并在停顿后恢复播放
+        setenv("SONICANVAS_SEPARATOR_SELFTEST_STALL", "50,600", 1)
+        defer {
+            unsetenv("SONICANVAS_SEPARATOR_BIN")
+            unsetenv("SONICANVAS_SEPARATOR_SELFTEST")
+            unsetenv("SONICANVAS_SEPARATOR_SELFTEST_STALL")
+        }
+        let m = try dspRun(.object([
+            "nodes": .array([
+                .object(["key": "s", "kind": "source", "channels": 2, "tone": .object(["freq": .double(440), "amp": .double(0.5)])]),
+                .object(["key": "p", "kind": "separator", "channels": 4, "inChannels": 2]),
+            ]),
+            "edges": .array([
+                .object(["from": .object(["node": "s", "ch": 0]), "to": .object(["node": "p", "ch": 0])]),
+                .object(["from": .object(["node": "s", "ch": 1]), "to": .object(["node": "p", "ch": 1])]),
+            ]),
+            "ticks": 1400, "frames": 480, "tickMs": 10, // 14s 实时节奏，覆盖 ≥2 次停顿
+        ]))
+        let out = m["devices"]?["p"]?["output"]?["ch"]?.doubleArray ?? []
+        guard out.count == 4 else { throw TestFailure(message: "meters 缺 4ch: \(out)") }
+        // 停顿间隙占 ~0.4s×3 / 14s，稳态回声仍应占绝大多数能量
+        try ok(out[0] > 0.15, "停顿间音频持续流动 rms=\(out[0])")
+        let st = m["separatorEngines"]?["p"]
+        let extraMs = st?["targetExtraMs"]?.intValue ?? -1
+        try ok(extraMs > 0, "欠载后额外延迟增长 targetExtraMs=\(extraMs)")
+        try ok(st?["holding"]?.boolValue != true, "结束时不在保持态")
+    }
 }

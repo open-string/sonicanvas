@@ -82,6 +82,33 @@ final class SepRing {
         lock.unlock()
         return avail
     }
+
+    /// 非破坏读头部最多 n 个 float（自适应 playpoint 的回收路径找零交叉用）。
+    @discardableResult
+    func peek(into dst: UnsafeMutablePointer<Float32>, n: Int) -> Int {
+        guard n > 0 else { return 0 }
+        lock.lock()
+        let avail = min(n, count)
+        buf.withUnsafeMutableBufferPointer { bp in
+            let first = min(avail, capacity - head)
+            memcpy(dst, bp.baseAddress! + head, first * 4)
+            if avail > first {
+                memcpy(dst + first, bp.baseAddress!, (avail - first) * 4)
+            }
+        }
+        lock.unlock()
+        return avail
+    }
+
+    /// 丢弃头部 n 个 float（与 peek 配对；上界钳制到当前水位）。
+    func advance(_ n: Int) {
+        guard n > 0 else { return }
+        lock.lock()
+        let drop = min(n, count)
+        head = (head + drop) % capacity
+        count -= drop
+        lock.unlock()
+    }
 }
 
 // MARK: - 引擎
@@ -93,25 +120,35 @@ struct SepConfig {
     var emitFrames: Int
     var marginSec: Double
     var selfTestSec: Double? // 测试钩子：worker --self-test 模式（不加载权重）
+    var selfTestStallChunks = 0 // 测试钩子：每 N 块注入一次停顿（模拟计算抖动）
+    var selfTestStallMs = 0
 
     var identity: String {
         [binPath, selfTestSec != nil ? "selftest\(selfTestSec!)" : weights,
-         String(ctxFrames), String(emitFrames), String(marginSec)].joined(separator: "|")
+         String(ctxFrames), String(emitFrames), String(marginSec),
+         "\(selfTestStallChunks)/\(selfTestStallMs)"].joined(separator: "|")
     }
 
-    /// 环境变量覆盖（全部可选）。默认权重束指向 lab 下的 t80（部署推荐档）。
+    /// 环境变量覆盖（全部可选）。默认权重束 t64：本机级 CPU 上 RTF≈0.56（t80 档
+    /// ≈0.98 临界，热节流易欠载）；质量差距约零点几 dB，追求极致可切回 t80。
     static func fromEnv() -> SepConfig {
         let env = ProcessInfo.processInfo.environment
         func str(_ k: String) -> String? { env[k] }
         let bin = str("SONICANVAS_SEPARATOR_BIN") ?? defaultBinPath()
-        return SepConfig(
+        var cfg = SepConfig(
             binPath: bin,
             weights: str("SONICANVAS_SEPARATOR_WEIGHTS")
-                ?? "/Users/yihui/lab/music_separation/Music-Source-Separation-Training/pretrained/scnet_scratch_t80",
-            ctxFrames: str("SONICANVAS_SEPARATOR_CTX_FRAMES").flatMap(Int.init) ?? 80,
+                ?? "/Users/yihui/lab/music_separation/Music-Source-Separation-Training/pretrained/scnet_scratch_t64",
+            ctxFrames: str("SONICANVAS_SEPARATOR_CTX_FRAMES").flatMap(Int.init) ?? 64,
             emitFrames: str("SONICANVAS_SEPARATOR_EMIT_FRAMES").flatMap(Int.init) ?? 32,
             marginSec: str("SONICANVAS_SEPARATOR_MARGIN_SEC").flatMap(Double.init) ?? 0.9,
             selfTestSec: str("SONICANVAS_SEPARATOR_SELFTEST").flatMap(Double.init))
+        // "N,M"：每 N 块停 M 毫秒
+        if let st = str("SONICANVAS_SEPARATOR_SELFTEST_STALL"), let comma = st.firstIndex(of: ",") {
+            cfg.selfTestStallChunks = Int(st[..<comma]) ?? 0
+            cfg.selfTestStallMs = Int(st[st.index(after: comma)...]) ?? 0
+        }
+        return cfg
     }
 
     /// worker 与 sc-audio 同目录（bin/scnet-worker）。
@@ -143,6 +180,16 @@ final class SeparatorEngine {
     private var primed = false
     private var silentChunk = [Float32](repeating: 0, count: 8192) // 无输入时喂零（帧对齐）
 
+    // —— 自适应 playpoint（NetEQ 式；全部音频线程私有写）——
+    // 欠载事件 → 目标延迟 +32ms（上限 +1.5s）并暂停消费等回充：代价是插入一段
+    // 静音间隙，换取此后整块不断流；连续 30s 干净回放 → 在头部 16ms 窗口内四声道
+    // 最大幅度最小的帧处丢 ≤8ms，缓慢回收额外延迟（近似零交叉丢弃，咔哒最小化）。
+    private var targetExtra = 0     // 基准之上的额外延迟（48k 帧）
+    private var holding = false     // 欠载后暂停消费，直到回充到目标水位
+    private var inEvent = false     // 连续欠载帧归并为一个事件（只 bump 一次）
+    private var cleanFrames = 0     // 自上次事件起的干净播放帧数（回收计时）
+    private var shrinkBuf = [Float32](repeating: 0, count: 768 * 4) // 回收窥视窗 16ms×4ch
+
     init?(config: SepConfig) {
         self.config = config
 
@@ -157,6 +204,10 @@ final class SeparatorEngine {
         var args: [String]
         if let st = config.selfTestSec {
             args = ["--self-test", String(format: "%.4f", st)]
+            if config.selfTestStallChunks > 0, config.selfTestStallMs > 0 {
+                args += ["--stall-every", String(config.selfTestStallChunks),
+                         "--stall-ms", String(config.selfTestStallMs)]
+            }
         } else {
             args = ["--stream", "--weights", config.weights,
                     "--ctx-frames", String(config.ctxFrames),
@@ -194,6 +245,7 @@ final class SeparatorEngine {
         // reader：首行 handshake → 之后 PCM 进 outRing
         readerThread = Thread(block: { [weak self] in self?.readerLoop() })
         readerThread?.name = "sep-reader"
+        readerThread?.qualityOfService = .userInitiated
         readerThread?.start()
 
         // 等待 handshake（权重加载约 1-3s；超时按失败降级）
@@ -214,6 +266,7 @@ final class SeparatorEngine {
 
         writerThread = Thread(block: { [weak self] in self?.writerLoop() })
         writerThread?.name = "sep-writer"
+        writerThread?.qualityOfService = .userInitiated
         writerThread?.start()
     }
 
@@ -312,7 +365,7 @@ final class SeparatorEngine {
     }
 
     /// 音频线程入口（driveMix separator 分支）：交错立体声入 → 交错 4ch 出。
-    /// 未预热（outRing < latencySamples）或失败时输出静音。零堆分配。
+    /// 未预热/欠载保持/失败时输出静音。零堆分配（outCh≠4 为冷路径除外）。
     func process(inBuf: UnsafePointer<Float32>?, inCh: Int,
                  outBuf: UnsafeMutablePointer<Float32>, outCh: Int, frames: Int) {
         if failed {
@@ -330,20 +383,30 @@ final class SeparatorEngine {
                 done += n
             }
         }
-        // 输出侧：预热门限（jitter buffer playpoint = latencySamples）
-        if !primed {
-            if outRing.fill < latencySamples {
+        // —— 输出侧：自适应 playpoint（水位一律按 4ch 帧数计，ring 的 fill 是
+        // float 计数 —— 旧实现此处错拿帧数比 float 数，门限实际只有设计值 1/4）——
+        let targetFrames = latencySamples + targetExtra
+        let fillFrames = outRing.fill / 4
+        if holding {
+            guard fillFrames >= targetFrames else {
+                memset(outBuf, 0, frames * outCh * 4)
+                return
+            }
+            holding = false
+        } else if !primed {
+            guard fillFrames >= targetFrames else {
                 memset(outBuf, 0, frames * outCh * 4)
                 return
             }
             primed = true
         }
         if outCh == 4 {
-            outRing.pop(into: outBuf, n: frames * 4)
+            let got = outRing.pop(into: outBuf, n: frames * 4)
+            adapt(gotFloats: got, wantFloats: frames * 4, frames: frames)
         } else {
-            // 防御路径（正常 createNode 恒为 4）：4ch → outCh 逐帧重排（冷路径）
-            var tmp = [Float32](repeating: 0, count: frames * 4)
-            outRing.pop(into: &tmp, n: frames * 4)
+            // 防御路径（正常 createNode 恒为 4）：4ch → outCh 重排
+            var tmp = [Float32](repeating: 0, count: frames * 4) // 冷路径，可分配
+            let got = outRing.pop(into: &tmp, n: frames * 4)
             let nc = min(outCh, 4)
             tmp.withUnsafeBufferPointer { tb in
                 for f in 0..<frames {
@@ -352,15 +415,59 @@ final class SeparatorEngine {
                     }
                 }
             }
+            adapt(gotFloats: got, wantFloats: frames * 4, frames: frames)
         }
     }
 
-    /// 诊断快照（控制线程）。
+    /// pop 后的自适应记账（音频线程私有）。
+    private func adapt(gotFloats: Int, wantFloats: Int, frames: Int) {
+        if gotFloats < wantFloats {
+            if !inEvent {
+                inEvent = true
+                holding = true
+                cleanFrames = 0
+                targetExtra = min(targetExtra + 1536, 72000) // +32ms/事件，上限 +1.5s
+            }
+        } else {
+            inEvent = false
+            cleanFrames += frames
+            if cleanFrames >= 30 * 48000 && targetExtra > 0 {
+                shrinkDelay()
+                cleanFrames = 0
+            }
+        }
+    }
+
+    /// 干净期回收：头部 16ms 窗口内找四声道最大幅度最小的帧，从该处丢弃 ≤8ms。
+    private func shrinkDelay() {
+        let W = 768
+        guard outRing.fill / 4 > W + 480 else { return } // 水位太低不回收
+        var drop = min(384, targetExtra)
+        shrinkBuf.withUnsafeMutableBufferPointer { sb in
+            let got = outRing.peek(into: sb.baseAddress!, n: W * 4) / 4
+            guard got > 64 else { return }
+            var bestFrame = 0
+            var bestScore = Float.greatestFiniteMagnitude
+            for f in 0..<got {
+                var s: Float = 0
+                for c in 0..<4 { s = max(s, abs(sb[f * 4 + c])) }
+                if s < bestScore { bestScore = s; bestFrame = f }
+            }
+            drop = min(drop, got - bestFrame)
+            guard drop > 0 else { return }
+            outRing.advance(drop * 4)
+            targetExtra -= drop
+        }
+    }
+
+    /// 诊断快照（控制线程；自适应字段为音频线程写的良性竞读，同 meters 口径）。
     func statusDict() -> [String: Any] {
         stateLock.lock(); defer { stateLock.unlock() }
         return [
             "ready": ready, "failed": failed, "latencySamples": latencySamples,
             "inOverflow": inRing.overflow, "outUnderflow": outRing.underflow,
+            "targetExtraMs": targetExtra * 1000 / 48000,
+            "holding": holding,
             "error": error ?? NSNull(),
         ]
     }
@@ -441,5 +548,11 @@ final class SeparatorCache {
         }
         lock.unlock()
         for e in toStop { e.shutdown() }
+    }
+
+    /// 诊断快照（graph-selftest 输出自适应 playpoint 状态供回归断言）。
+    func statuses() -> [String: [String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        return byNode.mapValues { $0.statusDict() }
     }
 }

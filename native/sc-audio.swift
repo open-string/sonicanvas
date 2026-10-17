@@ -3020,6 +3020,7 @@ func runGraphSelftest() {
     }
     var snap = session.meterSnapshot()
     snap["pluginInstancesCreated"] = PluginInstanceCache.shared.created
+    if let seps = SeparatorCache.shared.statuses() as [String: Any]? { snap["separatorEngines"] = seps }
     if let out = try? JSONSerialization.data(withJSONObject: snap) {
         FileHandle.standardOutput.write(out)
     }

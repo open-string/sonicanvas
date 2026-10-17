@@ -12,9 +12,11 @@
 //     stdout: one handshake JSON line once the weights are loaded, then raw
 //             interleaved float32 4ch @48000 — per-stem mono (L+R downmix) in
 //             the order drums/bass/other/vocals. Logs go to stderr only.
-//   scnet-worker --self-test LATENCY_SEC
+//   scnet-worker --self-test LATENCY_SEC [--stall-every N --stall-ms M]
 //     Same protocol without weights/model: ch0=L, ch1=R, ch2=(L+R)/2, ch3=0,
-//     delayed by LATENCY_SEC. For protocol/PDC tests.
+//     delayed by LATENCY_SEC. For protocol/PDC tests; the optional bursty
+//     stall (sleep M ms every N input chunks) simulates compute jitter to
+//     exercise the core-side adaptive playpoint.
 //   scnet-worker --check-resampler
 //     Round-trips a 1 kHz sine through the 48k<->44.1k polyphase pair and
 //     reports SNR vs the delayed original (validates the tap/phase layout).
@@ -67,8 +69,20 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 namespace fs = std::filesystem;
+
+// Sonicanvas 核的音频线程走 CoreAudio 实时优先级，但无输出端点时的 10ms 兜底线程
+// 是普通优先级——worker 的 5 级流水若同为 default QoS，满核时会与它同带竞争。
+// USER_INITIATED：明确低于交互/音频带、高于 utility，吞吐基本不受影响。
+static void set_stream_qos() {
+#if defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); // 作用于调用线程自身
+#endif
+}
 
 // wall-clock helper always available (used by the worker stage timers)
 static inline double prof_now0() {
@@ -1721,6 +1735,7 @@ struct PipeTimers {
 
 static void pipe_stage(int sid, const Model& model, Stft& stft, Chan& in, Chan& out,
                        PipeTimers& pt) {
+    set_stream_qos();
     tpool_depth = 1;  // parfor stays serial inside a pipeline stage
     while (Job* jp = in.pop()) {
         Job& j = *jp;
@@ -1993,6 +2008,7 @@ static void stream_fail(const char* msg) {
 // sink writes each emitted block to stdout as it completes.
 static int run_stream(const std::string& wdir, int ctx_frames, int emit_frames,
                       double margin_sec) {
+    set_stream_qos();  // 生产者/主线程
     const int nfft = 4096, hop = 1024, ch = 2, nsrc = 4, Fr = nfft / 2 + 1;
     const int T = ctx_frames;
     const int64_t C = (int64_t)(T - 1) * hop;
@@ -2058,6 +2074,7 @@ static int run_stream(const std::string& wdir, int ctx_frames, int emit_frames,
 
     std::atomic<int64_t> Lfinal{-1};
     std::thread sink([&] {
+        set_stream_qos();
         std::vector<float> mono[4], upout[4], inter;
         while (Job* jp = chans[NSTAGE].pop()) {
             std::unique_ptr<Job> j(jp);
@@ -2191,13 +2208,18 @@ static int run_stream(const std::string& wdir, int ctx_frames, int emit_frames,
 }
 
 // protocol self-test: no weights, no model — delayed 4ch echo (ch0=L, ch1=R,
-// ch2=(L+R)/2, ch3=silence) with the declared latency
-static int run_self_test(double lat_sec) {
+// ch2=(L+R)/2, ch3=silence) with the declared latency. Optional bursty stall
+// (--stall-every N --stall-ms M: every N input chunks sleep M ms) simulates a
+// compute-jittery worker so the core-side adaptive playpoint can be tested
+// without weights.
+static int run_self_test(double lat_sec, int stall_every, int stall_ms) {
     if (lat_sec < 0 || lat_sec > 30) lat_sec = 0.5;
+    set_stream_qos();
     stream_handshake(lat_sec);
     const int64_t D = (int64_t)(lat_sec * 48000);
     std::deque<float> rl, rr;
     std::vector<float> raw(8192), out;
+    long chunk = 0;
     while (true) {
         size_t got = fread(raw.data(), 4, raw.size(), stdin);
         if (!got) break;
@@ -2221,6 +2243,10 @@ static int run_self_test(double lat_sec) {
         if (!out.empty()) {
             if (fwrite(out.data(), 4, out.size(), stdout) != out.size()) break;
             fflush(stdout);
+        }
+        if (stall_every > 0 && stall_ms > 0 && ++chunk % stall_every == 0) {
+            fprintf(stderr, "self-test: stall %dms\n", stall_ms);
+            usleep(stall_ms * 1000);
         }
     }
     return 0;
@@ -2289,12 +2315,17 @@ struct WinOut {
 
 int main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "--self-test")) {
-        return run_self_test(argc >= 3 ? atof(argv[2]) : 0.5);
+        int stall_every = 0, stall_ms = 0;
+        for (int i = 3; i < argc; i++) {
+            if (!strcmp(argv[i], "--stall-every") && i + 1 < argc) stall_every = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--stall-ms") && i + 1 < argc) stall_ms = atoi(argv[++i]);
+        }
+        return run_self_test(argc >= 3 ? atof(argv[2]) : 0.5, stall_every, stall_ms);
     }
     if (argc >= 2 && !strcmp(argv[1], "--check-resampler")) return check_resampler();
     if (argc >= 2 && !strcmp(argv[1], "--stream")) {
         std::string wdir;
-        int T = 80, N = 32;
+        int T = 64, N = 32;
         double margin = 0.9;
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--weights") && i + 1 < argc) wdir = argv[++i];
