@@ -11,7 +11,8 @@
 #   │   ├── Sonicanvas                 # Swift 壳（WKWebView + 拉起/管理 daemon）
 #   │   ├── sonicanvasd                # 原生控制面 daemon（HTTP/SSE + RoutingEngine + AutoLife…）
 #   │   ├── sonicanvas                 # CLI（与 daemon 同库，serve/doctor/graph…）
-#   │   └── sc-audio                   # 音频核（实时 DSP 全在此进程）
+#   │   ├── sc-audio                   # 音频核（实时 DSP 全在此进程）
+#   │   └── scnet-worker               # 音乐分离引擎（x86_64/AVX2；arm64 构建缺省，节点降级静音）
 #   └── Contents/Resources/
 #       ├── Sonicanvas.icns
 #       ├── web/                       # GUI（vanilla JS，由 daemon 同源伺服）
@@ -32,7 +33,13 @@ echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 
 # ---------- 1. 编译 ----------
 echo "==> 编译 sc-audio（音频核）"
-swiftc -swift-version 5 -O -I native/clap -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift
+swiftc -swift-version 5 -O -I native/clap -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator_host.swift
+if [[ "$ARCH" == "x86_64" ]]; then
+  echo "==> 编译 scnet-worker（音乐分离引擎，AVX2）"
+  clang++ -O3 -mavx2 -mfma -std=c++17 native/separator/scnet_worker.cpp -o "$DIST/scnet-worker" -framework Accelerate
+else
+  echo "==> 跳过 scnet-worker（仅 x86_64；separator 节点将降级静音）"
+fi
 echo "==> 编译控制面（sonicanvasd / sonicanvas CLI，SPM release）"
 swift build --package-path native/control -c release
 cp native/control/.build/release/sonicanvasd "$DIST/sonicanvasd"
@@ -53,6 +60,8 @@ cp "$DIST/sonicanvasd" "$APP/Contents/MacOS/sonicanvasd"
 # (CFBundleExecutable=Sonicanvas 启动的变成 CLI → 打印帮助即退,"启动挂掉"的根因之一)
 cp "$DIST/sonicanvas-cli" "$APP/Contents/MacOS/sonicanvas-cli"
 cp "$DIST/sc-audio"    "$APP/Contents/MacOS/sc-audio"
+# 音乐分离 worker 与核同目录（SepConfig 按核可执行文件同目录解析）
+[[ -f "$DIST/scnet-worker" ]] && cp "$DIST/scnet-worker" "$APP/Contents/MacOS/scnet-worker"
 rm -rf "$APP/Contents/Resources/web"
 cp -R web              "$APP/Contents/Resources/web"   # 目标不存在 → 单层拷入(预建目录会让 cp -R 嵌套成 web/web)
 cp -R build/SonicanvasVirtualAudio.driver "$APP/Contents/Resources/SonicanvasVirtualAudio.driver"
