@@ -266,6 +266,7 @@ const zh = {
   'filter.freq': '截止频率',
 
   'rec.button': '录音',
+  'rec.channels': '声道数',
   'rec.stopAria': '停止录音',
   'rec.recording': '正在录制',
   'rec.saved': '已保存 {file}（悬停看完整路径）',
@@ -867,6 +868,7 @@ const en = {
   'filter.freq': 'Cutoff frequency',
 
   'rec.button': 'Record',
+  'rec.channels': 'Channels',
   'rec.stopAria': 'Stop recording',
   'rec.recording': 'Recording',
   'rec.saved': 'Saved {file} (hover for full path)',

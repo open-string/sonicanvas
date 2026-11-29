@@ -1763,7 +1763,15 @@ ${Object.keys(SEP_PRESET_META).map((v) => `          <option value="${v}" ${pres
       </div>`;
   } else if (n.kind === 'recorder') {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
+    const chans = [1, 2, 4, 6, 8]; // 声道数可配置（默认 2；录音中锁定防通道错位）
     body = `
+      <div class="card-controls">
+        <label class="hint sc-ch">
+          <select data-action="proc-inchannels" aria-label="${t('rec.channels')}" ${rec ? 'disabled' : ''}>
+            ${chans.map((c) => `<option value="${c}" ${c === n.inChannels ? 'selected' : ''}>${c}</option>`).join('')}
+          </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
+        </label>
+      </div>
       <div class="card-controls">
         <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}"
           aria-label="${rec ? t('rec.stopAria') : t('rec.button')}" ${rec ? 'aria-live="polite"' : ''}>
