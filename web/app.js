@@ -176,6 +176,7 @@ const METER_BUS = {
   player: 'out',
   mixer: 'out',
   filter: 'out',
+  separator: 'out',
   recorder: 'in',
   plugin: 'out',
   block: 'out', // Block 卡电平 = 内部喂出口节点的电平（服务端按别名合并）
@@ -452,7 +453,7 @@ const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOu
  *  命中表内默认值 = 未改过名 → 用本地化 kindLabel；用户 rename 后不再命中，原样显示。 */
 const SERVER_DEFAULT_NAMES = {
   '信号发生器': 'tone', '播放器': 'player', '音序器': 'seq', '混音器': 'mixer',
-  '滤波器': 'filter', '录音机': 'recorder', '音频插件': 'plugin',
+  '滤波器': 'filter', '录音机': 'recorder', '音频插件': 'plugin', '分离器': 'separator',
   '输入设备': 'input', '输出设备': 'device', '声卡': 'soundcard', '系统音频': 'system',
   '应用程序': 'application', 'MIDI 设备': 'midi', 'MIDI 输出': 'midiout',
 };
@@ -1308,12 +1309,16 @@ function portsHtml(node, dir) {
     </button>` : '';
   if (total <= 0 && !midiPort) return '';
   const compact = total > 8;
+  // 分离器出侧：tooltip 带轨道名（人声/贝斯/鼓/其他 · L/R）
+  const sepStems = node.kind === 'separator' && dir === 'out'
+    ? [t('sep.stem.vocals'), t('sep.stem.bass'), t('sep.stem.drums'), t('sep.stem.other')] : null;
   let html = '';
   for (let c = 0; c < total; c++) {
+    const pl = sepStems ? `${sepStems[c >> 1]} ${c % 2 ? 'R' : 'L'}` : portLabel(total, c);
     html += `
     <button class="port dir-${dir}" data-port="${node.id}:${dir}:${c}" data-node="${node.id}" data-dir="${dir}" data-ch="${c}"
-      title="${t(dir === 'out' ? 'port.out' : 'port.in', { label: portLabel(total, c) })}" aria-label="${esc(t(dir === 'out' ? 'port.ariaOut' : 'port.ariaIn', { node: nodeLabel(node), label: portLabel(total, c) }))}">
-      <span class="pd"></span><span class="pl">${portLabel(total, c)}</span>
+      title="${t(dir === 'out' ? 'port.out' : 'port.in', { label: pl })}" aria-label="${esc(t(dir === 'out' ? 'port.ariaOut' : 'port.ariaIn', { node: nodeLabel(node), label: pl }))}">
+      <span class="pd"></span><span class="pl">${sepStems ? (c % 2 ? 'R' : 'L') : portLabel(total, c)}</span>
     </button>`;
   }
   return `<div class="ports pr-${dir}${compact ? ' compact' : ''}" data-ports="${node.id}:${dir}">${midiPort}${html}</div>`;
@@ -1712,6 +1717,16 @@ function procNodeHtml(n) {
           style="--fill:${(freqToSlider(n.params.freq ?? 1000) / FREQ_STEPS * 100).toFixed(0)}%" aria-label="${t('filter.freq')}" />
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
+  } else if (n.kind === 'separator') {
+    // 分离器：档位选择 + 输出说明（8 端口 = 4 stems × L/R，画布上逐 stem 接线）
+    const preset = n.params.sepPreset || 'balanced';
+    body = `
+      <div class="filter-row">
+        <select data-action="sep-preset" data-node="${n.id}" aria-label="${t('sep.preset')}">
+${['balanced', 'lowlat', 'eco', 'quality', 'b-balanced', 'b-quality', 'b-hiq'].map((v) => `          <option value="${v}" ${preset === v ? 'selected' : ''}>${t('sep.preset.' + v)}</option>`).join('\n')}
+        </select>
+      </div>
+      <div class="sep-meta"><span class="hint">${t('sep.stems')}</span></div>`;
   } else if (n.kind === 'block') {
     // Block 实例：内嵌子图（v1 不透出内部参数；右键可解散回画布）
     const d = n.block || {};
@@ -2880,7 +2895,7 @@ function selectAllCanvas() {
 
 /** M：静音/恢复所选（可静音节点 + 用户连线）。任一未静音 → 全部静音，否则全部恢复。
  *  设备类节点的静音是系统级开关，不纳入批量（防误伤系统设置），走节点按钮/右键菜单。 */
-const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin', 'midi', 'midiout', 'player', 'seq', 'block'];
+const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin', 'separator', 'midi', 'midiout', 'player', 'seq', 'block'];
 async function toggleSelectionMute() {
   const p = selectedProfile();
   if (!p) return;
@@ -4008,6 +4023,7 @@ function addPluginRows(q, d, rowsOnly) {
       ['mixer', ICON.flow, t('add.pluginMixerDesc'), 'var(--kind-mixer)'],
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
+      ['separator', ICON.split, t('add.pluginSeparatorDesc'), 'var(--kind-separator)'],
       ['tone', ICON.wave, t('add.pluginToneDesc'), 'var(--kind-input)'],
       ['player', ICON.play, t('add.pluginPlayerDesc'), 'var(--kind-player)'],
     ].filter(([k, , desc]) => `${kindLabel(k)} ${desc} ${KIND_ZH[k] || ''}`.toLowerCase().includes(q));
@@ -5334,6 +5350,11 @@ document.addEventListener('change', async (e) => {
   if (action === 'filter-type') {
     const node = p.nodes.find((n) => n.id === el.closest('.pnode')?.dataset.node);
     if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { filterType: el.value }));
+    return;
+  }
+  if (action === 'sep-preset') {
+    const node = p.nodes.find((n) => n.id === el.closest('.pnode')?.dataset.node);
+    if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { sepPreset: el.value }));
     return;
   }
   if (action === 'seq-division') {

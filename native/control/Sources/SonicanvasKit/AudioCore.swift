@@ -1025,6 +1025,9 @@ open class AudioCore {
                 }
             } else if node.kind == "recorder" {
                 core["kind"] = .string("recorder")
+            } else if node.kind == "separator" {
+                core["kind"] = .string("separator")
+                core["sep"] = .obj([("preset", .string(node.params.sepPreset ?? "balanced"))])
             } else if node.kind == "soundcard" {
                 core["kind"] = .string("soundcard")
                 core["source"] = .string(node.id)
@@ -1064,7 +1067,12 @@ open class AudioCore {
         }
         result.needSources = needSources
         result.needOutputs = needOutputs
-        result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi))])
+        // 分离器 lowlat 档 → 图级低延迟模式（音频核把源 ring 水位 100→50ms 并一次性排水）
+        if allNodes.contains(where: { $0.kind == "separator" && ($0.params.sepPreset ?? "balanced") == "lowlat" }) {
+            result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi)), ("lowLatency", .bool(true))])
+        } else {
+            result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi))])
+        }
         return result
     }
 

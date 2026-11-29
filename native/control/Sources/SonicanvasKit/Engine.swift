@@ -259,6 +259,7 @@ public final class RoutingEngine {
                 put("origin", params?["origin"])
                 put("pinned", params?["pinned"])
                 put("filterType", params?["filterType"])
+                put("sepPreset", params?["sepPreset"])
                 put("freq", params?["freq"]) // filter 与 tone 共用字段名
                 put("amp", params?["amp"])
                 put("on", params?["on"])
@@ -430,6 +431,12 @@ public final class RoutingEngine {
             }
             p.filterType = v
         }
+        if let v = patch["sepPreset"]?.stringValue, kind == "separator" {
+            guard SEPARATOR_PRESETS.contains(v) else {
+                throw ModelError("sepPreset must be one of \(SEPARATOR_PRESETS.joined(separator: ", "))")
+            }
+            p.sepPreset = v
+        }
         if let v = patch["freq"]?.asDoubleLoose {
             if kind == "filter" { p.freq = min(20000, max(20, v)) }
             if kind == "tone" { p.freq = min(20000, max(20, v)) }
@@ -488,14 +495,14 @@ public final class RoutingEngine {
         }
         if let v = roundedInt(patch["x"]) { node.x = v }
         if let v = roundedInt(patch["y"]) { node.y = v }
-        if let raw = patch["channels"], !raw.isNull, kind != "mixer" {
+        if let raw = patch["channels"], !raw.isNull, kind != "mixer", kind != "separator" {
             guard let ch = roundedInt(raw), ch >= 1, ch <= 64 else {
                 throw ModelError("channels must be an integer between 1 and 64")
             }
             node.channels = ch
             if kind == "soundcard" { node.inChannels = ch } // 声卡两侧端口数恒一致
         }
-        if let raw = patch["inChannels"], !raw.isNull, type == "processor" {
+        if let raw = patch["inChannels"], !raw.isNull, type == "processor", kind != "separator" {
             guard let ch = roundedInt(raw), ch >= 1, ch <= 64 else {
                 throw ModelError("inChannels must be an integer between 1 and 64")
             }

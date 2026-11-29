@@ -1,0 +1,4 @@
+module CSprime {
+    header "include/srf_stream.h"
+    export *
+}
