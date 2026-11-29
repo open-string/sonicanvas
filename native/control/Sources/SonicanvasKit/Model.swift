@@ -304,7 +304,7 @@ public func createNode(_ spec: JSONValue) throws -> Node {
     } else if zeroChKinds.contains(kind) {
         ch = 0
     } else if kind == "separator" {
-        ch = 8 // 4 stems（vocals/bass/drums/other）× 立体声 —— 端口即声道，逐 stem 接线
+        ch = 4 // 4 stems（vocals/bass/drums/other）单声道 —— 端口即声道，逐 stem 接线
     } else if kind == "block" {
         ch = min(blockDef!.outputs.count, 8)
     } else {

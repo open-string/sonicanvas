@@ -451,6 +451,16 @@ const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.cha
 const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOutCh(n) : (physCh('in', n.ref?.id) || n.channels)) : n.type === 'soundcard' ? (cardCh(n) || n.channels) : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : 0);
 /** 服务端落库的默认节点名（src/core/model.js KIND_LABEL，中文硬编码）→ 按当前语言显示。
  *  命中表内默认值 = 未改过名 → 用本地化 kindLabel；用户 rename 后不再命中，原样显示。 */
+/** 分离器档位元数据：[SDR(20首), 节点延迟线 ms, M6 独占 RTF] —— 面板指标行与 i18n 短标签配对。 */
+const SEP_PRESET_META = {
+  'balanced': [7.72, 337, 0.16],
+  'lowlat': [7.61, 207, 0.38],
+  'eco': [7.90, 497, 0.06],
+  'quality': [7.92, 457, 0.12],
+  'b-balanced': [8.66, 337, 0.36],
+  'b-quality': [8.94, 457, 0.28],
+  'b-hiq': [9.01, 577, 0.16],
+};
 const SERVER_DEFAULT_NAMES = {
   '信号发生器': 'tone', '播放器': 'player', '音序器': 'seq', '混音器': 'mixer',
   '滤波器': 'filter', '录音机': 'recorder', '音频插件': 'plugin', '分离器': 'separator',
@@ -1309,16 +1319,16 @@ function portsHtml(node, dir) {
     </button>` : '';
   if (total <= 0 && !midiPort) return '';
   const compact = total > 8;
-  // 分离器出侧：tooltip 带轨道名（人声/贝斯/鼓/其他 · L/R）
+  // 分离器出侧：4 个单声道 stem 端口 —— chip 用轨道名首字，tooltip 带全名
   const sepStems = node.kind === 'separator' && dir === 'out'
     ? [t('sep.stem.vocals'), t('sep.stem.bass'), t('sep.stem.drums'), t('sep.stem.other')] : null;
   let html = '';
   for (let c = 0; c < total; c++) {
-    const pl = sepStems ? `${sepStems[c >> 1]} ${c % 2 ? 'R' : 'L'}` : portLabel(total, c);
+    const pl = sepStems ? sepStems[c] : portLabel(total, c);
     html += `
     <button class="port dir-${dir}" data-port="${node.id}:${dir}:${c}" data-node="${node.id}" data-dir="${dir}" data-ch="${c}"
       title="${t(dir === 'out' ? 'port.out' : 'port.in', { label: pl })}" aria-label="${esc(t(dir === 'out' ? 'port.ariaOut' : 'port.ariaIn', { node: nodeLabel(node), label: pl }))}">
-      <span class="pd"></span><span class="pl">${sepStems ? (c % 2 ? 'R' : 'L') : portLabel(total, c)}</span>
+      <span class="pd"></span><span class="pl">${sepStems ? sepStems[c][0] : portLabel(total, c)}</span>
     </button>`;
   }
   return `<div class="ports pr-${dir}${compact ? ' compact' : ''}" data-ports="${node.id}:${dir}">${midiPort}${html}</div>`;
@@ -1718,14 +1728,17 @@ function procNodeHtml(n) {
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
   } else if (n.kind === 'separator') {
-    // 分离器：档位选择 + 输出说明（8 端口 = 4 stems × L/R，画布上逐 stem 接线）
+    // 分离器：档位选择 + 选中档指标（SDR/延迟/RTF）+ 输出说明（4 单声道 stem 端口）。
+    // 选项标签保持短（长标注会把节点卡撑爆）；指标随选中档动态显示在下方一行。
     const preset = n.params.sepPreset || 'balanced';
+    const meta = SEP_PRESET_META[preset] || SEP_PRESET_META.balanced;
     body = `
       <div class="filter-row">
         <select data-action="sep-preset" data-node="${n.id}" aria-label="${t('sep.preset')}">
-${['balanced', 'lowlat', 'eco', 'quality', 'b-balanced', 'b-quality', 'b-hiq'].map((v) => `          <option value="${v}" ${preset === v ? 'selected' : ''}>${t('sep.preset.' + v)}</option>`).join('\n')}
+${Object.keys(SEP_PRESET_META).map((v) => `          <option value="${v}" ${preset === v ? 'selected' : ''}>${t('sep.preset.' + v)}</option>`).join('\n')}
         </select>
       </div>
+      <div class="sep-meta"><span class="hint">${t('sep.metrics', { sdr: meta[0], ms: meta[1], rtf: meta[2] })}</span></div>
       <div class="sep-meta"><span class="hint">${t('sep.stems')}</span></div>`;
   } else if (n.kind === 'block') {
     // Block 实例：内嵌子图（v1 不透出内部参数；右键可解散回画布）

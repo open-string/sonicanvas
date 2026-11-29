@@ -1325,8 +1325,9 @@ final class CoreSession: @unchecked Sendable {
         for n in nodesRaw {
             let key: String = n["key"] as? String ?? "?"
             let kind: String = n["kind"] as? String ?? "sink"
-            let chNum = (n["channels"] as? NSNumber)?.intValue ?? 2
-            let inNum = (n["inChannels"] as? NSNumber)?.intValue ?? 0
+            // 分离器几何固定：4 单声道 stem 出 / 立体声进（旧控制面发 8 也钳到 4）
+            let chNum = kind == "separator" ? 4 : (n["channels"] as? NSNumber)?.intValue ?? 2
+            let inNum = kind == "separator" ? 2 : (n["inChannels"] as? NSNumber)?.intValue ?? 0
             let gainNum = (n["gain"] as? NSNumber)?.floatValue ?? 1.0
             let mutedFlag: Bool = n["muted"] as? Bool ?? false
             let monoFlag: Bool = n["mono"] as? Bool ?? false
@@ -1857,38 +1858,42 @@ final class CoreSession: @unchecked Sendable {
                 }
                 hasOut = true
             } else if node.kind == "separator" {
-                // 分离器：立体声进 → 8 声道出（vocals/bass/drums/other × L/R）。
-                // 引擎在 C 侧 worker 线程跑（网络 + 前后端 DSP），本回调只做平面↔交错
-                // 搬运与增益；延迟线欠载自动补零（开头 D 采样静音，不偏移流）。
+                // 分离器：立体声进 → 4 单声道 stem 出（vocals/bass/drums/other；引擎内部
+                // 仍为每 stem 立体声，process 里 0.5·(L+R) 下混到端口）。引擎在 C 侧
+                // worker 线程跑，本回调只做搬运/下混/增益；延迟线欠载自动补零不偏移流。
+                let stems = max(1, D)
                 if let eng = node.sepEngine, eng.loadError == nil {
                     node.inScratch.withUnsafeBufferPointer { ib in
                         node.outScratch.withUnsafeMutableBufferPointer { ob in
                             let ok = eng.process(inBuf: ib.baseAddress!, inCh: max(inCh, 1),
-                                                  out: ob.baseAddress!, frames: frames) { f in
+                                                  out: ob.baseAddress!, frames: frames,
+                                                  stems: stems) { f in
                                 gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
                             }
-                            if !ok { // 引擎故障：直通前两声道（诊断可听），其余静音
+                            if !ok { // 引擎故障：单声道直通第一 stem（诊断可听），其余静音
                                 for f in 0..<frames {
                                     let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
-                                    for c in 0..<8 { ob[f * 8 + c] = 0 }
+                                    for c in 0..<stems { ob[f * stems + c] = 0 }
                                     if inCh > 0 {
-                                        ob[f * 8] = ib[f * max(inCh, 1)] * gf
-                                        ob[f * 8 + 1] = ib[f * max(inCh, 1) + min(1, inCh - 1)] * gf
+                                        let l = ib[f * max(inCh, 1)]
+                                        let r = ib[f * max(inCh, 1) + min(1, inCh - 1)]
+                                        ob[f * stems] = (l + r) * 0.5 * gf
                                     }
                                 }
                             }
                         }
                     }
                 } else {
-                    // 权重缺失/加载失败：直通（与 plugin 降级同款，别让整条链路哑掉）
+                    // 权重缺失/加载失败：单声道直通（与 plugin 降级同款，别让整条链路哑掉）
                     node.inScratch.withUnsafeBufferPointer { ib in
                         node.outScratch.withUnsafeMutableBufferPointer { ob in
                             for i in 0..<frames * D { ob[i] = 0 }
                             for f in 0..<frames {
                                 let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
                                 if inCh > 0 {
-                                    ob[f * D] = ib[f * max(inCh, 1)] * gf
-                                    ob[f * D + 1] = ib[f * max(inCh, 1) + min(1, inCh - 1)] * gf
+                                    let l = ib[f * max(inCh, 1)]
+                                    let r = ib[f * max(inCh, 1) + min(1, inCh - 1)]
+                                    ob[f * D] = (l + r) * 0.5 * gf
                                 }
                             }
                         }

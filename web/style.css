@@ -685,6 +685,7 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 
 .sep-meta { padding: 2px 2px 0; }
 .sep-meta .hint { font-size: 10.5px; opacity: 0.75; }
+.filter-row select { max-width: 100%; min-width: 0; }
 .filter-row { display: flex; align-items: center; gap: 6px; }
 .filter-row select { flex: 1; padding: 3px 6px; font-size: 11.5px; }
 .filter-row .fr-val { width: 52px; text-align: right; color: var(--text-2); font-family: var(--mono); font-size: 10.5px; flex: none; }

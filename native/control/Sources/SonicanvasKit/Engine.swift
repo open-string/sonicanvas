@@ -81,6 +81,16 @@ public final class RoutingEngine {
                         }
                     }
                 }
+                // 存量图迁移：分离器输出 8（立体声 stem）→ 4（单声道 stem，L/R 下混）。
+                // 挂在已不存在端口（ch≥4）上的旧连线一并剪除。
+                for pi in profileArray.indices {
+                    for ni in profileArray[pi].nodes.indices where profileArray[pi].nodes[ni].kind == "separator" {
+                        profileArray[pi].nodes[ni].channels = 4
+                        profileArray[pi].nodes[ni].inChannels = 2
+                    }
+                    let sepIds = Set(profileArray[pi].nodes.filter { $0.kind == "separator" }.map { $0.id })
+                    profileArray[pi].edges.removeAll { sepIds.contains($0.from.node) && $0.from.ch >= 4 }
+                }
                 if let m = state["meta"]?.objectValue { meta = m }
                 if let blocks = state["blocks"]?.arrayValue {
                     for b in blocks {

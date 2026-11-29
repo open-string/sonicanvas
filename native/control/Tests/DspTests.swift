@@ -156,16 +156,16 @@ func registerDspTests() {
             "ticks": 140, "frames": 480, "pace": true,
         ]))
         let ch = m["devices"]?["sep"]?["output"]?["ch"]?.doubleArray ?? []
-        try ok(ch.count == 8, "8 个 stem 通道 (got \(ch.count))")
+        try ok(ch.count == 4, "4 个单声道 stem 通道 (got \(ch.count))")
         let inRms = m["devices"]?["sep"]?["device"]?["rms"]?.doubleValue ?? 0
         try ok(inRms > 0.1, "分离器输入有信号 rms=\(inRms)")
-        // 权重缺失时引擎降级直通：ch0/1 = 输入、其余 0 —— 此时跳过（本机无模型）
-        if ch.dropFirst(2).allSatisfy({ $0 < 1e-4 }) && (ch.first ?? 0) > 0.05 {
+        // 权重缺失时引擎降级单声道直通：ch0 = 0.5(L+R)、其余 0 —— 此时跳过（本机无模型）
+        if ch.dropFirst().allSatisfy({ $0 < 1e-4 }) && (ch.first ?? 0) > 0.05 {
             throw TestFailure(message: "SKIP: sprime weights missing (passthrough)")
         }
         try ok(ch.allSatisfy { $0 >= 0 && $0 < 2 }, "通道 RMS 有限且非负")
-        let bass = max(ch.count > 3 ? ch[2] : 0, ch.count > 3 ? ch[3] : 0)
-        let vocals = max(ch.first ?? 0, ch.count > 1 ? ch[1] : 0)
+        let bass = ch.count > 1 ? ch[1] : 0
+        let vocals = ch.first ?? 0
         try ok(bass > vocals * 3, "220Hz 纯音进 bass 而非 vocals (bass=\(bass) vocals=\(vocals))")
         let stemEnergy = ch.reduce(0) { $0 + $1 * $1 }
         try ok(stemEnergy > pow(inRms, 2) * 0.2 && stemEnergy < pow(inRms, 2) * 5,

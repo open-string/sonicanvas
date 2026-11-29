@@ -91,10 +91,11 @@ final class SprimeSeparator {
         if let h = handle { srf_stream_close(h) }
     }
 
-    /// 音频线程：立体声进（交错 inScratch）、8 声道出（交错 outScratch）。返回 false = 引擎不可用。
-    /// out 写 [f*8 + c]；gain 为本块节点增益（含斜坡，由调用方逐帧给）。
+    /// 音频线程：立体声进（交错 inScratch）、4 单声道 stem 出（交错 outScratch）。
+    /// 引擎产出 8 声道（stem×2），此处按 0.5·(L+R) 下混到节点端口。返回 false = 引擎不可用。
+    /// out 写 [f*stems + s]；gain 为本块节点增益（含斜坡，由调用方逐帧给）。
     func process(inBuf: UnsafePointer<Float32>, inCh: Int, out: UnsafeMutablePointer<Float32>, frames: Int,
-                 gainAt: (Int) -> Float32) -> Bool {
+                 stems: Int, gainAt: (Int) -> Float32) -> Bool {
         guard handle != nil else { return false }
         lock.lock()
         if stageL.count < frames { stageL = [Float32](repeating: 0, count: frames) }
@@ -120,8 +121,11 @@ final class SprimeSeparator {
         stageOut.withUnsafeBufferPointer { sp in
             for f in 0..<frames {
                 let gf = gainAt(f)
-                let base = f * 8
-                for c in 0..<8 { out[base + c] = sp[c * frames + f] * gf }
+                let base = f * stems
+                for st in 0..<stems {
+                    let l = sp[(st * 2) * frames + f], r = sp[(st * 2 + 1) * frames + f]
+                    out[base + st] = (l + r) * 0.5 * gf
+                }
             }
         }
         lock.unlock()
