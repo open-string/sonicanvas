@@ -49,6 +49,23 @@
     </div>
     <footer id="status-bar" aria-hidden="true"></footer>
   </div>
+  <div id="quick-tour" hidden>
+    <svg class="qt-spotlight" aria-hidden="true">
+      <path class="qt-shade" fill-rule="evenodd" />
+      <path class="qt-ring" />
+    </svg>
+    <section class="qt-card" role="dialog" aria-labelledby="qt-title" aria-describedby="qt-body">
+      <div class="qt-copy" aria-live="polite" aria-atomic="true">
+        <p class="qt-progress"></p>
+        <h2 id="qt-title"></h2>
+        <p id="qt-body"></p>
+      </div>
+      <div class="qt-actions">
+        <button type="button" class="btn sm ghost qt-skip"></button>
+        <button type="button" class="btn primary sm qt-next"></button>
+      </div>
+    </section>
+  </div>
   <div id="settings-layer" aria-hidden="true"></div>
   <div id="perms-layer" aria-hidden="true"></div>
   <div id="popover-layer" aria-hidden="true"></div>

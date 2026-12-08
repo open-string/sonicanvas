@@ -23,6 +23,7 @@ import { api } from './lib/net.js';
 import { ICON, kindIcon, tiny } from './lib/icons.js';
 import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_STEP, ZOOM_MIN } from './lib/zoom.js';
 import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } from './lib/place.js';
+import { createQuickTour, visibleInViewport } from './lib/quick-tour.js';
 
 const state = {
   pluginErrors: {}, // nodeId -> 插件加载失败原因（降级直通徽标）
@@ -60,7 +61,7 @@ const SETTINGS_KEY = 'sonicanvas-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, goalGuide: true, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, goalGuide: true, quickTourSeen: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -72,12 +73,13 @@ function saveSettings() {
 
 /** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。
  *  selfNode 已退出设置（sonicanvas 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'quickTourSeen', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
   let changed = false;
   for (const k of SYNCED_PREF_KEYS) {
+    if (k === 'quickTourSeen' && settings.quickTourSeen) continue;
     if (typeof prefs[k] === 'boolean' && settings[k] !== prefs[k]) { settings[k] = prefs[k]; changed = true; }
   }
   if (changed) {
@@ -653,6 +655,7 @@ function afterRender() {
   bindCanvasScroll();
   applySelection();
   if (popover) { const a = $(popover.selector); if (a) positionPopover(a, popover.el); }
+  quickTour.refresh();
 }
 
 /* ---------------- 选中（多选：点击 / Shift 加选 / 空白框选）+ Delete 批删 ---------------- */
@@ -2462,6 +2465,7 @@ async function tryConnect(aEl, bEl) {
   const to = { node: toEl.dataset.node, ch: Number(toEl.dataset.ch) };
   await doAction(async () => {
     await api('POST', `/api/profiles/${p.id}/edges`, midi ? { from, to, midi: true } : { from, to });
+    quickTour.complete('wire');
     await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听）
   });
 }
@@ -3593,6 +3597,7 @@ async function openAddPopover(selector, tab, at, opts = {}) {
     externalSearch: !!opts.externalSearch,
     align: 'center', // 与居中搜索框对齐（其余入口锚点不在搜索框时中轴对齐同样成立）
   });
+  quickTour.complete('add');
   // 驱动状态可能刚变（如刚装好 SonicanvasVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
     if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
@@ -3615,6 +3620,7 @@ function openTopbarMenu() {
     ariaLabel: t('topbar.menuAria'), render: renderTopbarMenu,
     width: 248, align: 'right', // Chrome 式：菜单右缘对按钮右缘
   });
+  quickTour.complete('menu');
 }
 
 function renderTopbarMenu(el) {
@@ -3628,6 +3634,7 @@ function renderTopbarMenu(el) {
     <button id="menu-arrange" class="tm-item" data-menu="arrange">${tiny(ICON.layout, 14)}<span>${t('canvas.arrange')}</span></button>
     <div class="tm-sep"></div>
     <button id="menu-shortcuts" class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
+    <button id="menu-quick-tour" class="tm-item" data-menu="tour">${tiny(ICON.crosshair, 14)}<span>${t('tour.show')}</span></button>
     <div class="tm-sep"></div>
     <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
   const zoom = (dz) => {
@@ -3641,6 +3648,7 @@ function renderTopbarMenu(el) {
   $('[data-menu="fit"]', el).addEventListener('click', done(zoomToFit));
   $('[data-menu="arrange"]', el).addEventListener('click', done(autoArrange));
   $('[data-menu="shortcuts"]', el).addEventListener('click', done(openShortcutsDialog));
+  $('[data-menu="tour"]', el).addEventListener('click', done(() => quickTour.start()));
   $('[data-menu="settings"]', el).addEventListener('click', done(() => openSettings()));
 }
 
@@ -4787,6 +4795,7 @@ const ACTIONS = {
   'toggle-active': async (el, p) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
+      quickTour.complete('activate');
       toast(el.checked ? t('profile.activeOn', { name: esc(p.name) }) : t('profile.activeOff', { name: esc(p.name) }));
     });
   },
@@ -5566,9 +5575,11 @@ function connectSSE() {
       hadError = false;
       try {
         await loadAll();
+        await syncPreferences();
         state.bootFailed = false; // 服务恢复：失败页解除驻留，正常渲染
       } catch { /* 下次 hello 再试 */ }
       render();
+      maybeStartQuickTour();
     }
   });
   es.addEventListener('profiles', (ev) => {
@@ -6139,7 +6150,7 @@ async function boot() {
   connectSSE();
   startMeters();
   // 画布缩放控件（顶栏内嵌，窄窗折叠为单钮）；重绘回调注入（zoom 模块不反向依赖画布）
-  setZoomRedraw(() => { drawFlows(); updateMinimap(); });
+  setZoomRedraw(() => { drawFlows(); updateMinimap(); quickTour.refresh(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
   // 顶栏居中搜索（添加入口，方案 A 真搜索框）：聚焦/输入即开添加弹层（外部搜索面模式，
   // 弹层内搜索行隐藏 —— 工具栏框是唯一搜索面，过滤词由这里驱动）。Enter 加第一个命中，
@@ -6179,6 +6190,7 @@ async function boot() {
     openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
     autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
+  maybeStartQuickTour();
 }
 
 
@@ -6371,5 +6383,49 @@ Object.assign(ACTIONS, {
   'open-shortcuts': () => openShortcutsDialog(),
 });
 EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('events-copy');
+
+function tourTargets(step) {
+  const profile = selectedProfile();
+  if (step === 'add' && !profile) {
+    const blank = $('#main .blank-entry button');
+    if (blank && visibleInViewport(blank)) return [{ highlight: blank, control: blank, copyKey: 'tour.blank' }];
+  }
+  if (step === 'wire') {
+    const scroll = $('#canvas-scroll');
+    if (!scroll || !profile) return [];
+    const sources = new Set(profile.nodes.filter((node) => node.type === 'source').map((node) => node.id));
+    const ports = $$('.port:not(.port-midi):not(.port-mod)', scroll).filter((port) => visibleInViewport(port, scroll));
+    const inputs = ports.filter((port) => port.dataset.dir === 'in');
+    for (const output of ports.filter((port) => port.dataset.dir === 'out' && sources.has(port.dataset.node))) {
+      const input = inputs.find((port) => compatibleTarget(output, port) && !profile.edges.some((edge) =>
+        edge.from.node === output.dataset.node && edge.from.ch === Number(output.dataset.ch)
+        && edge.to.node === port.dataset.node && edge.to.ch === Number(port.dataset.ch)));
+      if (input) return [output, input].map((port) => ({ highlight: port, control: port }));
+    }
+    return [];
+  }
+  const selectors = {
+    add: ['#topbar-search', '#topbar-search-input'],
+    activate: ['#profile-actions .switch', '#profile-actions input'],
+    menu: ['#topbar-menu-btn', '#topbar-menu-btn'],
+  };
+  const [area, control] = selectors[step];
+  const highlight = $(area);
+  return highlight ? [{ highlight, control: $(control) }] : [];
+}
+
+const quickTour = createQuickTour({ targetsFor: tourTargets, onFinish: () => {
+  cancelSticky();
+  if (!settings.quickTourSeen) {
+    settings.quickTourSeen = true;
+    saveSettings();
+    pushPreference('quickTourSeen', true);
+  }
+  if (!popover) $('#topbar-menu-btn')?.focus({ preventScroll: true });
+} });
+
+function maybeStartQuickTour() {
+  if (!state.bootFailed && !settings.quickTourSeen) quickTour.start();
+}
 
 boot();

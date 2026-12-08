@@ -47,8 +47,8 @@ SWIFT_BIN = os.path.join(ROOT, "native", "control", ".build", "debug", "sonicanv
 RUST_BIN = os.path.join(ROOT, "windows", "control-rs", "target", "release", "sonicanvasd-rs")
 WEB_DIR = os.path.join(ROOT, "web")
 
-# 契约 §3.21:preferences 恰好十键(这里做子集校验:十键必须都在)
-PREF_KEYS = ["flowAnim", "meters", "selfNode", "autoOnboard", "goalGuide", "allowDeleteActive",
+# 契约 §3.21:preferences 的布尔键（子集校验）
+PREF_KEYS = ["flowAnim", "meters", "selfNode", "autoOnboard", "goalGuide", "quickTourSeen", "allowDeleteActive",
              "pluginClap", "pluginAu", "pluginLv2", "pluginVst3"]
 
 # 契约 §5:id 生成规则 prf_/nd_/ed_/blk_ + 10 位小写 hex

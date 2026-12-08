@@ -125,8 +125,8 @@ BlockDef：{"id":"blk_<10hex>","name","nodes":[Node],"edges":[Edge],"createdAt":
 ### 3.9 NodePatch 字段（PATCH node）
 volume(0..1) muted pinned mono(source) name muteOriginal(application→ref) filterType freq(20..20000) amp(0..1) step:{i,on?,note?} steps bpm(30..300) division(1|2|4) gate(0.05..1) playing on(tone/player；player 无 file 强 false) file(player；null→on=false 且 ref.name=文件名) loop pluginState(≤2MiB) pluginParams:{id:num}(合并) inputGain:{port,volume} x y channels(soundcard 同步 inChannels) inChannels(processor；mixer 重建 inputGains)；channels/inChannels 变更后 Prune 越界边。
 
-### 3.21 preferences 十键（只含这些）
-{flowAnim,meters,selfNode,autoOnboard,goalGuide,allowDeleteActive,pluginClap,pluginAu,pluginLv2,pluginVst3} 全 bool；GET 返回缺省回退默认（true 居多，selfNode/allowDeleteActive 默认 false）。
+### 3.21 preferences 布尔键
+{flowAnim,meters,selfNode,autoOnboard,goalGuide,quickTourSeen,allowDeleteActive,pluginClap,pluginAu,pluginLv2,pluginVst3} 全 bool；GET 返回缺省回退默认（selfNode、quickTourSeen、allowDeleteActive 默认 false，其余默认 true）。`quickTourSeen` 记录首次快速引导是否已经完成或跳过。
 
 ### 3.35 vdevices — 外部线材模式（**平台扩展：仅 Windows**）
 GET data：

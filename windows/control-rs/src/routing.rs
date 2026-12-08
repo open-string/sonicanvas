@@ -21,6 +21,7 @@ pub const PREFERENCE_DEFAULTS: &[(&str, bool)] = &[
     ("selfNode", false),
     ("autoOnboard", true),
     ("goalGuide", true),
+    ("quickTourSeen", false),
     ("allowDeleteActive", false),
     ("pluginClap", true),
     ("pluginAu", true),
