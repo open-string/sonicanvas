@@ -1190,6 +1190,8 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
   ok('[任务] 空画布唯一任务入口（启动页三任务卡）', (await page.locator('.canvas-empty .template-card').count()) === 3
     && (await page.locator('.canvas-empty .ce-task').count()) === 0);
+  const appTask = await page.locator('.canvas-empty .template-card[data-t="app"]').innerText();
+  ok('[应用路由] 中文任务卡引导选择输出', appTask.includes('路由应用音频') && appTask.includes('虚拟声卡') && !/QQMusic|Chrome|录音/i.test(appTask));
   ok('[图例] 空画布微型连线图例', (await page.locator('.canvas-empty .ce-legend .lg-line').count()) === 2);
   // 帮助面板「连线语言」图例（五维编码显性化）
   await menuClick('#menu-shortcuts');
@@ -1855,6 +1857,38 @@ await openWith({ lang: 'zh', theme: 'dark' });
   ok('[Block] 解散回画布（块消失，内部节点 +1）',
     after.blocks === 0 && after.mixers === before.mixers + 1 && after.filters === before.filters + 1,
     JSON.stringify({ before, after }));
+}
+
+// 应用路由模板从选应用开始，拉线到虚拟声卡后完成任务。
+if (cleanupServer) {
+  const routeContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+  await routeContext.addInitScript(() => localStorage.setItem('sonicanvas-settings', JSON.stringify({ quickTourSeen: true })));
+  const routePage = await routeContext.newPage();
+  routePage.on('pageerror', (error) => errors.push('App routing: ' + error.message));
+  await routePage.goto(daemonUrl);
+  await routePage.locator('#profile-select').click();
+  await routePage.locator('.popover [data-action="prf-new"]').click();
+  await routePage.locator('.popover [data-t="app"]', { hasText: 'Route app audio' }).click();
+  const appChoice = routePage.locator('[data-action="add-app"][data-ref-name="FakeMusic"]');
+  await appChoice.waitFor();
+  const snap = await rest(daemonUrl, 'GET', '/api/profiles');
+  const profile = snap.profiles.find((p) => p.name === 'Route app audio');
+  ok('[应用路由] 打开应用选择器，新配置为空且未启用', !!profile && profile.nodes.length === 0 && snap.meta.activeProfileId !== profile.id);
+  await appChoice.click();
+  await routePage.locator('.kind-application', { hasText: 'FakeMusic' }).first().waitFor();
+  await routePage.locator('.popover [data-tab="vcard"]').click();
+  await routePage.locator('[data-action="add-card"][data-ref-name="Loopback Fake"]').click();
+  await routePage.keyboard.press('Escape');
+  const appPort = routePage.locator('.kind-application', { hasText: 'FakeMusic' }).locator('.port[data-dir="out"][data-ch="0"]');
+  const cardPort = routePage.locator('.kind-soundcard', { hasText: 'Loopback Fake' }).locator('.port[data-dir="in"][data-ch="0"]');
+  await appPort.click();
+  await cardPort.click();
+  await routePage.locator('#goal-hud .gh-done').waitFor({ timeout: 5000 });
+  const saved = await rest(daemonUrl, 'GET', `/api/profiles/${profile.id}`);
+  const app = saved.nodes.find((node) => node.kind === 'application' && node.ref?.name === 'FakeMusic');
+  const card = saved.nodes.find((node) => node.kind === 'soundcard' && node.ref?.name === 'Loopback Fake');
+  ok('[应用路由] 连到选定声卡后完成引导', !!app && !!card && saved.edges.some((edge) => edge.from.node === app.id && edge.to.node === card.id) && saved.nodes.every((node) => node.kind !== 'recorder'));
+  await routeContext.close();
 }
 
 // 独立首用会话：前面的用例都绕过引导。这里只操作密闭 daemon。

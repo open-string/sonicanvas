@@ -1803,7 +1803,7 @@ function emptyStateHtml(opts = {}) {
   </div>`;
   const tasks = `
     <div class="template-grid">
-      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
+      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', GOALS['route-app'].steps.map(({ key }) => key))}
       ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', state.platform === 'windows' ? ['windows.systemStep1', 'windows.systemStep2'] : ['goal.obsCard.s1', 'goal.obsCard.s2'])}
       ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
     </div>`;
@@ -1878,15 +1878,10 @@ async function applyTemplate(id) {
       return;
     }
     if (id === 'app') {
-      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') }); // 任务卡即用户动作：建完录音机即激活
+      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') });
+      await refreshProfiles();
       state.selectedId = p.id;
-      const rs = findFreeSpot(390, 36, [], { w: 230, h: 150 });
-      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
-      await api('PATCH', `/api/profiles/${p.id}`, { active: true });
-      state.activeId = p.id;
-      state.addTab = 'app';
-      setGoal(p.id, 'record-app');
-      toast(t('toast.appReady'));
+      setGoal(p.id, 'route-app');
       render();
       await openAddPopover('#topbar-search', 'app');
       return;
@@ -6258,15 +6253,20 @@ function latchStep(pid, goalId, i) {
 }
 
 /** 目标步骤按图状态推导（done 都是纯函数；HUD 每 render 重算）。 */
+const isAppRouteOutput = (node) => node.kind === 'device' || node.kind === 'soundcard';
 const GOALS = {
-  'record-app': {
+  'route-app': {
     icon: () => ICON.app,
-    labelKey: 'goal.recordApp',
-    hintKey: 'goal.recordApp.hint',
+    labelKey: 'tpl.app.name',
+    hintKey: 'goal.routeApp.hint',
     steps: [
-      { key: 'goal.recordApp.s1', done: (p) => p.nodes.some((n) => n.kind === 'application' || n.kind === 'input' || n.kind === 'system') },
-      { key: 'goal.recordApp.s2', done: (p) => p.nodes.some((n) => n.kind === 'recorder') && p.edges.some((e) => { const t2 = p.nodes.find((n) => n.id === e.to.node); return t2?.kind === 'recorder'; }) },
-      { key: 'goal.recordApp.s3', done: () => (state.recordings || []).length > 0 },
+      { key: 'goal.routeApp.s1', done: (p) => p.nodes.some((n) => n.kind === 'application') },
+      { key: 'goal.routeApp.s2', done: (p) => p.nodes.some(isAppRouteOutput) },
+      { key: 'goal.routeApp.s3', done: (p) => {
+        const apps = new Set(p.nodes.filter((n) => n.kind === 'application').map((n) => n.id));
+        const outputs = new Set(p.nodes.filter(isAppRouteOutput).map((n) => n.id));
+        return p.edges.some((e) => !e.midi && apps.has(e.from.node) && outputs.has(e.to.node));
+      } },
     ],
   },
   'obs-card': {
@@ -6394,8 +6394,9 @@ function tourTargets(step) {
     const scroll = $('#canvas-scroll');
     if (!scroll || !profile) return [];
     const sources = new Set(profile.nodes.filter((node) => node.type === 'source').map((node) => node.id));
+    const recorders = new Set(profile.nodes.filter((node) => node.kind === 'recorder').map((node) => node.id));
     const ports = $$('.port:not(.port-midi):not(.port-mod)', scroll).filter((port) => visibleInViewport(port, scroll));
-    const inputs = ports.filter((port) => port.dataset.dir === 'in');
+    const inputs = ports.filter((port) => port.dataset.dir === 'in' && !recorders.has(port.dataset.node));
     for (const output of ports.filter((port) => port.dataset.dir === 'out' && sources.has(port.dataset.node))) {
       const input = inputs.find((port) => compatibleTarget(output, port) && !profile.edges.some((edge) =>
         edge.from.node === output.dataset.node && edge.from.ch === Number(output.dataset.ch)

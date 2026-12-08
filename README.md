@@ -24,7 +24,7 @@ Get the [single-file EXE installer](docs/windows-preview-6-validation.zh.md). Se
 
 ## What it does
 
-- **Per-app capture** — grab one app's audio (calls, browsers, music players…) while it keeps playing normally and other apps stay untouched; re-attaches automatically when the app restarts
+- **Per-app audio routing** — use an app as an audio source and send it to a mixer, effects, or an output device. The app keeps its default output and reconnects when it restarts.
 - **System audio capture** — one click routes system output through a sonicanvas virtual device, created automatically — no BlackHole install needed
 - **Virtual sound cards** — create and delete devices right in the GUI, 2–64 channels each, up to 16 devices; OBS, DAWs, and conferencing apps select them directly
 - **Effects** — Apple's 20+ built-in AU effects (reverb, EQ, delay…) with zero installs; CLAP / LV2 / VST3 also supported
@@ -61,7 +61,7 @@ First launch takes care of three things: **installing the bundled virtual audio 
 
 | Goal | Steps |
 |---|---|
-| Record just one app | The playing app appears on the canvas automatically → wire its port to a Recorder → hit REC |
+| Route audio from one app | Choose **Route app audio**, then select an app and connect it to an output device or virtual sound card |
 | Add an effect to a stream | App → Add node · Plugin · AU reverb → output device; tweak dry/wet in Params |
 | Give OBS a virtual sound card | Create a virtual card (pick channels) → wire your mix into its playback side → select it as an input source in OBS |
 
