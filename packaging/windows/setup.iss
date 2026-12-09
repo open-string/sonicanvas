@@ -33,8 +33,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [CustomMessages]
-english.Details=Install Sonicanvas, its .NET runtime, and Start menu shortcuts.%nMissing WebView2 downloads from Microsoft and needs internet access. Missing Visual C++ runtime may request administrator approval.%nVB-CABLE by VB-Audio is donationware: www.vb-cable.com. Donations and license purchases are welcome. The final page offers its official installer; administrator access and a restart are required. Existing VB-CABLE is reused. Configurations and recordings are kept during updates and uninstall.
-chinesesimplified.Details=安装 Sonicanvas、.NET 运行时和开始菜单入口。%n缺少 WebView2 时会从微软联网安装；缺少 Visual C++ 运行库时可能请求管理员权限。%nVB-CABLE 由 VB-Audio 提供，是捐赠软件，欢迎捐赠或购买许可证：www.vb-cable.com。完成页可打开官方安装器，需要管理员权限并在安装后重启。已有 VB-CABLE 将复用。升级与卸载保留配置和录音。
+english.Details=Install Sonicanvas, its .NET runtime, and Start menu shortcuts.%nMissing WebView2 downloads from Microsoft and needs internet access. Missing Visual C++ runtime may request administrator approval.%nVB-CABLE by VB-Audio, from www.vb-cable.com. VB-CABLE is a donationware, all participations are welcome. The final page offers its official installer; administrator access and a restart are required. Existing VB-CABLE is reused. Configurations and recordings are kept during updates and uninstall.
+chinesesimplified.Details=安装 Sonicanvas、.NET 运行时和开始菜单入口。%n缺少 WebView2 时会从微软联网安装；缺少 Visual C++ 运行库时可能请求管理员权限。%nVB-CABLE 由 VB-Audio 提供，来源：www.vb-cable.com。VB-CABLE is a donationware, all participations are welcome.%n完成页可打开官方安装器，需要管理员权限并在安装后重启。已有 VB-CABLE 将复用。升级与卸载保留配置和录音。
 english.Working=Checking dependencies and installing Sonicanvas. This can take several minutes...
 chinesesimplified.Working=正在检查依赖并安装 Sonicanvas，首次安装运行库可能需要几分钟…
 english.Failed=Installation did not finish. Details:

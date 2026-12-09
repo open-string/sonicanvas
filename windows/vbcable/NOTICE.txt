@@ -1,6 +1,6 @@
 VB-CABLE is a product of VB-Audio Software / Vincent Burel.
-Origin: https://www.vb-cable.com/ (https://vb-audio.com/Cable/)
-VB-CABLE is donationware. All contributions are welcome.
+Origin: www.vb-cable.com
+VB-CABLE is a donationware, all participations are welcome.
 Donate or purchase a license: https://vb-audio.com/Cable/
 Licensing: https://vb-audio.com/Services/licensing.htm
 
@@ -15,7 +15,8 @@ VB-CABLE A+B and C+D are not bundled. Obtain any additional cables and their
 licenses directly from VB-Audio. Professional/organizational deployments must
 follow VB-Audio's volume licensing terms.
 
-VB-CABLE 由 VB-Audio Software / Vincent Burel 提供，是独立的捐赠软件。
+VB-CABLE 由 VB-Audio Software / Vincent Burel 提供，是独立的捐赠软件。来源：www.vb-cable.com
+VB-CABLE is a donationware, all participations are welcome.
 欢迎捐赠或购买许可证：https://vb-audio.com/Cable/
 本安装包保留基础版原始文件及原始说明，不属于 Sonicanvas 的 MIT 许可。
 安装需要管理员权限；完成后请重启 Windows，无需驱动测试签名模式。

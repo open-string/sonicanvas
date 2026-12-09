@@ -5,7 +5,7 @@
 
 const zh = {
   'player.pickTimeout': '文件选择已超时，请重新打开',
-  'sc.vbNotice': 'VB-CABLE 是 VB-Audio 的捐赠软件，欢迎捐赠或购买许可证。基础版提供一根音频线；原声接管与处理后输出需使用不同的线。',
+  'sc.vbNotice': 'VB-CABLE 由 VB-Audio 提供，来源：www.vb-cable.com。VB-CABLE is a donationware, all participations are welcome. 基础版提供一根音频线；原声接管与处理后输出需使用不同的线。',
   'sc.vbReady': '已检测到 VB-CABLE。声道和格式由 Windows 声音设置管理，额外音频线请向 VB-Audio 另行购买。',
   'sc.vbMissing': '安装 VB-CABLE 并重启 Windows 后，设备会自动出现。应用声音采集本身无需这根线。',
   'sc.vbWebsite': '官网与捐赠',
@@ -625,7 +625,7 @@ const zh = {
 
 const en = {
   'player.pickTimeout': 'File selection timed out; open it again',
-  'sc.vbNotice': 'VB-CABLE is donationware by VB-Audio. Contributions and license purchases are welcome. The basic edition provides one cable; original-sound takeover and processed output need separate cables.',
+  'sc.vbNotice': 'VB-CABLE by VB-Audio, from www.vb-cable.com. VB-CABLE is a donationware, all participations are welcome. The basic edition provides one cable; original-sound takeover and processed output need separate cables.',
   'sc.vbReady': 'VB-CABLE detected. Manage format and channels in Windows Sound settings. Obtain additional cables separately from VB-Audio.',
   'sc.vbMissing': 'Install VB-CABLE and restart Windows to discover its endpoints. App audio capture itself does not require a cable.',
   'sc.vbWebsite': 'Website and donation',

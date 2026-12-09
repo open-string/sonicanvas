@@ -40,13 +40,18 @@ Sonicanvas 处理后的音频 → CABLE Input → VB-CABLE → CABLE Output → 
 - 大小：1,318,877 字节。构建时下载，完整 ZIP 原样随包，不将第三方二进制提交源码仓库。
 - 构建时与运行安装器前验证 ZIP 哈希、VB-Audio 安装器及驱动映像有效签名、Win10 x64 驱动目录的微软签名。CI 使用 SignTool /kp 另外验证 SYS/INF 属于该微软签名目录；用户机无需安装 SDK，固定原包哈希绑定同一套已验证文件。
 - 执行官方可见安装器，不依赖未验证的静默参数，不改 INF、品牌或厂商原始 readme。
-- [官网与捐赠/许可证](https://vb-audio.com/Cable/)；[官方分发条件](https://vb-audio.com/Services/licensing.htm)。核对日期：2026-09-16。
+- [官网与捐赠/许可证](https://vb-audio.com/Cable/)；[官方分发条件](https://vb-audio.com/Services/licensing.htm)。核对日期：2026-12-09。
 
 VB-CABLE 是专有 donationware，不适用 Sonicanvas 的 MIT 许可。官网“VB-CABLE Distribution with other product”允许在捐赠模式适用、用户可识别来源并有条件捐赠/购买时集成基础版。
 企业/机构部署中员工不能看到或支付许可时须购买批量许可。A+B/C+D 不允许随其他产品捆绑。
 
 原 ZIP 内 readme 的旧措辞要求集成须经作者同意；本方案依据官网现行、明确面向应用集成的有条件公开许可，同时完整保留该 readme。
 安装向导、应用虚拟声卡面板及 NOTICE 均保留 VB-Audio 品牌、来源和捐赠/许可入口。
+官网要求注明来源 www.vb-cable.com，并逐字使用署名原句（不得改写或只放译文）：
+
+> VB-CABLE is a donationware, all participations are welcome.
+
+NOTICE.txt、安装向导说明页、应用虚拟声卡面板（中英文界面）和 README 都使用这句原文。
 若以后改为隐藏品牌的 OEM 或企业统一部署，应另行取得对应商业授权。
 
 ## 自研驱动保留
