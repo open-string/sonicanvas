@@ -23,6 +23,8 @@ ROOT=$(pwd)
 
 VERSION="${1:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)}"
 ARCH=$(uname -m) # x86_64 / arm64
+MIN_MACOS=13.0
+SWIFT_TARGET="$ARCH-apple-macosx$MIN_MACOS"
 DIST="$ROOT/dist"
 APP="$DIST/Sonicanvas.app"
 CACHE="$DIST/cache"
@@ -33,15 +35,15 @@ echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 # ---------- 1. 编译 ----------
 echo "==> 编译 sc-audio（音频核）"
 scripts/build-sprime.sh   # → native/sprime/lib/*.a（SubRoFormer S' 分离运行时）
-swiftc -swift-version 5 -O -I native/clap -I native/sprime -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++
+swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -I native/sprime -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++
 echo "==> 编译控制面（sonicanvasd / sonicanvas CLI，SPM release）"
 swift build --package-path native/control -c release
 cp native/control/.build/release/sonicanvasd "$DIST/sonicanvasd"
 cp native/control/.build/release/sonicanvas  "$DIST/sonicanvas-cli"
 echo "==> 编译 Sonicanvas 壳（native/sonicanvas-app.swift）"
-swiftc -swift-version 5 -O -o "$DIST/Sonicanvas" native/sonicanvas-app.swift
+swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -o "$DIST/Sonicanvas" native/sonicanvas-app.swift
 echo "==> 编译 SonicanvasVirtualAudio HAL 驱动（scripts/build-driver.sh）"
-scripts/build-driver.sh   # → build/SonicanvasVirtualAudio.driver（首启由 daemon 自动装入系统 HAL 目录）
+MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" scripts/build-driver.sh   # → build/SonicanvasVirtualAudio.driver（首启由 daemon 自动装入系统 HAL 目录）
 
 # ---------- 2. 组装 .app ----------
 echo "==> 组装 $APP"
@@ -56,6 +58,9 @@ cp "$DIST/sonicanvas-cli" "$APP/Contents/MacOS/sonicanvas-cli"
 cp "$DIST/sc-audio"    "$APP/Contents/MacOS/sc-audio"
 rm -rf "$APP/Contents/Resources/web"
 cp -R web              "$APP/Contents/Resources/web"   # 目标不存在 → 单层拷入(预建目录会让 cp -R 嵌套成 web/web)
+# 许可：本项目 MIT + 第三方声明（web/third-party-notices.html 由 scripts/third-party-notices.mjs 生成；应用内「关于」读 web 里那份）
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp web/third-party-notices.html "$APP/Contents/Resources/THIRD-PARTY-NOTICES.html"
 cp -R build/SonicanvasVirtualAudio.driver "$APP/Contents/Resources/SonicanvasVirtualAudio.driver"
 # 分离器权重（native/models/，gitignore；fetch-sprime-model.sh 取回）——在场才带入
 if compgen -G "native/models/*.gguf" > /dev/null; then
@@ -92,7 +97,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>CFBundleIconFile</key><string>Sonicanvas</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.audio</string>
     <key>NSHighResolutionCapable</key><true/>
     <!-- TCC 归责 .app 本体：子进程（sonicanvasd/sc-audio）请求麦克风时弹窗引用此描述 -->

@@ -12,7 +12,7 @@ nodes = json.loads(Path("A1_nodes.json").read_text(encoding="utf-8"))
 rec, cable = nodes["rec"], "nd_3e8a46a307"
 flt = json.loads(Path("A2_file.json").read_text(encoding="utf-8"))["filter"]
 CABLE_PLAY = "{0.0.0.00000000}.{b1ed5224-de3a-42d2-bfae-9c67e5712534}"
-EXE = r"C:\Users\Yihui\lab\wavway\build\tauri-dist\sc-audio-win.exe"
+EXE = r"C:\Users\<user>\lab\wavway\build\tauri-dist\sc-audio-win.exe"
 
 # 清理旧连线：cable→filter、旧 app→filter
 for e in api.call("GET", f"/api/profiles/{PROF}").get("edges", []):

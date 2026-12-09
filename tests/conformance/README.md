@@ -41,6 +41,7 @@ python3 tests/conformance/run.py --daemon all --keep   # 保留临时 home 便�
 | edges | 建边形状 `{id,from{node,ch},to{node,ch}}`;重复边 400「已存在」;成环 400「feedback loop」;删边生效回读 | §1/§3.2 |
 | undo/redo | 跨出 600ms 合并窗删一个节点 → POST /api/undo 恢复节点数 → redo 重做;响应含 undone/redone/profileId/深度 | §5 |
 | preferences | GET 十键全布尔;PUT 改一键回读生效且不动其余键 | §3.21 |
+| 传输层安全 | 裸 socket 发请求:Host `127.0.0.1:端口` 放行;Host=攻击者域名(DNS rebinding,Origin 同源)→ 403 `invalid Host`;Host 端口≠监听端口 → 403;跨源 Origin → 403 `invalid Origin`;响应带 nosniff / no-store / `X-Frame-Options: DENY` | §0 |
 | SSE | 连 `GET /api/events`:首帧 `hello`;「连接即发 profiles」;模型变更后收到含新 profile 的 `profiles` 帧(硬断言);音频依赖事件软断言 | §4 |
 | 持久化 | 变更后读 `<home>/config.json`:可解析、version=4、含测试 profile | §5 |
 | C5 round-trip | 同 daemon:export(裸 `{app,exportedAt,profile{name,nodes,edges}}`)→ import 为新 profile → 节点/连线数量、kind/通道集合、边拓扑一致、id 重映射、volume 参数保留;`--daemon all` 再做跨 daemon:Swift 导出 → Rust 导入 → 同口径比对 | §1 |

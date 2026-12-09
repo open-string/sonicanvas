@@ -261,16 +261,19 @@ public func startDaemon(_ opts: DaemonOptions) throws -> Daemon {
         engine.emit(.perms(pm))
     }
 
-    // HTTP handler:Origin 校验 + SSE + API + 静态
+    // HTTP handler:Host/Origin 校验(契约 §0)+ SSE + API + 静态
     let home = opts.home
     let helper = helperCmd
+    let bindHost = opts.host
     server.handler = { req in
-        // 防 Cross-Site 驱动:浏览器跨源请求必带 Origin 且 ≠ 本源 → 拒绝
-        if let origin = req.header("origin") {
-            let host = req.header("host") ?? ""
-            if origin != "http://\(host)" && origin != "https://\(host)" {
-                return .response(HttpResponse.json(403, JSONValue.object(["ok": false, "error": "cross-origin request rejected"]).encoded()))
-            }
+        // 防 DNS rebinding:恶意域名重新解析到 127.0.0.1 后,浏览器发出的 Host 仍是那个域名
+        let host = req.header("host")
+        guard isAllowedHost(host, port: server.port, bindHost: bindHost), let host else {
+            return .response(HttpResponse.json(403, JSONValue.object(["ok": false, "error": "invalid Host"]).encoded()))
+        }
+        // 防跨站驱动:浏览器跨源请求必带 Origin 且 ≠ 本源 → 拒绝
+        if let origin = req.header("origin"), origin != "http://\(host)" {
+            return .response(HttpResponse.json(403, JSONValue.object(["ok": false, "error": "invalid Origin"]).encoded()))
         }
         if req.method == "OPTIONS" {
             return .response(HttpResponse(status: 204))

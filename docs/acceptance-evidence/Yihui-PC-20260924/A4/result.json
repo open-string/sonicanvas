@@ -20,7 +20,7 @@
   "capture": {
     "ok": true,
     "data": {
-      "file": "C:\\Users\\Yihui\\lab\\wavway\\docs\\acceptance-evidence\\Yihui-PC-20260924\\A4\\application.wav",
+      "file": "C:\\Users\\<user>\\lab\\wavway\\docs\\acceptance-evidence\\Yihui-PC-20260924\\A4\\application.wav",
       "frames": 239040,
       "packets": 498,
       "silentFrames": 0,

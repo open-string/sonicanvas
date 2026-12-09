@@ -3,6 +3,8 @@ name = "sonicanvasd-rs"
 version = "1.2.0"
 edition = "2021"
 description = "Sonicanvas Windows control-plane daemon (Rust rewrite of windows/control)"
+license = "MIT"
+publish = false
 
 [[bin]]
 name = "sonicanvasd-rs"

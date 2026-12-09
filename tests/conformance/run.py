@@ -47,8 +47,8 @@ SWIFT_BIN = os.path.join(ROOT, "native", "control", ".build", "debug", "sonicanv
 RUST_BIN = os.path.join(ROOT, "windows", "control-rs", "target", "release", "sonicanvasd-rs")
 WEB_DIR = os.path.join(ROOT, "web")
 
-# 契约 §3.21:preferences 恰好十键(这里做子集校验:十键必须都在)
-PREF_KEYS = ["flowAnim", "meters", "selfNode", "autoOnboard", "goalGuide", "allowDeleteActive",
+# 契约 §3.21:preferences 的布尔键（子集校验）
+PREF_KEYS = ["flowAnim", "meters", "selfNode", "autoOnboard", "goalGuide", "quickTourSeen", "allowDeleteActive",
              "pluginClap", "pluginAu", "pluginLv2", "pluginVst3"]
 
 # 契约 §5:id 生成规则 prf_/nd_/ed_/blk_ + 10 位小写 hex
@@ -981,6 +981,45 @@ def check_route_errors(res, c):
         "reveal 非法 file → 400(D3 勘误后同路径两侧同语义)", "HTTP %d body=%r" % (status, body))
 
 
+def raw_http(port, request, timeout=5):
+    """手写请求行与头（urllib 会自己补 Host），返回整段响应文本。"""
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.sendall(request.encode())
+        chunks = []
+        while True:
+            try:
+                data = sock.recv(8192)
+            except socket.timeout:
+                break
+            if not data:
+                break
+            chunks.append(data)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+def check_transport_security(res, port):
+    """契约 §0 收敛断言：Host 校验（挡 DNS rebinding）、Origin 校验、所有响应带安全头。"""
+    ok_resp = raw_http(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n" % port)
+    (res.pass_ if ok_resp.startswith("HTTP/1.1 200") else res.fail)(
+        "Host 127.0.0.1:端口 → 200(契约 §0)", ok_resp[:60])
+    lower = ok_resp.lower()
+    missing = [h for h in ("x-content-type-options: nosniff", "cache-control: no-store", "x-frame-options: deny")
+               if h not in lower]
+    (res.fail if missing else res.pass_)("响应带 nosniff / no-store / X-Frame-Options: DENY(契约 §0)",
+                                         "缺:%s" % missing if missing else "")
+    rebinding = raw_http(port, "GET /api/health HTTP/1.1\r\nHost: evil.example:%d\r\n"
+                               "Origin: http://evil.example:%d\r\nConnection: close\r\n\r\n" % (port, port))
+    (res.pass_ if rebinding.startswith("HTTP/1.1 403") and "invalid Host" in rebinding else res.fail)(
+        "DNS rebinding(Host=攻击者域名,Origin 同源)→ 403 invalid Host(契约 §0)", rebinding[:80])
+    wrong_port = raw_http(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n" % (port + 1))
+    (res.pass_ if wrong_port.startswith("HTTP/1.1 403") else res.fail)(
+        "Host 端口≠监听端口 → 403(契约 §0)", wrong_port[:60])
+    cross = raw_http(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nOrigin: http://evil.example\r\n"
+                           "Connection: close\r\n\r\n" % port)
+    (res.pass_ if cross.startswith("HTTP/1.1 403") and "invalid Origin" in cross else res.fail)(
+        "跨源 Origin → 403 invalid Origin(契约 §0)", cross[:80])
+
+
 # ---------------------------------------------------------------- 单 daemon 全套
 
 def run_suite(kind):
@@ -1038,6 +1077,9 @@ def run_suite(kind):
 
         # f2. 未知路由 404 / reveal 非法参数 400(D1/D3 收敛断言)
         check_route_errors(res, c)
+
+        # f3. 传输层安全:Host/Origin 校验 + 安全头(契约 §0)
+        check_transport_security(res, port)
 
         # g. SSE(在模型变更断言之前开流,顺带覆盖 preferences PUT 的 preferences 帧)
         check_sse(res, c, port)

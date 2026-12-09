@@ -23,6 +23,7 @@ import { api } from './lib/net.js';
 import { ICON, kindIcon, tiny } from './lib/icons.js';
 import { canvasZoom, setZoom, applyZoomDom, bindZoomWheel, setZoomRedraw, ZOOM_STEP, ZOOM_MIN } from './lib/zoom.js';
 import { NODE_GAP, rectsOverlapGap as rectsOverlap, findFreeSpot, estW, estH } from './lib/place.js';
+import { createQuickTour, visibleInViewport } from './lib/quick-tour.js';
 
 const state = {
   pluginErrors: {}, // nodeId -> 插件加载失败原因（降级直通徽标）
@@ -60,7 +61,7 @@ const SETTINGS_KEY = 'sonicanvas-settings';
 const detectLang = () =>
   (typeof navigator === 'undefined' || String(navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
 const settings = Object.assign(
-  { flowAnim: true, meters: true, autoOnboard: true, goalGuide: true, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
+  { flowAnim: true, meters: true, autoOnboard: true, goalGuide: true, quickTourSeen: false, allowDeleteActive: false, pluginClap: true, pluginAu: true, pluginLv2: true, pluginVst3: true, showSystemProcesses: false, theme: 'auto', lang: detectLang() },
   (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { return {}; } })(),
 );
 function saveSettings() {
@@ -72,12 +73,13 @@ function saveSettings() {
 
 /** 同步到 daemon 的偏好键（布尔）。主题/语言是客户端观感，保持本地。
  *  selfNode 已退出设置（sonicanvas 自身节点恒不显示，启动时向服务端推一次 false 对齐 AutoLife）。 */
-const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
+const SYNCED_PREF_KEYS = ['flowAnim', 'meters', 'autoOnboard', 'goalGuide', 'quickTourSeen', 'allowDeleteActive', 'pluginClap', 'pluginAu', 'pluginLv2', 'pluginVst3'];
 
 function applyServerPrefs(prefs) {
   if (!prefs) return;
   let changed = false;
   for (const k of SYNCED_PREF_KEYS) {
+    if (k === 'quickTourSeen' && settings.quickTourSeen) continue;
     if (typeof prefs[k] === 'boolean' && settings[k] !== prefs[k]) { settings[k] = prefs[k]; changed = true; }
   }
   if (changed) {
@@ -664,6 +666,7 @@ function afterRender() {
   bindCanvasScroll();
   applySelection();
   if (popover) { const a = $(popover.selector); if (a) positionPopover(a, popover.el); }
+  quickTour.refresh();
 }
 
 /* ---------------- 选中（多选：点击 / Shift 加选 / 空白框选）+ Delete 批删 ---------------- */
@@ -1836,7 +1839,7 @@ function emptyStateHtml(opts = {}) {
   </div>`;
   const tasks = `
     <div class="template-grid">
-      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', ['goal.recordApp.s1', 'goal.recordApp.s2', 'goal.recordApp.s3'])}
+      ${card('app', ICON.app, 'var(--kind-application)', 'tpl.app.name', 'tpl.app.desc', GOALS['route-app'].steps.map(({ key }) => key))}
       ${card('sys', ICON.cast, 'var(--kind-system)', 'tpl.sys.name', 'tpl.sys.desc', state.platform === 'windows' ? ['windows.systemStep1', 'windows.systemStep2'] : ['goal.obsCard.s1', 'goal.obsCard.s2'])}
       ${card('podcast', ICON.mic, 'var(--kind-input)', 'tpl.podcast.name', 'tpl.podcast.desc', ['goal.podcast.s1', 'goal.podcast.s2', 'goal.podcast.s3'])}
     </div>`;
@@ -1911,15 +1914,10 @@ async function applyTemplate(id) {
       return;
     }
     if (id === 'app') {
-      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') }); // 任务卡即用户动作：建完录音机即激活
+      const p = await api('POST', '/api/profiles', { name: t('tpl.app.name') });
+      await refreshProfiles();
       state.selectedId = p.id;
-      const rs = findFreeSpot(390, 36, [], { w: 230, h: 150 });
-      await api('POST', `/api/profiles/${p.id}/nodes`, { kind: 'recorder', name: t('tpl.app.recName'), inChannels: 2, pinned: true, x: rs.x, y: rs.y });
-      await api('PATCH', `/api/profiles/${p.id}`, { active: true });
-      state.activeId = p.id;
-      state.addTab = 'app';
-      setGoal(p.id, 'record-app');
-      toast(t('toast.appReady'));
+      setGoal(p.id, 'route-app');
       render();
       await openAddPopover('#topbar-search', 'app');
       return;
@@ -2498,6 +2496,7 @@ async function tryConnect(aEl, bEl) {
   const to = { node: toEl.dataset.node, ch: Number(toEl.dataset.ch) };
   await doAction(async () => {
     await api('POST', `/api/profiles/${p.id}/edges`, midi ? { from, to, midi: true } : { from, to });
+    quickTour.complete('wire');
     await ensureActive(p); // 连线即建图动作：未生效配置首次连线时自动生效（路由切换可听）
   });
 }
@@ -3318,6 +3317,41 @@ function openShortcutsDialog() {
   $('.sk-close', layer).focus();
 }
 
+/** 开源许可：读同源的 third-party-notices.html（scripts/third-party-notices.mjs 生成，随两个平台的安装包分发），
+ *  取其 <main> 正文放进弹层。不用 iframe（安全头 X-Frame-Options: DENY），也不开外部窗口（Windows 壳会被导航走）。 */
+async function openNoticesDialog() {
+  const layer = $('#modal-layer');
+  if (!layer) return;
+  const opener = document.activeElement;
+  layer.setAttribute('aria-hidden', 'false');
+  layer.innerHTML = `
+    <div class="modal shortcuts notices" role="dialog" aria-modal="true" aria-label="${t('about.notices')}">
+      <h3>${tiny(ICON.shield, 15)} ${t('about.notices')}<button class="btn icon ghost sk-close" aria-label="${t('common.close')}">${tiny(ICON.x, 13)}</button></h3>
+      <div class="nt-body">${t('about.loading')}</div>
+    </div>`;
+  const done = () => {
+    layer.setAttribute('aria-hidden', 'true');
+    layer.innerHTML = '';
+    layer.onkeydown = null;
+    layer.onclick = null;
+    if (opener?.isConnected) opener.focus?.();
+  };
+  layer.onclick = (e) => { if (e.target === layer || e.target.closest('.sk-close')) done(); };
+  layer.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } };
+  $('.sk-close', layer).focus();
+  const body = $('.nt-body', layer);
+  try {
+    const res = await fetch('third-party-notices.html', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const main = new DOMParser().parseFromString(await res.text(), 'text/html').querySelector('main');
+    if (!main) throw new Error('no <main>');
+    main.querySelector('h1')?.remove(); // 弹层已有标题
+    if (body.isConnected) body.replaceChildren(...main.childNodes);
+  } catch (err) {
+    if (body.isConnected) body.textContent = t('about.loadFailed', { err: err.message });
+  }
+}
+
 /* ---------------- meters ---------------- */
 
 const meterTargets = {};
@@ -3629,6 +3663,7 @@ async function openAddPopover(selector, tab, at, opts = {}) {
     externalSearch: !!opts.externalSearch,
     align: 'center', // 与居中搜索框对齐（其余入口锚点不在搜索框时中轴对齐同样成立）
   });
+  quickTour.complete('add');
   // 驱动状态可能刚变（如刚装好 SonicanvasVirtualAudio）——打开时重拉一次，变化才重渲染
   api('GET', '/api/vdevices').then((vd) => {
     if (!vd || JSON.stringify(vd) === JSON.stringify(state.vdevices)) return;
@@ -3651,6 +3686,7 @@ function openTopbarMenu() {
     ariaLabel: t('topbar.menuAria'), render: renderTopbarMenu,
     width: 248, align: 'right', // Chrome 式：菜单右缘对按钮右缘
   });
+  quickTour.complete('menu');
 }
 
 function renderTopbarMenu(el) {
@@ -3664,8 +3700,10 @@ function renderTopbarMenu(el) {
     <button id="menu-arrange" class="tm-item" data-menu="arrange">${tiny(ICON.layout, 14)}<span>${t('canvas.arrange')}</span></button>
     <div class="tm-sep"></div>
     <button id="menu-shortcuts" class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
+    <button id="menu-quick-tour" class="tm-item" data-menu="tour">${tiny(ICON.crosshair, 14)}<span>${t('tour.show')}</span></button>
     <div class="tm-sep"></div>
-    <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
+    <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>
+    <button id="menu-about" class="tm-item" data-menu="about">${tiny(ICON.shield, 14)}<span>${t('about.menu')}</span></button>`;
   const zoom = (dz) => {
     setZoom(canvasZoom + dz);
     $('#menu-zoom-level', el).textContent = `${Math.round(canvasZoom * 100)}%`;
@@ -3677,7 +3715,9 @@ function renderTopbarMenu(el) {
   $('[data-menu="fit"]', el).addEventListener('click', done(zoomToFit));
   $('[data-menu="arrange"]', el).addEventListener('click', done(autoArrange));
   $('[data-menu="shortcuts"]', el).addEventListener('click', done(openShortcutsDialog));
+  $('[data-menu="tour"]', el).addEventListener('click', done(() => quickTour.start()));
   $('[data-menu="settings"]', el).addEventListener('click', done(() => openSettings()));
+  $('[data-menu="about"]', el).addEventListener('click', done(() => { settingsTab = 'about'; openSettings(); }));
 }
 
 /* ---------------- 键盘弹奏模式（键盘 = MIDI 琴键，Ableton 音乐打字布局） ---------------- */
@@ -4368,7 +4408,7 @@ const EARLY_ACTIONS = new Set([
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
   'add-3p', 'add-midi', 'add-midiout', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
   'add-block', 'block-del-row', 'block-export-row', 'block-import',
-  'plugin-retry', 'plugin-replace', 'plugin-replace-choice',
+  'plugin-retry', 'plugin-replace', 'plugin-replace-choice', 'open-notices',
 ]);
 const ACTIONS = {
   'open-profiles': () => {
@@ -4394,6 +4434,7 @@ const ACTIONS = {
   'close-perms': () => { sessionStorage.setItem('sonicanvas-perms-later', '1'); closePermsDialog(); },
   'reload-gui': () => location.reload(),
   'shortcuts': () => openShortcutsDialog(),
+  'open-notices': () => openNoticesDialog(),
   'set-theme': (el) => {
     settings.theme = el.dataset.theme;
     saveSettings();
@@ -4824,6 +4865,7 @@ const ACTIONS = {
   'toggle-active': async (el, p) => {
     await doAction(async () => {
       await api('PATCH', `/api/profiles/${p.id}`, { active: el.checked });
+      quickTour.complete('activate');
       toast(el.checked ? t('profile.activeOn', { name: esc(p.name) }) : t('profile.activeOff', { name: esc(p.name) }));
     });
   },
@@ -5608,9 +5650,11 @@ function connectSSE() {
       hadError = false;
       try {
         await loadAll();
+        await syncPreferences();
         state.bootFailed = false; // 服务恢复：失败页解除驻留，正常渲染
       } catch { /* 下次 hello 再试 */ }
       render();
+      maybeStartQuickTour();
     }
   });
   es.addEventListener('profiles', (ev) => {
@@ -6010,6 +6054,17 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>${esc(state.dataDirectory || '~/Library/Application Support/sonicanvas')}</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>${esc(state.logDirectory || '~/Library/Application Support/sonicanvas/daemon.log')}</code></div>
+          <div class="st-kv"><span>${t('about.license')}</span><code>MIT</code></div>
+          <div class="st-row plain">
+            <span class="st-name">${t('about.notices')}<div class="st-desc">${t('about.noticesDesc')}</div></span>
+            <button class="btn sm" data-action="open-notices">${t('about.noticesBtn')}</button>
+          </div>
+          <div class="st-legal">
+            <p>${t('about.use')}</p>
+            <p>${t('about.privacy')}</p>
+            <p>${t('about.terms')}</p>
+            <p class="st-tm">${t('about.trademarks')}</p>
+          </div>
           <div class="st-row plain">
             <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
             <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>
@@ -6181,7 +6236,7 @@ async function boot() {
   connectSSE();
   startMeters();
   // 画布缩放控件（顶栏内嵌，窄窗折叠为单钮）；重绘回调注入（zoom 模块不反向依赖画布）
-  setZoomRedraw(() => { drawFlows(); updateMinimap(); });
+  setZoomRedraw(() => { drawFlows(); updateMinimap(); quickTour.refresh(); });
   $('#minimap')?.addEventListener('pointerdown', minimapNavigate);
   // 顶栏居中搜索（添加入口，方案 A 真搜索框）：聚焦/输入即开添加弹层（外部搜索面模式，
   // 弹层内搜索行隐藏 —— 工具栏框是唯一搜索面，过滤词由这里驱动）。Enter 加第一个命中，
@@ -6221,6 +6276,7 @@ async function boot() {
     openPermsDialog(); // 首用引导：独立权限弹层（清晰、少干扰）
     autoRequestPerms(); // 未决定项依次自动弹系统授权窗：麦克风 → 系统音频录制
   }
+  maybeStartQuickTour();
 }
 
 
@@ -6288,15 +6344,20 @@ function latchStep(pid, goalId, i) {
 }
 
 /** 目标步骤按图状态推导（done 都是纯函数；HUD 每 render 重算）。 */
+const isAppRouteOutput = (node) => node.kind === 'device' || node.kind === 'soundcard';
 const GOALS = {
-  'record-app': {
+  'route-app': {
     icon: () => ICON.app,
-    labelKey: 'goal.recordApp',
-    hintKey: 'goal.recordApp.hint',
+    labelKey: 'tpl.app.name',
+    hintKey: 'goal.routeApp.hint',
     steps: [
-      { key: 'goal.recordApp.s1', done: (p) => p.nodes.some((n) => n.kind === 'application' || n.kind === 'input' || n.kind === 'system') },
-      { key: 'goal.recordApp.s2', done: (p) => p.nodes.some((n) => n.kind === 'recorder') && p.edges.some((e) => { const t2 = p.nodes.find((n) => n.id === e.to.node); return t2?.kind === 'recorder'; }) },
-      { key: 'goal.recordApp.s3', done: () => (state.recordings || []).length > 0 },
+      { key: 'goal.routeApp.s1', done: (p) => p.nodes.some((n) => n.kind === 'application') },
+      { key: 'goal.routeApp.s2', done: (p) => p.nodes.some(isAppRouteOutput) },
+      { key: 'goal.routeApp.s3', done: (p) => {
+        const apps = new Set(p.nodes.filter((n) => n.kind === 'application').map((n) => n.id));
+        const outputs = new Set(p.nodes.filter(isAppRouteOutput).map((n) => n.id));
+        return p.edges.some((e) => !e.midi && apps.has(e.from.node) && outputs.has(e.to.node));
+      } },
     ],
   },
   'obs-card': {
@@ -6413,5 +6474,50 @@ Object.assign(ACTIONS, {
   'open-shortcuts': () => openShortcutsDialog(),
 });
 EARLY_ACTIONS.add('open-shortcuts').add('close-shortcuts').add('events-copy');
+
+function tourTargets(step) {
+  const profile = selectedProfile();
+  if (step === 'add' && !profile) {
+    const blank = $('#main .blank-entry button');
+    if (blank && visibleInViewport(blank)) return [{ highlight: blank, control: blank, copyKey: 'tour.blank' }];
+  }
+  if (step === 'wire') {
+    const scroll = $('#canvas-scroll');
+    if (!scroll || !profile) return [];
+    const sources = new Set(profile.nodes.filter((node) => node.type === 'source').map((node) => node.id));
+    const recorders = new Set(profile.nodes.filter((node) => node.kind === 'recorder').map((node) => node.id));
+    const ports = $$('.port:not(.port-midi):not(.port-mod)', scroll).filter((port) => visibleInViewport(port, scroll));
+    const inputs = ports.filter((port) => port.dataset.dir === 'in' && !recorders.has(port.dataset.node));
+    for (const output of ports.filter((port) => port.dataset.dir === 'out' && sources.has(port.dataset.node))) {
+      const input = inputs.find((port) => compatibleTarget(output, port) && !profile.edges.some((edge) =>
+        edge.from.node === output.dataset.node && edge.from.ch === Number(output.dataset.ch)
+        && edge.to.node === port.dataset.node && edge.to.ch === Number(port.dataset.ch)));
+      if (input) return [output, input].map((port) => ({ highlight: port, control: port }));
+    }
+    return [];
+  }
+  const selectors = {
+    add: ['#topbar-search', '#topbar-search-input'],
+    activate: ['#profile-actions .switch', '#profile-actions input'],
+    menu: ['#topbar-menu-btn', '#topbar-menu-btn'],
+  };
+  const [area, control] = selectors[step];
+  const highlight = $(area);
+  return highlight ? [{ highlight, control: $(control) }] : [];
+}
+
+const quickTour = createQuickTour({ targetsFor: tourTargets, onFinish: () => {
+  cancelSticky();
+  if (!settings.quickTourSeen) {
+    settings.quickTourSeen = true;
+    saveSettings();
+    pushPreference('quickTourSeen', true);
+  }
+  if (!popover) $('#topbar-menu-btn')?.focus({ preventScroll: true });
+} });
+
+function maybeStartQuickTour() {
+  if (!state.bootFailed && !settings.quickTourSeen) quickTour.start();
+}
 
 boot();

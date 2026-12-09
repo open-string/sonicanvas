@@ -51,10 +51,10 @@ public final class RoutingEngine {
     let lock: NSRecursiveLock = SonicanvasControlLock.shared
     private var saveWork: DispatchWorkItem?
 
-    public static let PREFERENCE_KEYS = ["flowAnim", "meters", "selfNode", "autoOnboard", "goalGuide", "allowDeleteActive",
+    public static let PREFERENCE_KEYS = ["flowAnim", "meters", "selfNode", "autoOnboard", "goalGuide", "quickTourSeen", "allowDeleteActive",
         "pluginClap", "pluginAu", "pluginLv2", "pluginVst3"]
     public static let PREFERENCE_DEFAULTS: [String: Bool] = ["flowAnim": true, "meters": true, "selfNode": false,
-        "autoOnboard": true, "goalGuide": true, "allowDeleteActive": false,
+        "autoOnboard": true, "goalGuide": true, "quickTourSeen": false, "allowDeleteActive": false,
         "pluginClap": true, "pluginAu": true, "pluginLv2": true, "pluginVst3": true]
     public static let UNDO_LIMIT = 50
     public static let META_KEYS = [

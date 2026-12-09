@@ -140,3 +140,30 @@ final class EventBox {
     func pluginStatus() -> [JSONValue] { all().compactMap { if case .pluginStatus(let a) = $0 { return a } else { return nil } } }
     func clear() { lock.lock(); items.removeAll(); lock.unlock() }
 }
+
+/// 原始 HTTP 请求(手写请求行与头,URLSession 不允许改 Host):返回响应头 + 正文文本。
+/// 服务器每请求 Connection: close,读到 EOF 即止。
+func rawHttp(port: UInt16, _ request: String, timeout: TimeInterval = 5) -> String {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return "" }
+    defer { Darwin.close(fd) }
+    var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = port.bigEndian
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let connected = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+    }
+    guard connected else { return "" }
+    _ = request.data(using: .utf8)!.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
+    var out = Data()
+    var chunk = [UInt8](repeating: 0, count: 8192)
+    while true {
+        let n = read(fd, &chunk, chunk.count)
+        if n <= 0 { break }
+        out.append(chunk, count: n)
+    }
+    return String(data: out, encoding: .utf8) ?? ""
+}

@@ -27,7 +27,7 @@ P = lambda n, patch: api.call("PATCH", f"/api/profiles/{PROF}/nodes/{n}", patch)
 P(flt["id"], {"filterType": "gain"})  # 先直通
 
 tones = [subprocess.Popen([
-    r"C:\Users\Yihui\lab\wavway\build\tauri-dist\sc-audio-win.exe", "tone",
+    r"C:\Users\<user>\lab\wavway\build\tauri-dist\sc-audio-win.exe", "tone",
     "--endpoint", CABLE_PLAY, "--frequency", str(f), "--gain", "0.2", "--seconds", "30"],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for f in (440, 2000)]
 time.sleep(1)

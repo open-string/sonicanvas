@@ -211,9 +211,9 @@
     "channels": 2,
     "complete": false,
     "error": "",
-    "file": "C:\\Users\\Yihui\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-152538-171906c1.wav",
+    "file": "C:\\Users\\<user>\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-152538-171906c1.wav",
     "files": [
-     "C:\\Users\\Yihui\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-152538-171906c1.wav"
+     "C:\\Users\\<user>\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-152538-171906c1.wav"
     ],
     "frames": 21223200,
     "ms": 442150,

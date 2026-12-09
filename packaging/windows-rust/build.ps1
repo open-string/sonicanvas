@@ -36,6 +36,8 @@ Copy-Item 'windows/vendor/notices/*' "$payload/licenses"
 Copy-Item 'windows/vendor/serd/COPYING' "$payload/licenses/serd-COPYING.txt"
 Copy-Item 'windows/vendor/lv2/COPYING' "$payload/licenses/lv2-COPYING.txt"
 Copy-Item 'windows/vendor/vst3/pluginterfaces/LICENSE.txt' "$payload/licenses/vst3-LICENSE.txt"
+# 完整第三方声明（含 Rust 依赖），由 scripts/third-party-notices.mjs 生成
+Copy-Item 'web/third-party-notices.html' "$payload/licenses/THIRD-PARTY-NOTICES.html"
 
 $commit = (& git rev-parse HEAD).Trim()
 $sourceRef = (& git symbolic-ref --short -q HEAD)

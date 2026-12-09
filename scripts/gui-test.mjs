@@ -202,7 +202,7 @@ page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resourc
 
 async function openWith({ lang, theme }) {
   await page.addInitScript(([l, th]) => {
-    localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, selfNode: false, theme: th, lang: l }));
+    localStorage.setItem('sonicanvas-settings', JSON.stringify({ flowAnim: true, meters: true, autoOnboard: false, quickTourSeen: true, selfNode: false, theme: th, lang: l }));
   }, [lang, theme]);
   await page.goto(daemonUrl, { waitUntil: 'networkidle' });
   await page.waitForTimeout(1200);
@@ -1231,6 +1231,8 @@ ok('[色弱] 系统流恒粗 1px 且圆头（冗余编码不依赖颜色）',
   ok('[引导] 空画布一键试听按钮', (await btn.count()) === 1);
   ok('[任务] 空画布唯一任务入口（启动页三任务卡）', (await page.locator('.canvas-empty .template-card').count()) === 3
     && (await page.locator('.canvas-empty .ce-task').count()) === 0);
+  const appTask = await page.locator('.canvas-empty .template-card[data-t="app"]').innerText();
+  ok('[应用路由] 中文任务卡引导选择输出', appTask.includes('路由应用音频') && appTask.includes('虚拟声卡') && !/QQMusic|Chrome|录音/i.test(appTask));
   ok('[图例] 空画布微型连线图例', (await page.locator('.canvas-empty .ce-legend .lg-line').count()) === 2);
   // 帮助面板「连线语言」图例（五维编码显性化）
   await menuClick('#menu-shortcuts');
@@ -1896,6 +1898,104 @@ await openWith({ lang: 'zh', theme: 'dark' });
   ok('[Block] 解散回画布（块消失，内部节点 +1）',
     after.blocks === 0 && after.mixers === before.mixers + 1 && after.filters === before.filters + 1,
     JSON.stringify({ before, after }));
+}
+
+// 应用路由模板从选应用开始，拉线到虚拟声卡后完成任务。
+if (cleanupServer) {
+  const routeContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+  await routeContext.addInitScript(() => localStorage.setItem('sonicanvas-settings', JSON.stringify({ quickTourSeen: true })));
+  const routePage = await routeContext.newPage();
+  routePage.on('pageerror', (error) => errors.push('App routing: ' + error.message));
+  await routePage.goto(daemonUrl);
+  await routePage.locator('#profile-select').click();
+  await routePage.locator('.popover [data-action="prf-new"]').click();
+  await routePage.locator('.popover [data-t="app"]', { hasText: 'Route app audio' }).click();
+  const appChoice = routePage.locator('[data-action="add-app"][data-ref-name="FakeMusic"]');
+  await appChoice.waitFor();
+  const snap = await rest(daemonUrl, 'GET', '/api/profiles');
+  const profile = snap.profiles.find((p) => p.name === 'Route app audio');
+  ok('[应用路由] 打开应用选择器，新配置为空且未启用', !!profile && profile.nodes.length === 0 && snap.meta.activeProfileId !== profile.id);
+  await appChoice.click();
+  await routePage.locator('.kind-application', { hasText: 'FakeMusic' }).first().waitFor();
+  await routePage.locator('.popover [data-tab="vcard"]').click();
+  await routePage.locator('[data-action="add-card"][data-ref-name="Loopback Fake"]').click();
+  await routePage.keyboard.press('Escape');
+  const appPort = routePage.locator('.kind-application', { hasText: 'FakeMusic' }).locator('.port[data-dir="out"][data-ch="0"]');
+  const cardPort = routePage.locator('.kind-soundcard', { hasText: 'Loopback Fake' }).locator('.port[data-dir="in"][data-ch="0"]');
+  await appPort.click();
+  await cardPort.click();
+  await routePage.locator('#goal-hud .gh-done').waitFor({ timeout: 5000 });
+  const saved = await rest(daemonUrl, 'GET', `/api/profiles/${profile.id}`);
+  const app = saved.nodes.find((node) => node.kind === 'application' && node.ref?.name === 'FakeMusic');
+  const card = saved.nodes.find((node) => node.kind === 'soundcard' && node.ref?.name === 'Loopback Fake');
+  ok('[应用路由] 连到选定声卡后完成引导', !!app && !!card && saved.edges.some((edge) => edge.from.node === app.id && edge.to.node === card.id) && saved.nodes.every((node) => node.kind !== 'recorder'));
+  await routeContext.close();
+}
+
+// 独立首用会话：前面的用例都绕过引导。这里只操作密闭 daemon。
+if (cleanupServer) {
+  await seedDemo(daemonUrl);
+  await rest(daemonUrl, 'PUT', '/api/preferences', { quickTourSeen: false, autoOnboard: true });
+  const tourContext = await browser.newContext({ viewport: { width: 1080, height: 720 }, locale: 'en-US' });
+  const tourPage = await tourContext.newPage();
+  tourPage.on('pageerror', (error) => errors.push('Quick Tour: ' + error.message));
+  await tourPage.route('**/api/permissions', (route) => route.fulfill({
+    json: { ok: true, data: { available: true, mic: 'denied', audioCapture: 'denied' } },
+  }));
+  await tourPage.goto(daemonUrl);
+  await tourPage.locator('#perms-layer').waitFor({ state: 'visible' });
+  const tour = tourPage.locator('#quick-tour');
+  ok('[Quick Tour] 先处理权限，界面引导不挡权限弹层', !(await tour.isVisible()));
+  await tourPage.locator('.perms-foot [data-action="close-perms"]').click();
+  await tour.waitFor({ state: 'visible' });
+  await tourPage.screenshot({ path: join(SHOT_DIR, 'quick-tour.png') });
+  ok('[Quick Tour] 首次打开从添加节点开始', (await tour.locator('h2').textContent()) === 'Add audio nodes');
+  await tourPage.locator('#topbar-search-input').click();
+  await tourPage.locator('#popover-layer').waitFor({ state: 'visible' });
+  await tour.waitFor({ state: 'hidden' });
+  await tourPage.keyboard.press('Escape');
+  await tour.waitFor({ state: 'visible' });
+  ok('[Quick Tour] 使用真实搜索控件后进入连线步骤', (await tour.locator('h2').textContent()) === 'Connect audio ports');
+  const ports = await tourPage.locator('.port').evaluateAll((items) => items.flatMap((port) => {
+    const r = port.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    return document.elementFromPoint(x, y)?.closest('.port') === port ? [{ x, y, dir: port.dataset.dir }] : [];
+  }));
+  ok('[Quick Tour] 两个聚光端口可交互，其余端口被遮罩', ports.length === 2);
+  const output = ports.find((port) => port.dir === 'out');
+  const input = ports.find((port) => port.dir === 'in');
+  if (output && input) {
+    await tourPage.mouse.move(output.x, output.y);
+    await tourPage.mouse.down();
+    await tourPage.mouse.move(input.x, input.y, { steps: 12 });
+    await tourPage.mouse.up();
+    await tour.getByRole('heading', { name: 'Control the current profile' }).waitFor();
+  } else {
+    await tour.locator('.qt-next').click();
+  }
+  const next = tour.locator('.qt-next');
+  await tourPage.locator('#profile-actions input').click();
+  await tour.getByRole('heading', { name: 'Find the tour again' }).waitFor();
+  ok('[Quick Tour] 操作配置开关后进入最后一步', true);
+  await next.click();
+  await tour.waitFor({ state: 'hidden' });
+  await tourPage.waitForFunction(async () => (await (await fetch('/api/preferences')).json()).data?.quickTourSeen === true);
+  await rest(daemonUrl, 'PUT', '/api/preferences', { autoOnboard: false });
+  const secondContext = await browser.newContext({ locale: 'en-US' });
+  const secondPage = await secondContext.newPage();
+  await secondPage.goto(daemonUrl);
+  await secondPage.locator('#field').waitFor();
+  ok('[Quick Tour] 完成后新会话不再自动显示', !(await secondPage.locator('#quick-tour').isVisible()));
+  await secondPage.locator('#topbar-menu-btn').click();
+  await secondPage.locator('#menu-quick-tour').click();
+  await secondPage.getByRole('heading', { name: 'Add audio nodes' }).waitFor();
+  await secondPage.keyboard.press('Tab');
+  ok('[Quick Tour] 可从菜单重开，键盘可到跳过按钮', await secondPage.evaluate(() => document.activeElement.matches('.qt-skip')));
+  await secondPage.keyboard.press('Escape');
+  await secondPage.locator('#quick-tour').waitFor({ state: 'hidden' });
+  await secondContext.close();
+  await tourContext.close();
 }
 
 // 守卫拒绝（删除使用中节点被服务端拒）会经 doAction 产生一条预期的 console.error（完整栈 + 上报为设计）——豁免

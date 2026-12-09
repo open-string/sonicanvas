@@ -115,6 +115,7 @@ func tccPreflightAudioCapture() -> Int {
 
 /** 由壳进程发起 TCC 请求（阻塞至用户应答）；失败时用「tap + 聚合激活 + IO 读取」兜底触发。 */
 func shellRequestTapPermission() -> Bool {
+    guard #available(macOS 14.2, *) else { return false }
     let pre = tccPreflightAudioCapture()
     if pre == 0 { return true }
     if pre == 1 { return false }
@@ -145,6 +146,7 @@ func tapSetCFArrayProperty(_ id: AudioObjectID, _ sel: AudioObjectPropertySelect
     return withUnsafePointer(to: cf) { AudioObjectSetPropertyData(id, &addr, 0, nil, sz, $0) }
 }
 
+@available(macOS 14.2, *)
 func shellTriggerTapFallback() -> Bool {
     // 进程表任取一个 HAL 进程建 tap
     var listAddr = tapPropAddr(AudioObjectPropertySelector(kAudioHardwarePropertyProcessObjectList))
