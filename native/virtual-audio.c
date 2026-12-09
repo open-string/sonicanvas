@@ -3,7 +3,33 @@
 
      SonicanvasVirtualAudio — a dynamic multi-device virtual audio driver (AudioServerPlugIn / HAL plugin).
 
-     Architecture (plan "A" refactor of the BlackHole approach):
+     Copyright (c) 2026 Yihui Xiong and Sonicanvas contributors.
+     Released under the MIT License; see the LICENSE file at the repository root.
+
+     The AudioServerPlugIn object model, property dispatch and zero-timestamp scaffolding
+     in this file are derived from Apple's "Creating an Audio Server Driver Plug-in"
+     sample code (NullAudio.c), which carries the following notice:
+
+       Copyright © 2021 Apple Inc.
+
+       Permission is hereby granted, free of charge, to any person obtaining a copy of this
+       software and associated documentation files (the "Software"), to deal in the Software
+       without restriction, including without limitation the rights to use, copy, modify,
+       merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+       permit persons to whom the Software is furnished to do so, subject to the following
+       conditions:
+
+       The above copyright notice and this permission notice shall be included in all copies
+       or substantial portions of the Software.
+
+       THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+       INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+       PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+       HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+       CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+       OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+     Architecture:
        - one plug-in bundle, one box, N runtime-configured devices (max 16)
        - each device: user-visible name, persistent UID, arbitrary channel count (1..64),
          one input stream + one output stream, volume/mute controls per scope,
@@ -94,7 +120,7 @@
 //==================================================================================================
 
 #define kPlugIn_BundleID        "audio.sonicanvas.virtualaudio"
-#define kManufacturer_Name      "sonicanvas"
+#define kVA_ManufacturerName      "sonicanvas"
 #define kBox_UID                "SonicanvasVA_Box_UID"
 #define kDevice_ModelUID        "SonicanvasVA_Model_UID"
 #define kDevice_UID_Prefix      "SonicanvasVA_"
@@ -126,9 +152,9 @@ enum
 
 enum
 {
-    ChangeAction_SetSampleRate  = 1,
-    ChangeAction_SetChannels    = 2,
-    ChangeAction_SetName        = 3,
+    kVAChange_SampleRate  = 1,
+    kVAChange_Channels    = 2,
+    kVAChange_Name        = 3,
 };
 
 //	Custom configuration property on the plug-in object.
@@ -139,11 +165,16 @@ enum { kSampleRateListSize = sizeof(kSampleRateList) / sizeof(UInt32) };
 
 #define kRing_Buffer_Frames      16384	//	必须与 kTimeStamp_Period 一致（HAL 按周期推算输入可用性）
 #define kTimeStamp_Period        16384
-#define kBits_Per_Channel        32
-#define kBytes_Per_Channel       4
+#define kVA_BitsPerChannel        32
+#define kVA_BytesPerChannel       4
 
-static const Float32 kVolume_MinDB = -64.0;
-static const Float32 kVolume_MaxDB = 0.0;
+//	Volume control model. Each device keeps a linear gain (0..1) per scope that the IO
+//	path multiplies into the signal. The HAL slider position p (0..1) maps to that gain
+//	through a cubic taper, gain = p^3: it follows perceived loudness closely across a
+//	~60 dB span and reaches true silence at p = 0. Decibel properties describe the same
+//	gain, clamped to [kVolumeFloorDB, kVolumeCeilingDB]; the floor itself means silence.
+static const Float32 kVolumeFloorDB   = -72.0f;
+static const Float32 kVolumeCeilingDB = 0.0f;
 
 //==================================================================================================
 #pragma mark State
@@ -200,7 +231,7 @@ static UInt64                       gClock_NumberTimeStamps      = 0;
 //	Number of devices with at least one IO client (guarded by gIO_Mutex). The virtual
 //	clock is re-anchored on every 0→1 transition: GetZeroTimeStamp only advances one
 //	ring period per call, so a stamp left behind after an idle stretch would take
-//	thousands of cycles to catch up to wall time (BlackHole re-anchors the same way).
+//	thousands of cycles to catch up to wall time.
 static UInt32                       gIO_ActiveDevices            = 0;
 
 //==================================================================================================
@@ -616,7 +647,7 @@ static void request_sample_rate_change(Float64 newRate)
         }
         for(UInt32 i = 0; i < snapshot.count; ++i)
         {
-            gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, snapshot.ids[i], ChangeAction_SetSampleRate, NULL);
+            gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, snapshot.ids[i], kVAChange_SampleRate, NULL);
         }
     });
 }
@@ -656,32 +687,61 @@ static void notify_device_property(AudioObjectID inDeviceObjectID, AudioObjectPr
     });
 }
 
-//	Volume conversion helpers (same curve as BlackHole).
+//	Volume conversions for the model described at kVolumeFloorDB. Every HAL volume
+//	property goes through these four, so scalar, decibel and the Convert* selectors
+//	always agree. The `!(x > bound)` form also sends NaN to the silent end.
 
-static Float32 volume_to_decibel(Float32 volume)
+static Float32 gain_from_position(Float32 position)
 {
-    if(volume <= powf(10.0f, kVolume_MinDB / 20.0f))
-        return kVolume_MinDB;
-    return 20.0f * log10f(volume);
+    if(!(position > 0.0f)) return 0.0f;
+    if(position >= 1.0f) return 1.0f;
+    return position * position * position;
 }
 
-static Float32 volume_from_decibel(Float32 decibel)
+static Float32 position_from_gain(Float32 gain)
 {
-    if(decibel <= kVolume_MinDB)
-        return 0.0f;
-    return powf(10.0f, decibel / 20.0f);
+    if(!(gain > 0.0f)) return 0.0f;
+    if(gain >= 1.0f) return 1.0f;
+    return cbrtf(gain);
 }
 
-static Float32 volume_to_scalar(Float32 volume)
+static Float32 decibels_from_gain(Float32 gain)
 {
-    Float32 decibel = volume_to_decibel(volume);
-    return (decibel - kVolume_MinDB) / (kVolume_MaxDB - kVolume_MinDB);
+    if(!(gain > 0.0f)) return kVolumeFloorDB;
+    Float32 db = 20.0f * log10f(gain);
+    return (db < kVolumeFloorDB) ? kVolumeFloorDB : ((db > kVolumeCeilingDB) ? kVolumeCeilingDB : db);
 }
 
-static Float32 volume_from_scalar(Float32 scalar)
+static Float32 gain_from_decibels(Float32 db)
 {
-    Float32 decibel = scalar * (kVolume_MaxDB - kVolume_MinDB) + kVolume_MinDB;
-    return volume_from_decibel(decibel);
+    if(!(db > kVolumeFloorDB)) return 0.0f;
+    if(db >= kVolumeCeilingDB) return 1.0f;
+    return powf(10.0f, db / 20.0f);
+}
+
+//	Ring buffer access. Sample time t lives at frame (t mod kRing_Buffer_Frames) of the
+//	interleaved ring; a transfer that runs past the last frame continues at frame 0.
+
+static void ring_read(const Float32* ring, UInt32 channels, Float64 sampleTime, Float32* dst, UInt32 frames)
+{
+    UInt32 start = (UInt32)((UInt64)sampleTime % kRing_Buffer_Frames);
+    UInt32 beforeWrap = kRing_Buffer_Frames - start;
+    if(beforeWrap > frames) beforeWrap = frames;
+    size_t frameBytes = (size_t)channels * sizeof(Float32);
+    memcpy(dst, ring + (size_t)start * channels, beforeWrap * frameBytes);
+    if(frames > beforeWrap)
+        memcpy(dst + (size_t)beforeWrap * channels, ring, (frames - beforeWrap) * frameBytes);
+}
+
+static void ring_write(Float32* ring, UInt32 channels, Float64 sampleTime, const Float32* src, UInt32 frames)
+{
+    UInt32 start = (UInt32)((UInt64)sampleTime % kRing_Buffer_Frames);
+    UInt32 beforeWrap = kRing_Buffer_Frames - start;
+    if(beforeWrap > frames) beforeWrap = frames;
+    size_t frameBytes = (size_t)channels * sizeof(Float32);
+    memcpy(ring + (size_t)start * channels, src, beforeWrap * frameBytes);
+    if(frames > beforeWrap)
+        memcpy(ring, src + (size_t)beforeWrap * channels, (frames - beforeWrap) * frameBytes);
 }
 
 //==================================================================================================
@@ -885,7 +945,7 @@ static OSStatus	SonicanvasVA_PerformDeviceConfigurationChange(AudioServerPlugInD
 
     switch(inChangeAction)
     {
-        case ChangeAction_SetSampleRate:
+        case kVAChange_SampleRate:
         {
             //	The rate is global, so the first device to reach Perform commits it and
             //	the rest arrive as no-ops — but they still had their IO stopped and
@@ -909,7 +969,7 @@ static OSStatus	SonicanvasVA_PerformDeviceConfigurationChange(AudioServerPlugInD
             break;
         }
 
-        case ChangeAction_SetChannels:
+        case kVAChange_Channels:
         {
             //	IO is stopped: commit the staged channel count and drop the ring so the
             //	next StartIO reallocates it at the new geometry
@@ -939,7 +999,7 @@ static OSStatus	SonicanvasVA_PerformDeviceConfigurationChange(AudioServerPlugInD
             break;
         }
 
-        case ChangeAction_SetName:
+        case kVAChange_Name:
             //	name already updated by the command handler
             break;
 
@@ -964,11 +1024,11 @@ static OSStatus	SonicanvasVA_AbortDeviceConfigurationChange(AudioServerPlugInDri
     //	the change never happened: drop what was staged for it, otherwise the next
     //	unrelated config change would commit a stale request
     pthread_mutex_lock(&gState_Mutex);
-    if(inChangeAction == ChangeAction_SetSampleRate)
+    if(inChangeAction == kVAChange_SampleRate)
     {
         gRequestedSampleRate = 0.0;
     }
-    else if(inChangeAction == ChangeAction_SetChannels)
+    else if(inChangeAction == kVAChange_Channels)
     {
         VADevice* dev = find_device_by_id(inDeviceObjectID);
         if(dev != NULL)
@@ -1333,7 +1393,7 @@ static OSStatus	VA_GetPlugInPropertyData(AudioServerPlugInDriverRef inDriver, Au
 
         case kAudioObjectPropertyManufacturer:
             FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetPlugInPropertyData: not enough space for kAudioObjectPropertyManufacturer");
-            *((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+            *((CFStringRef*)outData) = CFSTR(kVA_ManufacturerName);
             *outDataSize = sizeof(CFStringRef);
             break;
 
@@ -1557,7 +1617,7 @@ static OSStatus	apply_config_command(CFDictionaryRef cmd)
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
                 if(gPlugIn_Host != NULL)
                 {
-                    gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, ChangeAction_SetChannels, NULL);
+                    gPlugIn_Host->RequestDeviceConfigurationChange(gPlugIn_Host, deviceID, kVAChange_Channels, NULL);
                 }
             });
             DebugMsg("updated channels to %d", (int)channels);
@@ -1749,7 +1809,7 @@ static OSStatus	VA_GetBoxPropertyData(AudioServerPlugInDriverRef inDriver, Audio
 
         case kAudioObjectPropertyManufacturer:
             FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetBoxPropertyData: not enough space for kAudioObjectPropertyManufacturer");
-            *((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+            *((CFStringRef*)outData) = CFSTR(kVA_ManufacturerName);
             *outDataSize = sizeof(CFStringRef);
             break;
 
@@ -2105,7 +2165,7 @@ static OSStatus	VA_GetDevicePropertyData(AudioServerPlugInDriverRef inDriver, Au
 
         case kAudioObjectPropertyManufacturer:
             FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetDevicePropertyData: not enough space for kAudioObjectPropertyManufacturer");
-            *((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+            *((CFStringRef*)outData) = CFSTR(kVA_ManufacturerName);
             *outDataSize = sizeof(CFStringRef);
             break;
 
@@ -2544,11 +2604,11 @@ static OSStatus	VA_GetStreamPropertyData(AudioServerPlugInDriverRef inDriver, Au
                 desc->mFormat.mSampleRate = (Float64)kSampleRateList[theItemIndex];
                 desc->mFormat.mFormatID = kAudioFormatLinearPCM;
                 desc->mFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
-                desc->mFormat.mBytesPerPacket = kBytes_Per_Channel * dev->channels;
+                desc->mFormat.mBytesPerPacket = kVA_BytesPerChannel * dev->channels;
                 desc->mFormat.mFramesPerPacket = 1;
-                desc->mFormat.mBytesPerFrame = kBytes_Per_Channel * dev->channels;
+                desc->mFormat.mBytesPerFrame = kVA_BytesPerChannel * dev->channels;
                 desc->mFormat.mChannelsPerFrame = dev->channels;
-                desc->mFormat.mBitsPerChannel = kBits_Per_Channel;
+                desc->mFormat.mBitsPerChannel = kVA_BitsPerChannel;
                 desc->mFormat.mReserved = 0;
                 desc->mSampleRateRange.mMinimum = (Float64)kSampleRateList[theItemIndex];
                 desc->mSampleRateRange.mMaximum = (Float64)kSampleRateList[theItemIndex];
@@ -2563,11 +2623,11 @@ static OSStatus	VA_GetStreamPropertyData(AudioServerPlugInDriverRef inDriver, Au
             ((AudioStreamBasicDescription*)outData)->mSampleRate = gSampleRate;
             ((AudioStreamBasicDescription*)outData)->mFormatID = kAudioFormatLinearPCM;
             ((AudioStreamBasicDescription*)outData)->mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
-            ((AudioStreamBasicDescription*)outData)->mBytesPerPacket = kBytes_Per_Channel * dev->channels;
+            ((AudioStreamBasicDescription*)outData)->mBytesPerPacket = kVA_BytesPerChannel * dev->channels;
             ((AudioStreamBasicDescription*)outData)->mFramesPerPacket = 1;
-            ((AudioStreamBasicDescription*)outData)->mBytesPerFrame = kBytes_Per_Channel * dev->channels;
+            ((AudioStreamBasicDescription*)outData)->mBytesPerFrame = kVA_BytesPerChannel * dev->channels;
             ((AudioStreamBasicDescription*)outData)->mChannelsPerFrame = dev->channels;
-            ((AudioStreamBasicDescription*)outData)->mBitsPerChannel = kBits_Per_Channel;
+            ((AudioStreamBasicDescription*)outData)->mBitsPerChannel = kVA_BitsPerChannel;
             ((AudioStreamBasicDescription*)outData)->mReserved = 0;
             *outDataSize = sizeof(AudioStreamBasicDescription);
             break;
@@ -2799,39 +2859,33 @@ static OSStatus	VA_GetControlPropertyData(AudioServerPlugInDriverRef inDriver, A
 
         case kAudioLevelControlPropertyScalarValue:
             FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyScalarValue");
-            *((Float32*)outData) = volume_to_scalar((sub == kDeviceSubID_Volume_In) ? dev->volumeIn : dev->volumeOut);
+            *((Float32*)outData) = position_from_gain((sub == kDeviceSubID_Volume_In) ? dev->volumeIn : dev->volumeOut);
             *outDataSize = sizeof(Float32);
             break;
 
         case kAudioLevelControlPropertyDecibelValue:
             FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyDecibelValue");
-            *((Float32*)outData) = volume_to_decibel((sub == kDeviceSubID_Volume_In) ? dev->volumeIn : dev->volumeOut);
+            *((Float32*)outData) = decibels_from_gain((sub == kDeviceSubID_Volume_In) ? dev->volumeIn : dev->volumeOut);
             *outDataSize = sizeof(Float32);
             break;
 
         case kAudioLevelControlPropertyDecibelRange:
             FailWithAction(inDataSize < sizeof(AudioValueRange), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyDecibelRange");
-            ((AudioValueRange*)outData)->mMinimum = kVolume_MinDB;
-            ((AudioValueRange*)outData)->mMaximum = kVolume_MaxDB;
+            ((AudioValueRange*)outData)->mMinimum = kVolumeFloorDB;
+            ((AudioValueRange*)outData)->mMaximum = kVolumeCeilingDB;
             *outDataSize = sizeof(AudioValueRange);
             break;
 
         case kAudioLevelControlPropertyConvertScalarToDecibels:
+            //	in/out: the caller passes the value to convert in outData
             FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyConvertScalarToDecibels");
-            if(*((Float32*)outData) < 0.0) *((Float32*)outData) = 0.0;
-            if(*((Float32*)outData) > 1.0) *((Float32*)outData) = 1.0;
-            *((Float32*)outData) *= *((Float32*)outData);
-            *((Float32*)outData) = kVolume_MinDB + (*((Float32*)outData) * (kVolume_MaxDB - kVolume_MinDB));
+            *((Float32*)outData) = decibels_from_gain(gain_from_position(*((Float32*)outData)));
             *outDataSize = sizeof(Float32);
             break;
 
         case kAudioLevelControlPropertyConvertDecibelsToScalar:
             FailWithAction(inDataSize < sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_GetControlPropertyData: not enough space for kAudioLevelControlPropertyConvertDecibelsToScalar");
-            if(*((Float32*)outData) < kVolume_MinDB) *((Float32*)outData) = kVolume_MinDB;
-            if(*((Float32*)outData) > kVolume_MaxDB) *((Float32*)outData) = kVolume_MaxDB;
-            *((Float32*)outData) = *((Float32*)outData) - kVolume_MinDB;
-            *((Float32*)outData) /= kVolume_MaxDB - kVolume_MinDB;
-            *((Float32*)outData) = sqrtf(*((Float32*)outData));
+            *((Float32*)outData) = position_from_gain(gain_from_decibels(*((Float32*)outData)));
             *outDataSize = sizeof(Float32);
             break;
 
@@ -2865,9 +2919,7 @@ static OSStatus	VA_SetControlPropertyData(AudioServerPlugInDriverRef inDriver, A
         {
             FailWithAction(inDataSize != sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetControlPropertyData: wrong size for kAudioLevelControlPropertyScalarValue");
             FailWithAction(sub != kDeviceSubID_Volume_In && sub != kDeviceSubID_Volume_Out, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_SetControlPropertyData: volume selector on a mute control");
-            Float32 theNewVolume = volume_from_scalar(*((const Float32*)inData));
-            if(theNewVolume < 0.0) theNewVolume = 0.0;
-            if(theNewVolume > 1.0) theNewVolume = 1.0;
+            Float32 theNewVolume = gain_from_position(*((const Float32*)inData));
             if(sub == kDeviceSubID_Volume_In)
             {
                 if(dev->volumeIn != theNewVolume)
@@ -2891,10 +2943,7 @@ static OSStatus	VA_SetControlPropertyData(AudioServerPlugInDriverRef inDriver, A
         {
             FailWithAction(inDataSize != sizeof(Float32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "VA_SetControlPropertyData: wrong size for kAudioLevelControlPropertyDecibelValue");
             FailWithAction(sub != kDeviceSubID_Volume_In && sub != kDeviceSubID_Volume_Out, theAnswer = kAudioHardwareUnknownPropertyError, Done, "VA_SetControlPropertyData: volume selector on a mute control");
-            Float32 db = *((const Float32*)inData);
-            if(db < kVolume_MinDB) db = kVolume_MinDB;
-            if(db > kVolume_MaxDB) db = kVolume_MaxDB;
-            Float32 theNewVolume = volume_from_decibel(db);
+            Float32 theNewVolume = gain_from_decibels(*((const Float32*)inData));
             if(sub == kDeviceSubID_Volume_In)
             {
                 if(dev->volumeIn != theNewVolume)
@@ -3183,19 +3232,6 @@ static OSStatus	SonicanvasVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, 
         goto Done;
     }
 
-    UInt64 mSampleTime = (inOperationID == kAudioServerPlugInIOOperationReadInput) ? inIOCycleInfo->mInputTime.mSampleTime : inIOCycleInfo->mOutputTime.mSampleTime;
-    UInt32 ringBufferFrameLocationStart = (UInt32)(mSampleTime % kRing_Buffer_Frames);
-    UInt32 firstPartFrameSize = kRing_Buffer_Frames - ringBufferFrameLocationStart;
-    UInt32 secondPartFrameSize = 0;
-    if(firstPartFrameSize >= inIOBufferFrameSize)
-    {
-        firstPartFrameSize = inIOBufferFrameSize;
-    }
-    else
-    {
-        secondPartFrameSize = inIOBufferFrameSize - firstPartFrameSize;
-    }
-
     if(inOperationID == kAudioServerPlugInIOOperationReadInput)
     {
         //	From the virtual device to the app (recording side)
@@ -3211,11 +3247,7 @@ static OSStatus	SonicanvasVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, 
         }
         else
         {
-            memcpy(ioMainBuffer, ring + (size_t)ringBufferFrameLocationStart * channels, (size_t)firstPartFrameSize * channels * sizeof(Float32));
-            if(secondPartFrameSize > 0)
-            {
-                memcpy((Float32*)ioMainBuffer + (size_t)firstPartFrameSize * channels, ring, (size_t)secondPartFrameSize * channels * sizeof(Float32));
-            }
+            ring_read(ring, channels, inIOCycleInfo->mInputTime.mSampleTime, (Float32*)ioMainBuffer, inIOBufferFrameSize);
             Float32 gain = volumeOut * volumeIn;
             if(gain < 1.0)
             {
@@ -3238,11 +3270,7 @@ static OSStatus	SonicanvasVA_DoIOOperation(AudioServerPlugInDriverRef inDriver, 
             theAnswer = kAudioHardwareUnspecifiedError;
             goto Done;
         }
-        memcpy(ring + (size_t)ringBufferFrameLocationStart * channels, ioMainBuffer, (size_t)firstPartFrameSize * channels * sizeof(Float32));
-        if(secondPartFrameSize > 0)
-        {
-            memcpy(ring, (Float32*)ioMainBuffer + (size_t)firstPartFrameSize * channels, (size_t)secondPartFrameSize * channels * sizeof(Float32));
-        }
+        ring_write(ring, channels, inIOCycleInfo->mOutputTime.mSampleTime, (const Float32*)ioMainBuffer, inIOBufferFrameSize);
         dev->lastWriteEndSampleTime = inIOCycleInfo->mOutputTime.mSampleTime + inIOBufferFrameSize;
         dev->ringCleared = false;
     }
