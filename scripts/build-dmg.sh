@@ -58,6 +58,9 @@ cp "$DIST/sonicanvas-cli" "$APP/Contents/MacOS/sonicanvas-cli"
 cp "$DIST/sc-audio"    "$APP/Contents/MacOS/sc-audio"
 rm -rf "$APP/Contents/Resources/web"
 cp -R web              "$APP/Contents/Resources/web"   # 目标不存在 → 单层拷入(预建目录会让 cp -R 嵌套成 web/web)
+# 许可：本项目 MIT + 第三方声明（web/third-party-notices.html 由 scripts/third-party-notices.mjs 生成；应用内「关于」读 web 里那份）
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp web/third-party-notices.html "$APP/Contents/Resources/THIRD-PARTY-NOTICES.html"
 cp -R build/SonicanvasVirtualAudio.driver "$APP/Contents/Resources/SonicanvasVirtualAudio.driver"
 # 分离器权重（native/models/，gitignore；fetch-sprime-model.sh 取回）——在场才带入
 if compgen -G "native/models/*.gguf" > /dev/null; then

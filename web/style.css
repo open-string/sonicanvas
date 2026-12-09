@@ -1195,6 +1195,19 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 .modal.shortcuts h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .modal.shortcuts h3 svg { color: var(--text-3); }
 .modal.shortcuts .sk-close { margin-left: auto; }
+/* 开源许可弹层：正文来自 web/third-party-notices.html 的 <main> */
+.modal.notices { width: 760px; }
+.modal.notices .nt-body { font-size: 12.5px; color: var(--text-2); }
+.modal.notices .nt-body h2 { font-size: 13.5px; color: var(--text); margin: 18px 0 6px; }
+.modal.notices .nt-body h3 { font-size: 12.5px; color: var(--text); margin: 0 0 4px; }
+.modal.notices .nt-body .lic { border-top: 1px solid var(--line); padding: 10px 0; }
+.modal.notices .nt-body .meta, .modal.notices .nt-body .used-by { margin: 0 0 6px; color: var(--text-3); }
+.modal.notices .nt-body .used-by span { display: inline-block; margin-right: 8px; font: 11px var(--mono); }
+.modal.notices .nt-body pre { white-space: pre-wrap; font: 11px/1.45 var(--mono); background: var(--bg); border-radius: 6px; padding: 8px 10px; margin: 0; max-height: 220px; overflow: auto; }
+/* 设置 → 关于：使用须知 / 隐私 / 商标 */
+.st-legal { margin: 10px 0 4px; font-size: 12px; line-height: 1.55; color: var(--text-2); }
+.st-legal p { margin: 0 0 6px; }
+.st-legal .st-tm { color: var(--text-3); font-size: 11px; }
 .sk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 26px; }
 @media (max-width: 640px) { .sk-grid { grid-template-columns: 1fr; } }
 .sk-group h4 {

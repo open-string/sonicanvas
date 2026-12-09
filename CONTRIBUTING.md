@@ -53,6 +53,8 @@ npm run test:gui
 - **Add or extend a test** for behavior changes. The hermetic harness makes most things testable without hardware — see `test/dsp.test.js` (real Swift DSP via `graph-selftest`) and `test/api.test.js` (fake helper + real server).
 - **Audio-thread code is special.** In `driveMix` and anything it calls: no heap allocation, no dictionaries, no locks held across blocking work. In the HAL driver: the IO path takes `gIO_Mutex` only.
 - Run `npm test` (and `npm run test:gui` for GUI changes) before opening the PR.
+- **Third-party code needs a notice.** When you add or update a Rust dependency, vendor a library, or adapt code or icons from another project, register it in `scripts/third-party-notices.mjs` (if it is not a Rust crate) and run `node scripts/third-party-notices.mjs`. It regenerates `web/third-party-notices.html`, which both installers ship and the app shows under Settings → About. `--check` verifies the committed file is current. The script needs `cargo install cargo-about --locked --features cli`.
+- **Record where code comes from.** If you derive code from another project, keep its copyright and license notice and say so in the file header. Do not copy code from GPL or other copyleft projects into MIT-licensed files.
 
 ## Reporting bugs
 

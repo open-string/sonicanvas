@@ -3317,6 +3317,41 @@ function openShortcutsDialog() {
   $('.sk-close', layer).focus();
 }
 
+/** 开源许可：读同源的 third-party-notices.html（scripts/third-party-notices.mjs 生成，随两个平台的安装包分发），
+ *  取其 <main> 正文放进弹层。不用 iframe（安全头 X-Frame-Options: DENY），也不开外部窗口（Windows 壳会被导航走）。 */
+async function openNoticesDialog() {
+  const layer = $('#modal-layer');
+  if (!layer) return;
+  const opener = document.activeElement;
+  layer.setAttribute('aria-hidden', 'false');
+  layer.innerHTML = `
+    <div class="modal shortcuts notices" role="dialog" aria-modal="true" aria-label="${t('about.notices')}">
+      <h3>${tiny(ICON.shield, 15)} ${t('about.notices')}<button class="btn icon ghost sk-close" aria-label="${t('common.close')}">${tiny(ICON.x, 13)}</button></h3>
+      <div class="nt-body">${t('about.loading')}</div>
+    </div>`;
+  const done = () => {
+    layer.setAttribute('aria-hidden', 'true');
+    layer.innerHTML = '';
+    layer.onkeydown = null;
+    layer.onclick = null;
+    if (opener?.isConnected) opener.focus?.();
+  };
+  layer.onclick = (e) => { if (e.target === layer || e.target.closest('.sk-close')) done(); };
+  layer.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(); } };
+  $('.sk-close', layer).focus();
+  const body = $('.nt-body', layer);
+  try {
+    const res = await fetch('third-party-notices.html', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const main = new DOMParser().parseFromString(await res.text(), 'text/html').querySelector('main');
+    if (!main) throw new Error('no <main>');
+    main.querySelector('h1')?.remove(); // 弹层已有标题
+    if (body.isConnected) body.replaceChildren(...main.childNodes);
+  } catch (err) {
+    if (body.isConnected) body.textContent = t('about.loadFailed', { err: err.message });
+  }
+}
+
 /* ---------------- meters ---------------- */
 
 const meterTargets = {};
@@ -3667,7 +3702,8 @@ function renderTopbarMenu(el) {
     <button id="menu-shortcuts" class="tm-item" data-menu="shortcuts">${tiny(ICON.keyboard, 14)}<span>${t('shortcuts.title')}</span><kbd>?</kbd></button>
     <button id="menu-quick-tour" class="tm-item" data-menu="tour">${tiny(ICON.crosshair, 14)}<span>${t('tour.show')}</span></button>
     <div class="tm-sep"></div>
-    <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>`;
+    <button id="menu-settings" class="tm-item" data-menu="settings">${tiny(ICON.gear, 14)}<span>${t('topbar.settings')}</span></button>
+    <button id="menu-about" class="tm-item" data-menu="about">${tiny(ICON.shield, 14)}<span>${t('about.menu')}</span></button>`;
   const zoom = (dz) => {
     setZoom(canvasZoom + dz);
     $('#menu-zoom-level', el).textContent = `${Math.round(canvasZoom * 100)}%`;
@@ -3681,6 +3717,7 @@ function renderTopbarMenu(el) {
   $('[data-menu="shortcuts"]', el).addEventListener('click', done(openShortcutsDialog));
   $('[data-menu="tour"]', el).addEventListener('click', done(() => quickTour.start()));
   $('[data-menu="settings"]', el).addEventListener('click', done(() => openSettings()));
+  $('[data-menu="about"]', el).addEventListener('click', done(() => { settingsTab = 'about'; openSettings(); }));
 }
 
 /* ---------------- 键盘弹奏模式（键盘 = MIDI 琴键，Ableton 音乐打字布局） ---------------- */
@@ -4371,7 +4408,7 @@ const EARLY_ACTIONS = new Set([
   'add-card', 'vdev-create', 'vdev-del-row', 'vdev-del', 'add-device', 'add-app', 'add-plugin',
   'add-3p', 'add-midi', 'add-midiout', 'plugins-refresh', 'plug-params', 'set-default', 'toggle-sys-procs', 'shortcuts',
   'add-block', 'block-del-row', 'block-export-row', 'block-import',
-  'plugin-retry', 'plugin-replace', 'plugin-replace-choice',
+  'plugin-retry', 'plugin-replace', 'plugin-replace-choice', 'open-notices',
 ]);
 const ACTIONS = {
   'open-profiles': () => {
@@ -4397,6 +4434,7 @@ const ACTIONS = {
   'close-perms': () => { sessionStorage.setItem('sonicanvas-perms-later', '1'); closePermsDialog(); },
   'reload-gui': () => location.reload(),
   'shortcuts': () => openShortcutsDialog(),
+  'open-notices': () => openNoticesDialog(),
   'set-theme': (el) => {
     settings.theme = el.dataset.theme;
     saveSettings();
@@ -6016,6 +6054,17 @@ function settingsBodyHtml() {
           <div class="st-kv"><span>${t('settings.service')}</span><code>${esc(location.origin)}</code></div>
           <div class="st-kv"><span>${t('settings.dataDir')}</span><code>${esc(state.dataDirectory || '~/Library/Application Support/sonicanvas')}</code></div>
           <div class="st-kv"><span>${t('settings.log')}</span><code>${esc(state.logDirectory || '~/Library/Application Support/sonicanvas/daemon.log')}</code></div>
+          <div class="st-kv"><span>${t('about.license')}</span><code>MIT</code></div>
+          <div class="st-row plain">
+            <span class="st-name">${t('about.notices')}<div class="st-desc">${t('about.noticesDesc')}</div></span>
+            <button class="btn sm" data-action="open-notices">${t('about.noticesBtn')}</button>
+          </div>
+          <div class="st-legal">
+            <p>${t('about.use')}</p>
+            <p>${t('about.privacy')}</p>
+            <p>${t('about.terms')}</p>
+            <p class="st-tm">${t('about.trademarks')}</p>
+          </div>
           <div class="st-row plain">
             <span class="st-name">${t('settings.shortcutsRow')}<div class="st-desc">${t('settings.shortcutsDesc')}</div></span>
             <button class="btn sm" data-action="shortcuts">${tiny(ICON.keyboard, 13)} ${t('settings.shortcutsBtn')} <kbd style="font:10px var(--mono)">?</kbd></button>

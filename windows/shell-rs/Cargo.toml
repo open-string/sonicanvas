@@ -3,6 +3,8 @@ name = "sonicanvas-shell"
 version = "1.2.0"
 edition = "2021"
 description = "Sonicanvas desktop shell (Tauri 2): embedded control-plane daemon + WebView2 window"
+license = "MIT"
+publish = false
 
 [[bin]]
 name = "Sonicanvas"
