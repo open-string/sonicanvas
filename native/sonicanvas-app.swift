@@ -17,7 +17,7 @@ import AudioToolbox
 
 struct Launch {
     var daemonBin: String   // 原生控制面 daemon（sonicanvasd）可执行文件
-    var port: UInt16 = 7788 // 默认口：CLI（sonicanvas 命令）可用同一 daemon
+    var port: UInt16 = 17788 // 默认口：CLI（sonicanvas 命令）可用同一 daemon
     var reuseExisting = true
 }
 
@@ -606,7 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             loadGUIWhenReady()
             return
         }
-        let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 7788)
+        let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 17788)
         spawnDaemon(port: port)
     }
 
@@ -619,7 +619,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         proc.executableURL = URL(fileURLWithPath: launch.daemonBin)
         proc.arguments = ["serve", "--port", String(port)]
         var env = ProcessInfo.processInfo.environment
-        let homeDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/sonicanvas")
+        // Match the daemon's explicit data-directory override (also used for isolated acceptance runs).
+        let customHome = env["SONICANVAS_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+        let homeDir = customHome ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/sonicanvas")
         try? FileManager.default.createDirectory(atPath: homeDir, withIntermediateDirectories: true)
         env["SONICANVAS_HOME"] = homeDir
         env["SONICANVAS_SUPERVISED"] = "1"
@@ -682,7 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             logLine("daemon exited (status \(p.terminationStatus)) — auto restart #\(daemonRestarts) in \(Int(delay))s")
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !self.terminating, self.daemon == nil else { return }
-                let port = portIsFree(self.launch.port) ? self.launch.port : (findFreePort() ?? 7788)
+                let port = portIsFree(self.launch.port) ? self.launch.port : (findFreePort() ?? 17788)
                 self.spawnDaemon(port: port)
             }
         } else {
@@ -762,7 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             alert.addButton(withTitle: "退出")
             if alert.runModal() == .alertFirstButtonReturn {
                 daemonRestarts = 0 // 手动重启：重新开始退避周期
-                let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 7788)
+                let port = portIsFree(launch.port) ? launch.port : (findFreePort() ?? 17788)
                 spawnDaemon(port: port)
                 return
             }

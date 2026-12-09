@@ -1,6 +1,6 @@
 [package]
 name = "sonicanvas-shell"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Sonicanvas desktop shell (Tauri 2): embedded control-plane daemon + WebView2 window"
 

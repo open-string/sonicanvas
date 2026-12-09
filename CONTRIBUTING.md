@@ -7,11 +7,11 @@ Thanks for your interest! sonicanvas is a macOS audio routing studio: a Swift au
 ## Getting set up
 
 ```bash
-git clone https://github.com/xiongyihui/sonicanvas.git
+git clone https://github.com/open-string/sonicanvas.git
 cd sonicanvas
 npm run build:native     # compile the Swift audio core (needs Xcode Command Line Tools)
 npm run build:control    # compile the Swift control plane (sonicanvasd + CLI)
-npm run serve            # daemon + GUI → http://127.0.0.1:7788
+npm run serve            # daemon + GUI → http://127.0.0.1:17788
 ```
 
 There are **zero npm runtime dependencies — the app is fully native Swift** (control plane + audio core + shell). `npm` is only a task runner; `npm install` is needed for dev tooling (Playwright, node stub helper).

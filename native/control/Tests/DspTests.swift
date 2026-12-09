@@ -140,4 +140,35 @@ func registerDspTests() {
         let ch = direct["sources"]?["s"]?["ch"]?.doubleArray ?? []
         try ok((ch.count > 1 ? ch[1] : 0) > 0.1, "每通道 RMS(源双通道均有)")
     }
+
+    it("DSP: 分离器 — 纯音进对应 stem；8 通道有限；能量守恒量级") {
+        // 220Hz 纯音：分离后能量应集中在 bass（端口 2/3），vocals（0/1）远小；
+        // pace=真实节奏跑（引擎 worker + 延迟线以墙钟为界）。ticks 覆盖延迟线 ~267ms。
+        let m = try dspRun(.object([
+            "nodes": .array([
+                .object(["key": "s", "kind": "source", "channels": 2, "tone": .object(["freq": .double(220), "amp": .double(0.25)])]),
+                .object(["key": "sep", "kind": "separator", "channels": 8, "inChannels": 2, "sep": .object(["preset": "balanced"])]),
+            ]),
+            "edges": .array([
+                .object(["from": .object(["node": "s", "ch": 0]), "to": .object(["node": "sep", "ch": 0])]),
+                .object(["from": .object(["node": "s", "ch": 1]), "to": .object(["node": "sep", "ch": 1])]),
+            ]),
+            "ticks": 140, "frames": 480, "pace": true,
+        ]))
+        let ch = m["devices"]?["sep"]?["output"]?["ch"]?.doubleArray ?? []
+        try ok(ch.count == 4, "4 个单声道 stem 通道 (got \(ch.count))")
+        let inRms = m["devices"]?["sep"]?["device"]?["rms"]?.doubleValue ?? 0
+        try ok(inRms > 0.1, "分离器输入有信号 rms=\(inRms)")
+        // 权重缺失时引擎降级单声道直通：ch0 = 0.5(L+R)、其余 0 —— 此时跳过（本机无模型）
+        if ch.dropFirst().allSatisfy({ $0 < 1e-4 }) && (ch.first ?? 0) > 0.05 {
+            throw TestFailure(message: "SKIP: sprime weights missing (passthrough)")
+        }
+        try ok(ch.allSatisfy { $0 >= 0 && $0 < 2 }, "通道 RMS 有限且非负")
+        let bass = ch.count > 1 ? ch[1] : 0
+        let vocals = ch.first ?? 0
+        try ok(bass > vocals * 3, "220Hz 纯音进 bass 而非 vocals (bass=\(bass) vocals=\(vocals))")
+        let stemEnergy = ch.reduce(0) { $0 + $1 * $1 }
+        try ok(stemEnergy > pow(inRms, 2) * 0.2 && stemEnergy < pow(inRms, 2) * 5,
+               "stem 能量和与输入同量级 (in²=\(pow(inRms, 2)) stems²=\(stemEnergy))")
+    }
 }

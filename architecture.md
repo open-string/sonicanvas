@@ -541,7 +541,7 @@ body
 4. ad-hoc 签名（无开发者证书；对外分发需自签 Developer ID 并公证）。
 5. DMG：显式大小稀疏镜像 → 挂载拷贝（app + /Applications 快捷方式）→ UDZO 压缩（约 2.5MB——全原生、零内嵌运行时）。
 
-壳运行时：默认 7788 已有 sonicanvas daemon 则复用（开发场景），否则选空闲端口并拉起 `MacOS/sonicanvasd serve`；`SONICANVAS_HOME=~/Library/Application Support/sonicanvas`（首启自动迁移 `~/.sonicanvas`，此后两目录独立）+ `SONICANVAS_APP_VERSION`（取 Info.plist CFBundleShortVersionString，daemon /api/health 与设置页据此显示版本——bundle 内没有 package.json 可读）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `SONICANVAS_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
+壳运行时：默认 17788 已有 sonicanvas daemon 则复用（开发场景），否则选空闲端口并拉起 `MacOS/sonicanvasd serve`；`SONICANVAS_HOME=~/Library/Application Support/sonicanvas`（首启自动迁移 `~/.sonicanvas`，此后两目录独立）+ `SONICANVAS_APP_VERSION`（取 Info.plist CFBundleShortVersionString，daemon /api/health 与设置页据此显示版本——bundle 内没有 package.json 可读）；daemon 日志 → 同目录 `daemon.log`；退出 = SIGTERM daemon（超时 SIGKILL）+ `SONICANVAS_SUPERVISED=1` 孤儿看门狗（壳被强杀时 daemon 检测 ppid=1 自退）。
 
 ## 8. 测试结构
 

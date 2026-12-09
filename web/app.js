@@ -178,6 +178,7 @@ const METER_BUS = {
   player: 'out',
   mixer: 'out',
   filter: 'out',
+  separator: 'out',
   recorder: 'in',
   plugin: 'out',
   block: 'out', // Block 卡电平 = 内部喂出口节点的电平（服务端按别名合并）
@@ -452,9 +453,19 @@ const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.cha
 const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOutCh(n) : (physCh('in', n.ref?.id) || n.channels)) : n.type === 'soundcard' ? (cardCh(n) || n.channels) : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : 0);
 /** 服务端落库的默认节点名（src/core/model.js KIND_LABEL，中文硬编码）→ 按当前语言显示。
  *  命中表内默认值 = 未改过名 → 用本地化 kindLabel；用户 rename 后不再命中，原样显示。 */
+/** 分离器档位元数据：[SDR(20首), 节点延迟线 ms, M6 独占 RTF] —— 面板指标行与 i18n 短标签配对。 */
+const SEP_PRESET_META = {
+  'balanced': [7.72, 337, 0.16],
+  'lowlat': [7.61, 207, 0.38],
+  'eco': [7.90, 497, 0.06],
+  'quality': [7.92, 457, 0.12],
+  'b-balanced': [8.66, 337, 0.36],
+  'b-quality': [8.94, 457, 0.28],
+  'b-hiq': [9.01, 577, 0.16],
+};
 const SERVER_DEFAULT_NAMES = {
   '信号发生器': 'tone', '播放器': 'player', '音序器': 'seq', '混音器': 'mixer',
-  '滤波器': 'filter', '录音机': 'recorder', '音频插件': 'plugin',
+  '滤波器': 'filter', '录音机': 'recorder', '音频插件': 'plugin', '分离器': 'separator',
   '输入设备': 'input', '输出设备': 'device', '声卡': 'soundcard', '系统音频': 'system',
   '应用程序': 'application', 'MIDI 设备': 'midi', 'MIDI 输出': 'midiout',
 };
@@ -1311,12 +1322,16 @@ function portsHtml(node, dir) {
     </button>` : '';
   if (total <= 0 && !midiPort) return '';
   const compact = total > 8;
+  // 分离器出侧：4 个单声道 stem 端口 —— chip 用轨道名首字，tooltip 带全名
+  const sepStems = node.kind === 'separator' && dir === 'out'
+    ? [t('sep.stem.vocals'), t('sep.stem.bass'), t('sep.stem.drums'), t('sep.stem.other')] : null;
   let html = '';
   for (let c = 0; c < total; c++) {
+    const pl = sepStems ? sepStems[c] : portLabel(total, c);
     html += `
     <button class="port dir-${dir}" data-port="${node.id}:${dir}:${c}" data-node="${node.id}" data-dir="${dir}" data-ch="${c}"
-      title="${t(dir === 'out' ? 'port.out' : 'port.in', { label: portLabel(total, c) })}" aria-label="${esc(t(dir === 'out' ? 'port.ariaOut' : 'port.ariaIn', { node: nodeLabel(node), label: portLabel(total, c) }))}">
-      <span class="pd"></span><span class="pl">${portLabel(total, c)}</span>
+      title="${t(dir === 'out' ? 'port.out' : 'port.in', { label: pl })}" aria-label="${esc(t(dir === 'out' ? 'port.ariaOut' : 'port.ariaIn', { node: nodeLabel(node), label: pl }))}">
+      <span class="pd"></span><span class="pl">${sepStems ? sepStems[c][0] : portLabel(total, c)}</span>
     </button>`;
   }
   return `<div class="ports pr-${dir}${compact ? ' compact' : ''}" data-ports="${node.id}:${dir}">${midiPort}${html}</div>`;
@@ -1715,6 +1730,19 @@ function procNodeHtml(n) {
           style="--fill:${(freqToSlider(n.params.freq ?? 1000) / FREQ_STEPS * 100).toFixed(0)}%" aria-label="${t('filter.freq')}" />
         <span class="fr-val">${freqText(n.params.freq ?? 1000)}</span>` : ''}
       </div>`;
+  } else if (n.kind === 'separator') {
+    // 分离器：档位选择 + 选中档指标（SDR/延迟/RTF）+ 输出说明（4 单声道 stem 端口）。
+    // 选项标签保持短（长标注会把节点卡撑爆）；指标随选中档动态显示在下方一行。
+    const preset = n.params.sepPreset || 'balanced';
+    const meta = SEP_PRESET_META[preset] || SEP_PRESET_META.balanced;
+    body = `
+      <div class="filter-row">
+        <select data-action="sep-preset" data-node="${n.id}" aria-label="${t('sep.preset')}">
+${Object.keys(SEP_PRESET_META).map((v) => `          <option value="${v}" ${preset === v ? 'selected' : ''}>${t('sep.preset.' + v)}</option>`).join('\n')}
+        </select>
+      </div>
+      <div class="sep-meta"><span class="hint">${t('sep.metrics', { sdr: meta[0], ms: meta[1], rtf: meta[2] })}</span></div>
+      <div class="sep-meta"><span class="hint">${t('sep.stems')}</span></div>`;
   } else if (n.kind === 'block') {
     // Block 实例：内嵌子图（v1 不透出内部参数；右键可解散回画布）
     const d = n.block || {};
@@ -1738,7 +1766,15 @@ function procNodeHtml(n) {
       </div>`;
   } else if (n.kind === 'recorder') {
     const rec = state.recordings.find((r) => r.nodeId === n.id);
+    const chans = [1, 2, 4, 6, 8]; // 声道数可配置（默认 2；录音中锁定防通道错位）
     body = `
+      <div class="card-controls">
+        <label class="hint sc-ch">
+          <select data-action="proc-inchannels" aria-label="${t('rec.channels')}" ${rec ? 'disabled' : ''}>
+            ${chans.map((c) => `<option value="${c}" ${c === n.inChannels ? 'selected' : ''}>${c}</option>`).join('')}
+          </select><span class="sc-ch-unit">${t('sc.chSuffix')}</span>
+        </label>
+      </div>
       <div class="card-controls">
         <button class="btn sm rec ${rec ? 'toggled' : ''}" data-action="rec" data-node="${n.id}"
           aria-label="${rec ? t('rec.stopAria') : t('rec.button')}" ${rec ? 'aria-live="polite"' : ''}>
@@ -2879,7 +2915,7 @@ function selectAllCanvas() {
 
 /** M：静音/恢复所选（可静音节点 + 用户连线）。任一未静音 → 全部静音，否则全部恢复。
  *  设备类节点的静音是系统级开关，不纳入批量（防误伤系统设置），走节点按钮/右键菜单。 */
-const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin', 'midi', 'midiout', 'player', 'seq', 'block'];
+const PARAM_MUTE_KINDS = ['application', 'system', 'tone', 'filter', 'plugin', 'separator', 'midi', 'midiout', 'player', 'seq', 'block'];
 async function toggleSelectionMute() {
   const p = selectedProfile();
   if (!p) return;
@@ -4011,6 +4047,7 @@ function addPluginRows(q, d, rowsOnly) {
       ['mixer', ICON.flow, t('add.pluginMixerDesc'), 'var(--kind-mixer)'],
       ['filter', ICON.filter, t('add.pluginFilterDesc'), 'var(--kind-filter)'],
       ['recorder', ICON.rec, t('add.pluginRecDesc'), 'var(--kind-recorder)'],
+      ['separator', ICON.split, t('add.pluginSeparatorDesc'), 'var(--kind-separator)'],
       ['tone', ICON.wave, t('add.pluginToneDesc'), 'var(--kind-input)'],
       ['player', ICON.play, t('add.pluginPlayerDesc'), 'var(--kind-player)'],
     ].filter(([k, , desc]) => `${kindLabel(k)} ${desc} ${KIND_ZH[k] || ''}`.toLowerCase().includes(q));
@@ -5338,6 +5375,11 @@ document.addEventListener('change', async (e) => {
   if (action === 'filter-type') {
     const node = p.nodes.find((n) => n.id === el.closest('.pnode')?.dataset.node);
     if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { filterType: el.value }));
+    return;
+  }
+  if (action === 'sep-preset') {
+    const node = p.nodes.find((n) => n.id === el.closest('.pnode')?.dataset.node);
+    if (node) await doAction(() => api('PATCH', `/api/profiles/${p.id}/nodes/${node.id}`, { sepPreset: el.value }));
     return;
   }
   if (action === 'seq-division') {

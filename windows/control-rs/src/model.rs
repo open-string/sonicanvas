@@ -18,11 +18,11 @@ pub fn err<T>(msg: impl Into<String>) -> Result<T, ModelError> {
 
 pub const VERSION: i64 = 4;
 pub const SOURCES: &[&str] = &["input", "application", "system", "tone", "midi", "player", "seq"];
-pub const PROCESSORS: &[&str] = &["mixer", "filter", "recorder", "plugin", "block"];
+pub const PROCESSORS: &[&str] = &["mixer", "filter", "recorder", "plugin", "block", "separator"];
 pub const OUTPUTS: &[&str] = &["device", "midiout"];
 pub const KINDS: &[&str] = &[
     "input", "application", "system", "tone", "midi", "player", "seq", "mixer", "filter",
-    "recorder", "plugin", "block", "device", "midiout", "soundcard",
+    "recorder", "plugin", "block", "separator", "device", "midiout", "soundcard",
 ];
 pub const FORMATS: &[&str] = &["clap", "au", "lv2", "vst3"];
 pub const FILTERS: &[&str] = &["gain", "lowpass", "highpass"];

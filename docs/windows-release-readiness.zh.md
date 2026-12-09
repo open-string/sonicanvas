@@ -1,4 +1,6 @@
-# Windows 正式版推进与 Win10 兼容
+# 历史记录：Windows 正式版推进与 Win10 兼容
+
+> 本文记录早期 C#/.NET + 自研 WaveRT 驱动发布计划。v1.2.0 已改为 Rust/Tauri 和外部虚拟线材，文中的旧安装脚本已移除。当前安装包、构建和验证范围见 [v1.2.0 发布说明](release-v1.2.0.md) 和 [Windows 开发入口](../windows/README.md)。
 
 更新：2026-09-16。目标为 Windows 10 22H2 x64（19045）和 Windows 11 x64；当前交付仍是 Preview 6，不是已取得微软签名的正式版。
 

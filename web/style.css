@@ -46,6 +46,7 @@
   --kind-filter: #f472b6;
   --kind-virtual: #34d399;
   --kind-recorder: #f04e5e;
+  --kind-separator: #8b5cf6;
   --kind-plugin: #c084fc;
   --kind-output: #f5b64d;
   --kind-midi: #22d3ee;
@@ -137,6 +138,7 @@ html[data-theme="light"] {
   --kind-filter: #db2777;
   --kind-virtual: #059669;
   --kind-recorder: #dc2626;
+  --kind-separator: #a78bfa;
   --kind-plugin: #7c3aed;
   --kind-output: #d97706;
   --kind-midi: #0891b2;
@@ -213,13 +215,9 @@ html.app-shell #topbar {
   user-select: none; -webkit-user-select: none;
   position: relative;
 }
-/* Profile 移入菜单栏 → 胶囊隐藏；brand 绝对居中作窗口标题（Safari 式），
-   左红绿灯/右控件，中间整行都是拖拽区 */
-html.app-shell #topbar #profile-capsule { display: none; }
-html.app-shell #topbar .brand {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  padding-right: 0; opacity: 0.85;
-}
+/* 品牌不进壳顶栏（居中窗口标题已退役）；Profile 胶囊保留 —— 壳内顶栏直接可切，
+   菜单栏是第二入口。左红绿灯/右控件，中间整行都是拖拽区 */
+html.app-shell #topbar .brand { display: none; }
 
 /* Profile 胶囊：当前 Profile + 下拉切换（新建/重命名/删除在下拉里） */
 #profile-capsule { display: flex; align-items: center; gap: 8px; }
@@ -465,6 +463,7 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 .pnode.kind-mixer { --kind: var(--kind-mixer); }
 .pnode.kind-filter { --kind: var(--kind-filter); }
 .pnode.kind-recorder { --kind: var(--kind-recorder); }
+.pnode.kind-separator { --kind: var(--kind-separator); }
 .pnode.kind-plugin { --kind: var(--kind-plugin); }
 .pnode.kind-block { --kind: var(--kind-block); }
 
@@ -684,6 +683,9 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
   box-shadow: 0 0 5px var(--peak);
 }
 
+.sep-meta { padding: 2px 2px 0; }
+.sep-meta .hint { font-size: 10.5px; opacity: 0.75; }
+.filter-row select { max-width: 100%; min-width: 0; }
 .filter-row { display: flex; align-items: center; gap: 6px; }
 .filter-row select { flex: 1; padding: 3px 6px; font-size: 11.5px; }
 .filter-row .fr-val { width: 52px; text-align: right; color: var(--text-2); font-family: var(--mono); font-size: 10.5px; flex: none; }
@@ -710,8 +712,6 @@ html[data-theme="light"] .flow-tip .tip-act { border-color: rgba(255, 255, 255, 
 }
 #topbar-search input::placeholder { color: var(--text-3); }
 #topbar-search input::-webkit-search-cancel-button { display: none; } /* 清空走 Esc/关闭，不放假 × */
-/* app 壳：搜索获得中心 → 品牌标题让位（Safari 同款：地址栏居中时标题隐去） */
-html.app-shell #topbar .brand { display: none; }
 
 /* ---------- 顶栏 ⋮ 更多选项菜单（缩放 / 适配 / 整理 / 快捷键 / 设置收纳于此） ----------
    画布缩放仍可用 ⌘+滚轮 / ⌘+− / ⌘0 / ⌘1（快捷键不在菜单也能用）。 */
@@ -765,11 +765,18 @@ html[data-theme="light"] .popover { box-shadow: var(--shadow-2), 0 0 0 0.5px rgb
 .pop-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
 .pop-title { font-size: 12.5px; font-weight: 650; margin-bottom: 9px; display: flex; align-items: center; gap: 7px; }
 .pop-search { width: 100%; }
-.seg { display: flex; gap: 4px; background: var(--surface); padding: 3px; border-radius: 9px; border: 1px solid var(--line); }
+.seg { display: flex; gap: 3px; background: var(--surface); padding: 3px; border-radius: 9px; border: 1px solid var(--line); }
 .seg button {
-  flex: 1; background: none; border: none; color: var(--text-2); font-size: 11.5px; font-family: var(--font);
-  padding: 5px 4px; border-radius: 6px; cursor: pointer; transition: all var(--t-fast); white-space: nowrap;
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; overflow: hidden;
+  background: none; border: none; color: var(--text-2); font-size: 11.5px; font-family: var(--font);
+  padding: 5px 3px; border-radius: 6px; cursor: pointer; transition: all var(--t-fast); white-space: nowrap;
 }
+/* 图标 block 化收进行盒（inline svg 贴文字基线会上浮；同 brand-mark 的 descender 问题） */
+.seg button svg { flex: none; width: 12px; height: 12px; }
+/* Category labels have different lengths across languages. Preserve their intrinsic
+   width; on narrow windows wrap instead of clipping icons or words. */
+.pop-add .seg { flex-wrap: wrap; }
+.pop-add .seg button { flex: 1 0 auto; }
 .seg button:hover { color: var(--text); }
 .seg button.active { background: var(--elevated); color: var(--text); box-shadow: var(--shadow-pop); font-weight: 600; }
 html[data-theme="light"] .seg button.active { background: #ffffff; }
@@ -1151,6 +1158,7 @@ html[data-theme="light"] .toast.err .t-ico { color: #fda4af; }
 #minimap .kind-mixer { --kind: var(--kind-mixer); }
 #minimap .kind-filter { --kind: var(--kind-filter); }
 #minimap .kind-recorder { --kind: var(--kind-recorder); }
+#minimap .kind-separator { --kind: var(--kind-separator); }
 #minimap .kind-plugin { --kind: var(--kind-plugin); }
 #minimap .kind-device { --kind: var(--kind-output); }
 #minimap .kind-soundcard { --kind: var(--kind-virtual); }

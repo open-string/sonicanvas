@@ -38,11 +38,12 @@ Copy-Item 'windows/vendor/lv2/COPYING' "$payload/licenses/lv2-COPYING.txt"
 Copy-Item 'windows/vendor/vst3/pluginterfaces/LICENSE.txt' "$payload/licenses/vst3-LICENSE.txt"
 
 $commit = (& git rev-parse HEAD).Trim()
-$short = $commit.Substring(0, 7)
+$sourceRef = (& git symbolic-ref --short -q HEAD)
+if (-not $sourceRef) { $sourceRef = (& git describe --tags --always).Trim() }
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-$base = "Sonicanvas-ui-refine-$short-Windows-x64"
+$base = "Sonicanvas_${version}_Windows_x64"
 $info = [ordered]@{
-    branch = 'ui-refine'; commit = $commit; version = $version
+    sourceRef = $sourceRef; commit = $commit; version = $version
     builtAt = [DateTime]::UtcNow.ToString('o'); target = $target
     signed = $false; hardwareAudioValidated = $false
     virtualAudioDriverBundled = $false

@@ -1,6 +1,6 @@
 # Windows 开发入口
 
-状态日期：2026-09-30；分支：`ui-refine`。
+状态日期：2026-09-30；版本：`v1.2.0`；分支：`main`。
 
 Windows 与 Mac 在同一仓库开发，共用产品模型、Web UI 和协议语义。`rust` 分支起
 Windows 栈为全 Rust：控制面守护进程与桌面壳由 Rust 实现（替代早期 C#/.NET 版，
@@ -71,8 +71,8 @@ python packaging/windows-rust/smoke.py build/windows-rust-installer
 音频核就绪、重装与卸载保留用户数据；不代表真实声卡与端点传音验收。
 
 安装程序按用户安装；缺少 WebView2 时运行微软签名的在线引导安装程序。
-此包不含虚拟声卡内核驱动。未配置发布证书，产物是未签名测试构建。
-对应流水线：`.github/workflows/windows-rust-installer.yml`。本次交付使用预先创建的
+此包不含虚拟声卡内核驱动。未配置发布证书，应用与安装程序未签名。
+对应流水线：`.github/workflows/windows-rust-installer.yml`。发布构建使用预先创建的
 GitHub 草稿 Release 存储产物，以避开 Actions artifact 存储额度限制。
 
 ## 运行

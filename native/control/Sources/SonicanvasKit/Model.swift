@@ -6,7 +6,7 @@ public let MAX_CHANNELS = 64
 public let CONFIG_VERSION = 4
 
 public let SOURCE_KINDS = ["input", "application", "system", "tone", "midi", "player", "seq"]
-public let PROCESSOR_KINDS = ["mixer", "filter", "recorder", "plugin", "block"]
+public let PROCESSOR_KINDS = ["mixer", "filter", "recorder", "plugin", "block", "separator"]
 public let PLUGIN_FORMATS = ["clap", "au", "lv2", "vst3"]
 public let OUTPUT_KINDS = ["device", "midiout"]
 public let SOUNDCARD_KINDS = ["soundcard"]
@@ -17,7 +17,7 @@ public let KIND_TYPE: [String: String] = [
     "midi": "source", "player": "source", "seq": "source",
     "midiout": "output",
     "mixer": "processor", "filter": "processor", "recorder": "processor",
-    "plugin": "processor", "block": "processor",
+    "plugin": "processor", "block": "processor", "separator": "processor",
     "device": "output", "soundcard": "soundcard",
 ]
 
@@ -25,10 +25,12 @@ public let KIND_LABEL: [String: String] = [
     "input": "输入设备", "application": "应用程序", "system": "系统音频", "tone": "信号发生器",
     "midi": "MIDI 设备", "player": "播放器", "seq": "音序器", "midiout": "MIDI 输出",
     "mixer": "混音器", "filter": "滤波器", "recorder": "录音机", "plugin": "音频插件",
-    "block": "Block", "device": "输出设备", "soundcard": "声卡",
+    "block": "Block", "device": "输出设备", "soundcard": "声卡", "separator": "分离器",
 ]
 
 public let FILTER_TYPES = ["gain", "lowpass", "highpass"]
+/// 分离器引擎档位（音频核 native/sprime：SubRoFormer S' 流式分离）。
+public let SEPARATOR_PRESETS = ["balanced", "lowlat", "eco", "quality", "b-balanced", "b-quality", "b-hiq"]
 public let SEQ_STEPS = 16
 public let SEQ_DIVISIONS = [1, 2, 4]
 public let BLOCK_INNER_KINDS = ["mixer", "filter", "plugin", "tone", "player", "seq"]
@@ -106,11 +108,12 @@ public struct NodeParams: Codable {
     public var name: String?
     public var pluginParams: [String: Double]?
     public var inputGains: [Double]?
+    public var sepPreset: String?
 
     public init() {}
     enum CodingKeys: String, CodingKey {
         case volume, muted, origin, pinned, mono, filterType, freq, amp, on, file, loop,
-             steps, bpm, division, gate, playing, name, pluginParams, inputGains
+             steps, bpm, division, gate, playing, name, pluginParams, inputGains, sepPreset
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -135,6 +138,7 @@ public struct NodeParams: Codable {
         name = opt(String.self, .name)
         pluginParams = opt([String: Double].self, .pluginParams)
         inputGains = opt([Double].self, .inputGains)
+        sepPreset = opt(String.self, .sepPreset)
     }
 }
 
@@ -299,6 +303,8 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         ch = 1
     } else if zeroChKinds.contains(kind) {
         ch = 0
+    } else if kind == "separator" {
+        ch = 4 // 4 stems（vocals/bass/drums/other）单声道 —— 端口即声道，逐 stem 接线
     } else if kind == "block" {
         ch = min(blockDef!.outputs.count, 8)
     } else {
@@ -320,6 +326,8 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         let raw: JSONValue?
         if kind == "filter" {
             raw = .double(Double(ch))
+        } else if kind == "separator" {
+            raw = .double(2) // 立体声进（模型固定 48k/2ch）
         } else if let v = spec["inChannels"] {
             raw = v
         } else if kind == "mixer" {
@@ -378,6 +386,8 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         }
     case "tone":
         ref = NodeRef(id: "tone", name: spec["name"]?.stringValue ?? KIND_LABEL["tone"]!)
+    case "separator":
+        ref = NodeRef(id: "separator", name: spec["name"]?.stringValue ?? KIND_LABEL["separator"]!)
     case "seq":
         ref = NodeRef(id: "seq", name: spec["name"]?.stringValue ?? KIND_LABEL["seq"]!)
     case "player":
@@ -437,6 +447,10 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         params.filterType = FILTER_TYPES.contains(spec["filterType"]?.stringValue ?? "") ? spec["filterType"]!.stringValue! : "gain"
         params.freq = clamp(spec["freq"]?.asDoubleLoose ?? 1000, 20, 20000)
     }
+    if kind == "separator" {
+        let v = spec["sepPreset"]?.stringValue ?? spec["preset"]?.stringValue ?? "balanced"
+        params.sepPreset = SEPARATOR_PRESETS.contains(v) ? v : "balanced"
+    }
     if kind == "tone" {
         params.freq = clamp(spec["freq"]?.asDoubleLoose ?? 440, 20, 20000)
         params.amp = clamp(spec["amp"]?.asDoubleLoose ?? 0.85, 0, 1)
@@ -462,7 +476,7 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         params.gate = clamp(spec["gate"]?.asDoubleLoose ?? 0.6, 0.05, 1)
         params.playing = spec["playing"]?.boolValue == true
     }
-    if ["mixer", "filter", "recorder", "plugin", "block"].contains(kind) {
+    if ["mixer", "filter", "recorder", "plugin", "block", "separator"].contains(kind) {
         let fallback: String
         switch kind {
         case "plugin": fallback = ref?.name ?? ""

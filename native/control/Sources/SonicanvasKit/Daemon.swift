@@ -44,7 +44,7 @@ public func findDriverRoot() -> String {
 }
 
 public struct DaemonOptions {
-    public var port: UInt16 = 7788
+    public var port: UInt16 = 17788
     public var host: String = "127.0.0.1"
     public var home: String
     public var webRoot: String?

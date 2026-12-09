@@ -101,6 +101,8 @@ const FAKE_AU = {
 if (!daemonUrl) {
   // 密闭环境：spawn 原生 Swift daemon（bin/sonicanvasd，缺失时现场构建）
   const home = mkdtempSync(join(tmpdir(), 'sonicanvas-gui-'));
+  // Prevent legacy settings migration from copying the user's real profiles into this fixture.
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ version: 4, profiles: [], blocks: [], meta: {} }));
   const DAEMON_BIN = join(ROOT, 'bin', 'sonicanvasd');
   if (!existsSync(DAEMON_BIN)) {
     console.error('bin/sonicanvasd 不存在 — 先构建:npm run build:control');
@@ -246,6 +248,45 @@ for (const [lang, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['
   ok(`[${tag}] 初始无可撤销（undo/redo 置灰）`, await page.evaluate(() =>
     document.getElementById('undo-btn')?.disabled === true && document.getElementById('redo-btn')?.disabled === true));
   await page.screenshot({ path: join(SHOT_DIR, `canvas-${tag}.png`) });
+}
+
+/* ---- 合并回归：真实 health 字段驱动桌面标题栏，双语页签不裁字 ---- */
+for (const platform of ['macos', 'windows']) {
+  const shellPage = await ctx.newPage();
+  await shellPage.route('**/api/health', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    Object.assign(body.data, { platform, desktopShell: true });
+    await route.fulfill({ response, json: body });
+  });
+  for (const lang of ['zh', 'en']) {
+    await shellPage.addInitScript(lang => {
+      localStorage.setItem('sonicanvas-settings', JSON.stringify({ lang, theme: 'dark', autoOnboard: false }));
+    }, lang);
+    await shellPage.setViewportSize({ width: 980, height: 760 });
+    await shellPage.goto(daemonUrl, { waitUntil: 'networkidle' });
+    const capsule = shellPage.locator('#profile-capsule');
+    await capsule.waitFor({ state: 'visible' });
+    ok(`[桌面·${platform}·${lang}] Profile 胶囊可见`, await capsule.isVisible());
+    ok(`[桌面·${platform}·${lang}] 窗口按钮仅 Windows 显示`,
+      await shellPage.locator('#win-controls').isVisible() === (platform === 'windows'));
+    await shellPage.click('#topbar-search-input');
+    await shellPage.locator('.seg [data-action="add-tab"]').first().waitFor();
+    await shellPage.locator('.pop-add').evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+    });
+    const tabs = await shellPage.$$eval('.seg [data-action="add-tab"]', els => els.map(el => ({
+      label: el.textContent.trim(), width: el.clientWidth, content: el.scrollWidth,
+      height: el.clientHeight, contentHeight: el.scrollHeight,
+    })));
+    ok(`[桌面·${platform}·${lang}] 六个页签文字完整`, tabs.length === 6 && tabs.every(t =>
+      t.width > 0 && t.content <= t.width + 1 && t.contentHeight <= t.height + 1), JSON.stringify(tabs));
+    await shellPage.screenshot({ path: join(SHOT_DIR, `shell-${platform}-${lang}.png`) });
+    await shellPage.keyboard.press('Escape');
+    ok(`[桌面·${platform}·${lang}] Escape 关闭添加弹层`,
+      !await shellPage.locator('.seg [data-action="add-tab"]').first().isVisible());
+  }
+  await shellPage.close();
 }
 
 /* ---- 本轮打磨回归：卡片宽度/材质统一 + 节点头统一 + 虚框=未固定 + 检查器状态行 ---- */
@@ -1151,7 +1192,7 @@ ok('[编辑] 编辑簇在顶栏（缩放已入 ⋮ 菜单）', (await page.locat
 // 撤销栈深驱动置灰：前面用例已经过 route 级增删（app-pick 等入栈）→ undo 应亮起
 ok('[编辑] 有操作后 undo 可用（未置灰）', await page.evaluate(() =>
   document.getElementById('undo-btn')?.disabled === false));
-ok('[编辑] 同步点元素（容器级——app 模式胶囊隐藏后仍显示）', (await page.locator('#profile-capsule .sync-dot').count()) === 1);
+ok('[编辑] Profile 胶囊内同步状态点', (await page.locator('#profile-capsule .sync-dot').count()) === 1);
 {
   const widths = await page.$$eval('.flow-path', (els) => els.slice(0, 40).map((el) => {
     const cs = getComputedStyle(el);
@@ -1600,7 +1641,7 @@ await openWith({ lang: 'zh', theme: 'dark' });
     await page.waitForTimeout(250);
     const labels = (await page.locator('.ctx-menu .cm-item').allTextContents()).join('|');
     ok('[右键] 画布菜单（添加/整理/适配/全选/快捷键）',
-      labels.includes('整理布局') && labels.includes('适配窗口') && labels.includes('在这里添加节点'), labels);
+      labels.includes('自动整理') && labels.includes('适配窗口') && labels.includes('在这里添加节点'), labels);
     await page.keyboard.press('Escape');
   } else ok('[右键] 画布菜单（添加/整理/适配/全选/快捷键）', false, '找不到空白点');
 

@@ -14,7 +14,7 @@
   <a href="#download"><strong>Download</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#install" title="macOS install guide">macOS</a> ·
-  <a href="#windows-preview" title="Windows preview">Windows</a>
+  <a href="#windows" title="Windows">Windows</a>
 </p>
 
 <p align="center">
@@ -37,12 +37,12 @@ Devices, apps, mixers, effects and recorders are nodes on a freeform canvas, and
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS | [Apple silicon](https://github.com/xiongyihui/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_arm64.dmg) (M1 and later) · [Intel](https://github.com/xiongyihui/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_x86_64.dmg) | macOS 13+. Per-app capture needs macOS 14.2+. |
-| Windows (preview) | [Single-file EXE installer](docs/windows-preview-6-validation.zh.md) | Windows 10 22H2 (build 19045) or Windows 11 x64. Virtual sound cards need a driver test-signing setup. |
+| macOS | [Apple silicon](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_arm64.dmg) (M1 and later) · [Intel](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_x86_64.dmg) | macOS 13+. Per-app capture needs macOS 14.2+. |
+| Windows | Installers follow after installation validation. Build from source with the [Windows build guide](windows/README.md). | Windows 10 22H2 (build 19045) or Windows 11 x64. Virtual routing uses an independently installed cable such as VB-CABLE. |
 
-> Not sure which Mac you have? Open  → About This Mac. "Chip" means Apple silicon. New releases change the filename, so grab the latest from the [Releases page](https://github.com/xiongyihui/sonicanvas/releases/latest).
+> Not sure which Mac you have? Open  → About This Mac. "Chip" means Apple silicon. New releases change the filename, so grab the latest from the [Releases page](https://github.com/open-string/sonicanvas/releases/latest).
 
-The features and guide below describe the macOS version. For Windows, see [Windows preview](#windows-preview).
+The features and guide below describe the macOS version. For Windows, see [Windows](#windows).
 
 ## Features
 
@@ -92,20 +92,16 @@ AU effects enumerate automatically. For CLAP, LV2 and VST3, drop files into `~/L
 Besides the app, daemon mode serves the same canvas to any browser:
 
 ```bash
-npm run serve            # daemon + GUI → http://127.0.0.1:7788
+npm run serve            # daemon + GUI → http://127.0.0.1:17788
 ```
 
 Every feature also has a CLI equivalent. See `sonicanvas --help`.
 
-## Windows preview
+## Windows
 
-The Windows 10 22H2 (build 19045) / Windows 11 x64 preview is on the [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5) branch, branched from `codex/windows-migration`. **User testing of the earlier preview reported working per-app audio capture and most application features on September 16, 2026.** This feedback does not establish Windows 10 acceptance. See the [current branch status](docs/windows-branch-status.zh.md) for the scope of this feedback and the remaining validation.
+The `main` branch also contains the Rust/Tauri Windows app. Windows v1.2.0 installers will follow after final installation validation; this release currently provides macOS downloads only. See the [Windows build guide](windows/README.md) for source builds.
 
-Virtual sound cards use our **own WaveRT driver**, with no VB-CABLE dependency. **Testing virtual sound cards and original-audio takeover still requires a prepared driver test-signing environment.** The installer includes test-signed driver files but does not install the kernel driver or change Windows boot settings. Follow the [driver test guide](windows/driver/WINDOWS-DRIVER-TEST.md). Copy-mode per-app capture and recording can be tested without the driver.
-
-Preview 6 adds runtime compatibility probing, a protected device management service and a gated production installer build. Windows 10 hardware acceptance and Microsoft driver signing are still required. See [release readiness](docs/windows-release-readiness.zh.md).
-
-Get the [single-file EXE installer](docs/windows-preview-6-validation.zh.md). See also the [Windows test guide](https://github.com/open-string/sonicanvas/blob/codex/windows-preview-5/windows/WINDOWS-TEST-GUIDE.md), the [Preview 5 automated validation record](docs/windows-preview-5-validation.zh.md) and the [parity checklist](windows/parity.md).
+The Windows target is Windows 10 22H2 (19045) / Windows 11 x64. Virtual routing uses an independently installed cable such as VB-CABLE; the current installer recipe includes no Windows kernel driver. Real-device acceptance remains separate from automated tests. The feature overview above describes macOS; Windows uses WASAPI and does not support Apple AU plugins.
 
 ## Privacy
 
@@ -123,7 +119,7 @@ Sonicanvas runs fully locally: no telemetry, no accounts, and audio samples neve
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: `npm test` (hermetic suite), `npm run test:gui` (GUI regression), `npm run build:dmg` (package the DMG). Report security issues as described in [SECURITY.md](SECURITY.md).
 
-[Tests CI](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml)
+[Tests CI](https://github.com/open-string/sonicanvas/actions/workflows/test.yml)
 
 ## License
 

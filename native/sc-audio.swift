@@ -629,6 +629,16 @@ final class FrameRing: @unchecked Sendable {
         lock.lock(); head = 0; tail = 0; count = 0; lock.unlock()
     }
 
+    /// 只保留最新 target 帧（低延迟模式切换：水位 100→50ms 的一次性排水，丢最旧）。
+    func drainTo(_ target: Int) {
+        guard target > 0 else { return }
+        lock.lock()
+        let cap = buf.count / channels
+        let drop = count - min(target, count)
+        if drop > 0 { head = (head + drop) % cap; count -= drop }
+        lock.unlock()
+    }
+
     /// 预填静音垫底：新源/非主输出的 ring 从目标水位起步，避免起播阶段在零水位
     /// 附近随机游走导致的频繁欠载补零（水位伺服只做 ±200ppm 的慢回中，救不了冷启动）。
     func prefillSilence(_ frames: Int) {
@@ -689,7 +699,7 @@ final class CoreSource {
     var lastDataHostTime: UInt64 = 0
     var stallReported = false
 
-    init(key: String, kind: String, channels: Int) {
+    init(key: String, kind: String, channels: Int, prefillTarget: Int = kRingTargetFrames) {
         self.key = key
         self.kind = kind
         self.channels = channels
@@ -698,7 +708,7 @@ final class CoreSource {
         self.ring = FrameRing(channels: channels, capacityFrames: kRingCapacityFrames)
         self.resampler = TapResampler()
         if kind == "tap" || kind == "capture" {
-            ring.prefillSilence(kRingTargetFrames)
+            ring.prefillSilence(prefillTarget)
         }
     }
 }
@@ -706,6 +716,7 @@ final class CoreSource {
 /// ring 几何：容量 250ms / 伺服目标水位 100ms（@48k）。
 let kRingCapacityFrames = 12000
 let kRingTargetFrames = 4800
+let kRingLowLatencyTargetFrames = 2400   // 低延迟模式水位 50ms（分离器 lowlat 档触发）
 
 final class CoreOutput {
     let key: String
@@ -788,6 +799,7 @@ final class MixNode {
     var seqState: SeqState? // 仅 seq 节点持有
     var pluginInst: GraphPluginInstance? // plugin 节点：格式宿主实例（CLAP/AU/LV2；实例缓存所有权的强引用副本）
     var pluginError: String? // 加载失败原因（节点降级直通）
+    var sepEngine: SprimeSeparator? // separator 节点：SubRoFormer S' 分离引擎（SprimeEngineCache 所有权的强引用副本）
     var edgesIn: [(from: MixNode, fromCh: Int, toCh: Int, delay: EdgeDelay?)] = [] // delay = PDC 对齐环
     // —— 延迟补偿（PDC）——
     var totalLatency = 0 // 本节点输出的累计延迟（parseGraph 拓扑序回填；汇合点据此给快边挂环）
@@ -1301,6 +1313,7 @@ final class CoreSession: @unchecked Sendable {
     private func parseGraph(_ params: [String: Any]) -> MixGraph {
         let nodesRaw = params["nodes"] as? [[String: Any]] ?? []
         let edgesRaw = params["edges"] as? [[String: Any]] ?? []
+        setLowLatency(params["lowLatency"] as? Bool == true)   // 分离器 lowlat 档：全局源缓冲 100→50ms
         // 旧图节点表：滤波器状态与平滑增益按节点键采纳 —— 每次 mix.set 都新建
         // BiquadState 意味着拖一下别处的音量就清零全部滤波器状态（可听瞬态咔哒）。
         // 插件实例早就按节点键采纳复用（PluginInstanceCache），内置 DSP 同理。
@@ -1312,8 +1325,9 @@ final class CoreSession: @unchecked Sendable {
         for n in nodesRaw {
             let key: String = n["key"] as? String ?? "?"
             let kind: String = n["kind"] as? String ?? "sink"
-            let chNum = (n["channels"] as? NSNumber)?.intValue ?? 2
-            let inNum = (n["inChannels"] as? NSNumber)?.intValue ?? 0
+            // 分离器几何固定：4 单声道 stem 出 / 立体声进（旧控制面发 8 也钳到 4）
+            let chNum = kind == "separator" ? 4 : (n["channels"] as? NSNumber)?.intValue ?? 2
+            let inNum = kind == "separator" ? 2 : (n["inChannels"] as? NSNumber)?.intValue ?? 0
             let gainNum = (n["gain"] as? NSNumber)?.floatValue ?? 1.0
             let mutedFlag: Bool = n["muted"] as? Bool ?? false
             let monoFlag: Bool = n["mono"] as? Bool ?? false
@@ -1365,6 +1379,13 @@ final class CoreSession: @unchecked Sendable {
                 node.seqState = SeqState() // 同键旧状态在下方采纳段按引用交接
                 // seqTargets/seqOuts 在全部节点解析完后回填（乐器实例可能声明在后面的节点里）
             }
+            // 分离器节点：按「节点键#档位」取/建引擎（C 侧自带 worker 线程与延迟线），
+            // 固定延迟计入 PDC（extraLatency 不建 selfDelay 环 —— 引擎本身就是真延迟）
+            if kind == "separator" {
+                let preset = SprimePreset(rawValue: (n["sep"] as? [String: Any])?["preset"] as? String ?? "") ?? .balanced
+                let eng = SprimeEngineCache.shared.acquire(nodeKey: key, preset: preset)
+                node.sepEngine = eng
+            }
             // RBJ biquad 系数（Q = 0.707；gain 类型为直通）
             node.bq = rbjBiquad(type: node.filterType, freq: node.filterFreq)
             // 采纳旧节点的渲染态：滤波器 z1/z2（音频线程独占写，交接后继续连续）、
@@ -1382,6 +1403,10 @@ final class CoreSession: @unchecked Sendable {
             node.extraLatency = max(0, min((n["testLatency"] as? NSNumber)?.intValue ?? 0, 48000))
             if node.extraLatency > 0 {
                 node.selfDelay = (0..<node.channels).map { _ in EdgeDelay(frames: node.extraLatency) }
+            }
+            if let eng = node.sepEngine {
+                // 分离引擎的延迟线是真实输出延迟：只报给 PDC，不再叠 selfDelay 环
+                node.extraLatency += min(eng.delayFrames, 96000)
             }
             // 渲染缓冲预分配（默认块长；超长块在 driveMix 内一次性增长）
             let cap = 4096
@@ -1444,6 +1469,8 @@ final class CoreSession: @unchecked Sendable {
             node.seqOuts = MidiManager.shared.resolveOuts(n["seqOuts"] as? [String] ?? [])
         }
         PluginInstanceCache.shared.reconcile(activeKeys: Set(nodes.filter { $0.kind == "plugin" }.map { $0.key }))
+        SprimeEngineCache.shared.reconcile(activeKeys: Set(nodes.filter { $0.kind == "separator" }
+            .map { "\($0.key)#\($0.sepEngine?.preset.rawValue ?? "balanced")" }))
         return MixGraph(order: order)
     }
 
@@ -1830,6 +1857,49 @@ final class CoreSession: @unchecked Sendable {
                     }
                 }
                 hasOut = true
+            } else if node.kind == "separator" {
+                // 分离器：立体声进 → 4 单声道 stem 出（vocals/bass/drums/other；引擎内部
+                // 仍为每 stem 立体声，process 里 0.5·(L+R) 下混到端口）。引擎在 C 侧
+                // worker 线程跑，本回调只做搬运/下混/增益；延迟线欠载自动补零不偏移流。
+                let stems = max(1, D)
+                if let eng = node.sepEngine, eng.loadError == nil {
+                    node.inScratch.withUnsafeBufferPointer { ib in
+                        node.outScratch.withUnsafeMutableBufferPointer { ob in
+                            let ok = eng.process(inBuf: ib.baseAddress!, inCh: max(inCh, 1),
+                                                  out: ob.baseAddress!, frames: frames,
+                                                  stems: stems) { f in
+                                gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                            }
+                            if !ok { // 引擎故障：单声道直通第一 stem（诊断可听），其余静音
+                                for f in 0..<frames {
+                                    let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                                    for c in 0..<stems { ob[f * stems + c] = 0 }
+                                    if inCh > 0 {
+                                        let l = ib[f * max(inCh, 1)]
+                                        let r = ib[f * max(inCh, 1) + min(1, inCh - 1)]
+                                        ob[f * stems] = (l + r) * 0.5 * gf
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // 权重缺失/加载失败：单声道直通（与 plugin 降级同款，别让整条链路哑掉）
+                    node.inScratch.withUnsafeBufferPointer { ib in
+                        node.outScratch.withUnsafeMutableBufferPointer { ob in
+                            for i in 0..<frames * D { ob[i] = 0 }
+                            for f in 0..<frames {
+                                let gf = gRamp ? gStart + gDelta * Float32(f + 1) : gEnd
+                                if inCh > 0 {
+                                    let l = ib[f * max(inCh, 1)]
+                                    let r = ib[f * max(inCh, 1) + min(1, inCh - 1)]
+                                    ob[f * D] = (l + r) * 0.5 * gf
+                                }
+                            }
+                        }
+                    }
+                }
+                hasOut = true
             } else {
                 // virtual / sink：声道对齐 + 增益
                 let n = min(inCh, D)
@@ -2121,6 +2191,15 @@ final class CoreSession: @unchecked Sendable {
                 "output": ["rms": m.outCount == 0 ? 0 : (outTotal / (n * Double(m.outCount))).squareRoot(), "ch": outCh],
             ]
         }
+        // 分离器诊断（撕裂读容忍）：starved = 延迟线欠载补零的采样数（非 0 = 供给不上）
+        var seps: [String: Any] = [:]
+        for node in g.order where node.kind == "separator" {
+            if let eng = node.sepEngine, eng.loadError == nil {
+                seps[node.key] = ["steps": eng.stepsRun, "starved": eng.starved,
+                                  "stepMsP95": eng.stepMsP95, "delayFrames": eng.delayFrames]
+            }
+        }
+        if !seps.isEmpty { devs["_seps"] = seps }
         // 被动输入电平（设备被外部录音）：ambient:{ "hwId": {rms, ch[]} }，取值即清零。
         // 字典/字符串构建全在锁外 —— passiveSLock 由被动 IOProc 在设备 IO 线程上抢，
         // 该线程可能同时跑着主输出的渲染回调
@@ -2240,13 +2319,28 @@ final class CoreSession: @unchecked Sendable {
         }
     }
 
-    /// 时钟漂移伺服（audit C1）：按 ring 水位微调重采样比。围绕 100ms 目标水位、
-    /// ±10ms 死区、最大 ±200ppm（0.35 音分，不可闻）；比例式 —— 稳态下恰好抵消晶振差
-    /// （100ppm 漂移的平衡水位偏移约 ±50ms，仍在 250ms 环内，欠载/过载双双归零）。
-    private func servoScale(level: Int) -> Double {
-        let err = Double(level - kRingTargetFrames)
+    /// 低延迟模式（分离器 lowlat 档触发）：源/非主输出 ring 目标水位 100→50ms。
+    /// 开启时对既有源做一次性排水（丢最旧 50ms）；关闭时只抬目标，由伺服慢慢回中。
+    private var lowLatencyMode = false
+    var ringTargetFrames: Int { lowLatencyMode ? kRingLowLatencyTargetFrames : kRingTargetFrames }
+    func setLowLatency(_ on: Bool) {
+        guard on != lowLatencyMode else { return }
+        lowLatencyMode = on
+        guard on else { return }
+        lock.lock()
+        let srcs = Array(sources.values)
+        lock.unlock()
+        let target = kRingLowLatencyTargetFrames
+        for src in srcs where src.kind != "tone" { src.ring.drainTo(target) }
+    }
+
+    /// 时钟漂移伺服（audit C1）：按 ring 水位微调重采样比。围绕目标水位、±10ms 死区、
+    /// 最大 ±200ppm（0.35 音分，不可闻）；比例式 —— 稳态下恰好抵消晶振差
+    /// （100ppm 漂移的平衡水位偏移约 ±目标值的一半，仍在 250ms 环内，欠载/过载双双归零）。
+    private func servoScale(level: Int, target: Int) -> Double {
+        let err = Double(level - target)
         if abs(err) < 480 { return 1.0 } // 死区 10ms
-        let c = max(-1.0, min(1.0, err / Double(kRingTargetFrames))) * 0.0002
+        let c = max(-1.0, min(1.0, err / Double(target))) * 0.0002
         return 1.0 + c
     }
 
@@ -2269,11 +2363,12 @@ final class CoreSession: @unchecked Sendable {
             lock.unlock()
             if hasOutput { reportMeters() } // IOProc-driven mixing has no timer to do it
             // 漂移伺服：源在推流端（重采样比）、非主输出在取流端（微重采样）回中水位
+            let target = ringTargetFrames
             for s in watchSrcScratch where s.kind != "tone" {
-                s.resampler.setServoScale(servoScale(level: s.ring.framesAvailable))
+                s.resampler.setServoScale(servoScale(level: s.ring.framesAvailable, target: target))
             }
             for o in watchOutScratch where !o.isDriver {
-                o.popResampler.setScale(servoScale(level: o.ring.framesAvailable))
+                o.popResampler.setScale(servoScale(level: o.ring.framesAvailable, target: target))
             }
             // 环境巡检：属性变化立即触发；否则 500ms 例行差分（捕捉 per-app 播放/录音标志翻转）
             if ambientDirty || hundredMs % 5 == 0 {
@@ -2330,7 +2425,7 @@ extension CoreSession {
 
     func startTap(key: String, pid: Int32, mute: Bool) throws {
         stopSource(key: key)
-        let src = CoreSource(key: key, kind: "tap", channels: 2)
+        let src = CoreSource(key: key, kind: "tap", channels: 2, prefillTarget: ringTargetFrames)
         src.pid = pid
         guard #available(macOS 14.2, *) else { throw NSError(domain: "core", code: 1, userInfo: [NSLocalizedDescriptionKey: "process taps require macOS 14.2+"]) }
         let procID = try tapProcessObjectID(forPID: pid)
@@ -2406,7 +2501,7 @@ extension CoreSession {
 
     func startCapture(key: String, hwId: AudioDeviceID, channels: Int) throws {
         stopSource(key: key)
-        let src = CoreSource(key: key, kind: "capture", channels: channels)
+        let src = CoreSource(key: key, kind: "capture", channels: channels, prefillTarget: ringTargetFrames)
         src.hwId = hwId
         // 按设备原生采样率开流（如 MacBook 麦克风 44.1k）：客户端强制 48k 时
         // IOProc 不投递（数据全无）；重采样到 48k 图在 coreSourceInput 统一做
@@ -2479,7 +2574,7 @@ extension CoreSession {
         } else {
             // 非主输出：预填目标水位的静音垫底 —— 否则水位在零附近随机游走、频繁欠载
             // 补零；伺服只做 ±200ppm 慢回中，冷启动救不了（audit C1）
-            out.ring.prefillSilence(kRingTargetFrames)
+            out.ring.prefillSilence(ringTargetFrames)
         }
         outputs[key] = out
         lock.unlock()
@@ -2490,7 +2585,7 @@ extension CoreSession {
     /// → 图按需拉流。ring 蓄水限速（0.5s）—— 长文件不整段进内存。loop = EOF 回卷。
     func startPlayer(key: String, file: String, loop: Bool) throws {
         let af = try AVAudioFile(forReading: URL(fileURLWithPath: file)) // 不存在/不支持在此抛
-        let src = CoreSource(key: key, kind: "player", channels: 2)
+        let src = CoreSource(key: key, kind: "player", channels: 2, prefillTarget: ringTargetFrames)
         src.inRate = af.processingFormat.sampleRate
         src.playerLoop = loop
         src.ended = false
@@ -2976,8 +3071,13 @@ func runGraphSelftest() {
     if getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] graph applied\n".data(using: .utf8)!) }
     let ticks = max(1, (obj["ticks"] as? NSNumber)?.intValue ?? 100)
     let frames = max(1, (obj["frames"] as? NSNumber)?.intValue ?? 480)
+    // pace：按真实音频节奏跑（每拍 sleep frames/48 ms）。分离器这类带 worker + 延迟线的
+    // 处理器以墙钟为界 —— 不 pace 的全速快跑会让读端永远跑在算端前（全是伪饥饿）。
+    let pace = obj["pace"] as? Bool == true
+    let paceUs = useconds_t(Double(frames) / 48000.0 * 1e6)
     for t in 0..<ticks {
         session.driveMix(frames: frames)
+        if pace { usleep(paceUs) }
         if t == 0 && getenv("WW_CLAP_DEBUG") != nil { FileHandle.standardError.write("[gs] first tick done\n".data(using: .utf8)!) }
     }
     // reapply：同一张图再 mix.set 一次（模拟拖参数滑杆触发的重编译），继续跑几拍。
@@ -2986,13 +3086,14 @@ func runGraphSelftest() {
     // 都重建实例、混响尾清零（audit P3 的回归测试钩子）。
     if obj["reapply"] as? Bool == true {
         _ = session.applyGraphParams(params)
-        for _ in 0..<10 { session.driveMix(frames: frames) }
+        for _ in 0..<10 { session.driveMix(frames: frames); if pace { usleep(paceUs) } }
     }
     var snap = session.meterSnapshot()
     snap["pluginInstancesCreated"] = PluginInstanceCache.shared.created
     if let out = try? JSONSerialization.data(withJSONObject: snap) {
         FileHandle.standardOutput.write(out)
     }
+    SprimeEngineCache.shared.shutdownAll()   // 先关引擎再 exit：ggml 静态析构断言无残留 rset
     exit(0)
 }
 

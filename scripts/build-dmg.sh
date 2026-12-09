@@ -34,7 +34,8 @@ echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 
 # ---------- 1. 编译 ----------
 echo "==> 编译 sc-audio（音频核）"
-swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift
+scripts/build-sprime.sh   # → native/sprime/lib/*.a（SubRoFormer S' 分离运行时）
+swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -I native/sprime -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++
 echo "==> 编译控制面（sonicanvasd / sonicanvas CLI，SPM release）"
 swift build --package-path native/control -c release
 cp native/control/.build/release/sonicanvasd "$DIST/sonicanvasd"
@@ -58,6 +59,11 @@ cp "$DIST/sc-audio"    "$APP/Contents/MacOS/sc-audio"
 rm -rf "$APP/Contents/Resources/web"
 cp -R web              "$APP/Contents/Resources/web"   # 目标不存在 → 单层拷入(预建目录会让 cp -R 嵌套成 web/web)
 cp -R build/SonicanvasVirtualAudio.driver "$APP/Contents/Resources/SonicanvasVirtualAudio.driver"
+# 分离器权重（native/models/，gitignore；fetch-sprime-model.sh 取回）——在场才带入
+if compgen -G "native/models/*.gguf" > /dev/null; then
+  mkdir -p "$APP/Contents/Resources/models"
+  cp native/models/*.gguf "$APP/Contents/Resources/models/"
+fi
 chmod +x "$APP/Contents/MacOS/"*
 
 # 图标（复用缓存；make-icon.swift 输出 1024 PNG → iconset → icns）

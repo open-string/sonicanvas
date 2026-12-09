@@ -14,7 +14,7 @@
   <a href="#下载"><strong>下载</strong></a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#安装" title="macOS 安装说明">macOS</a> ·
-  <a href="#windows-预览版" title="Windows 预览版">Windows</a>
+  <a href="#windows" title="Windows">Windows</a>
 </p>
 
 <p align="center">
@@ -37,12 +37,12 @@
 
 | 平台 | 下载 | 要求 |
 | --- | --- | --- |
-| macOS | [Apple 芯片](https://github.com/xiongyihui/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_arm64.dmg)（M1 及以后）· [Intel 芯片](https://github.com/xiongyihui/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_x86_64.dmg) | macOS 13+，按应用捕获需 macOS 14.2+ |
-| Windows（预览版） | [单文件 EXE 安装包](docs/windows-preview-6-validation.zh.md) | Windows 10 22H2（build 19045）或 Windows 11 x64；虚拟声卡需先准备驱动测试签名环境 |
+| macOS | [Apple 芯片](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_arm64.dmg)（M1 及以后）· [Intel 芯片](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_x86_64.dmg) | macOS 13+，按应用捕获需 macOS 14.2+ |
+| Windows | 安装包将在安装验证完成后提供；源码构建见 [Windows 构建指南](windows/README.md) | Windows 10 22H2（build 19045）或 Windows 11 x64；虚拟路由使用自行安装的 VB-CABLE 等外部线材 |
 
-> 不确定机型：苹果菜单 →「关于本机」，显示「芯片」即 Apple 芯片。新版本发布后文件名会带新版本号，从 [Releases 页面](https://github.com/xiongyihui/sonicanvas/releases/latest)取最新即可。
+> 不确定机型：苹果菜单 →「关于本机」，显示「芯片」即 Apple 芯片。新版本发布后文件名会带新版本号，从 [Releases 页面](https://github.com/open-string/sonicanvas/releases/latest)取最新即可。
 
-以下功能与使用说明介绍 macOS 版本，Windows 见 [Windows 预览版](#windows-预览版)。
+以下功能与使用说明介绍 macOS 版本，Windows 见 [Windows](#windows)。
 
 ## 功能
 
@@ -92,20 +92,16 @@ AU 自动枚举，无需安装。CLAP / LV2 / VST3 放入 `~/Library/Audio/Plug-
 除 App 外，daemon 模式可让任意浏览器访问同一画布：
 
 ```bash
-npm run serve            # daemon + GUI → http://127.0.0.1:7788
+npm run serve            # daemon + GUI → http://127.0.0.1:17788
 ```
 
 全部功能均有命令行对应，`sonicanvas --help` 查看。
 
-## Windows 预览版
+## Windows
 
-Windows 10 22H2（build 19045）/ Windows 11 x64 预览版位于 [codex/windows-preview-5](https://github.com/open-string/sonicanvas/tree/codex/windows-preview-5) 分支，从 `codex/windows-migration` 创建。**根据 2026 年 9 月 16 日对先前预览版的用户测试反馈，应用声音获取和绝大部分应用层功能已经跑通。** 该反馈不代表本次 Win10 兼容性已验收。反馈范围与剩余验收见[分支当前状态](docs/windows-branch-status.zh.md)。
+`main` 分支同时包含 Rust/Tauri Windows 应用。Windows v1.2.0 安装包将在最终安装验证完成后补充；本次正式 Release 先提供 macOS 下载。源码构建见 [Windows 构建指南](windows/README.md)。
 
-虚拟声卡采用 **Sonicanvas 自研 WaveRT 驱动**，不依赖 VB-CABLE。**虚拟声卡和原声接管仍需准备驱动测试签名环境后测试。** 安装包包含测试签名驱动文件，但不会自动安装内核驱动或修改 Windows 启动设置，准备步骤见[驱动测试指南](windows/driver/WINDOWS-DRIVER-TEST.md)。复制模式的单应用取音、录音可以先在未安装驱动的环境中测试。
-
-Preview 6 新增实际兼容性探测、受保护的设备管理服务和正式安装包构建入口。Win10 实机验收与微软驱动签名仍需完成，见[正式版推进说明](docs/windows-release-readiness.zh.md)。
-
-下载见[单文件 EXE 安装包](docs/windows-preview-6-validation.zh.md)，使用步骤见 [Windows 测试指南](https://github.com/open-string/sonicanvas/blob/codex/windows-preview-5/windows/WINDOWS-TEST-GUIDE.md)，自动化证据见 [Preview 5 验证记录](docs/windows-preview-5-validation.zh.md)，逐项对齐见[功能对齐表](windows/parity.md)。
+Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。虚拟路由使用自行安装的 VB-CABLE 等外部线材，当前安装配方不含 Windows 内核驱动。真实设备验收与自动化测试分开记录。上面的功能概览介绍 macOS；Windows 使用 WASAPI，不支持 Apple AU 插件。
 
 ## 隐私
 
@@ -123,7 +119,7 @@ Preview 6 新增实际兼容性探测、受保护的设备管理服务和正式�
 
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。速览：`npm test`（密闭测试套件）、`npm run test:gui`（GUI 回归）、`npm run build:dmg`（打包 DMG）。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
-[测试 CI](https://github.com/xiongyihui/sonicanvas/actions/workflows/test.yml)
+[测试 CI](https://github.com/open-string/sonicanvas/actions/workflows/test.yml)
 
 ## 许可证
 

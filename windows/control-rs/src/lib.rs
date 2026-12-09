@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
-const APP_VERSION: &str = "1.1.0-windows-preview.6";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 平台标识(arch-unify C4):按实际构建/运行 OS 上报(cfg! 编译期常量),
 /// 不再恒报 "windows" —— 本 crate 在 macOS 上为一致性测试构建运行,
