@@ -25,6 +25,25 @@ public struct HttpResponse {
     }
 }
 
+/// 契约 §0 Host 校验:Host 头的主机部分须为 127.0.0.1 / localhost(或 serve --host 显式指定的
+/// 具体地址),端口须等于实际监听端口。缺 Host、缺端口一律拒绝。
+/// 挡 DNS rebinding:网页把自己的域名重新解析到 127.0.0.1 后,请求虽打到本机,Host 仍是该域名。
+public func isAllowedHost(_ header: String?, port: UInt16, bindHost: String) -> Bool {
+    guard let value = header?.lowercased(), let colon = value.lastIndex(of: ":") else { return false }
+    let name = String(value[..<colon])
+    guard String(value[value.index(after: colon)...]) == String(port) else { return false }
+    if name == "127.0.0.1" || name == "localhost" { return true }
+    let bound = bindHost.lowercased()
+    return name == bound && bound != "0.0.0.0" && bound != "::"
+}
+
+/// 契约 §0:所有响应(含 SSE)都带的安全头。X-Frame-Options 防止恶意页面用 iframe 嵌入 GUI 诱导点击。
+let securityHeaders = [
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+]
+
 public enum RouteResult {
     case response(HttpResponse)
     case sse   // 交由服务器接管为事件流
@@ -213,8 +232,9 @@ public final class HttpServer {
             sendResponse(fd, res)
             close(fd)
         case .sse:
-            // 头对齐契约 §4:Cache-Control: no-store(其余通用头由 handler 层补不上,这里直连)
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+            // 头对齐契约 §0/§4。不发 Access-Control-Allow-Origin:事件流只给同源 GUI 读
+            let extra = securityHeaders.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined()
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\(extra)\r\n"
             guard writeAll(fd, Data(head.utf8)) else { close(fd); return }
             let client = SSEClient(fd: fd)
             if let onSSEOpen {
@@ -241,6 +261,7 @@ public final class HttpServer {
     func sendResponse(_ fd: Int32, _ res: HttpResponse) {
         var head = "HTTP/1.1 \(res.status) \(statusText(res.status))\r\n"
         var headers = res.headers
+        for (k, v) in securityHeaders { headers[k] = v }
         headers["Content-Length"] = String(res.body.count)
         headers["Connection"] = "close"
         for (k, v) in headers { head += "\(k): \(v)\r\n" }

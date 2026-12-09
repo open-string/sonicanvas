@@ -13,7 +13,7 @@ Include what you can: affected component (driver / audio core / daemon / GUI), r
 
 ## Scope notes
 
-- The daemon binds `127.0.0.1` only and has no authentication — that is by design for a local tool, but anything that lets a **remote** origin reach it (DNS rebinding, CORS gaps, CSRF against state-changing endpoints) is in scope.
+- The daemon binds `127.0.0.1` only and has no authentication — that is by design for a local tool. It rejects requests whose `Host` is not `127.0.0.1` / `localhost` on the listening port (DNS rebinding) and cross-origin `Origin` headers (CSRF), and sends `X-Frame-Options: DENY` (clickjacking). Anything that still lets a **remote** origin reach it is in scope.
 - The HAL driver (`native/virtual-audio.c`) parses commands from any local client via a CoreAudio custom property; memory-safety issues there run inside `coreaudiod` and are high-severity.
 - Plugin scanning executes third-party code in sandbox-less subprocesses; escapes from "a crashing/hostile plugin only breaks its own probe" are in scope.
 

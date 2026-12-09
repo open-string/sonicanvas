@@ -123,6 +123,44 @@ func registerApiTests() {
         try ok(s3 == 404, "归一后不出 webRoot(实际 \(s3))")
     }
 
+    it("api: security — Host 校验挡 DNS rebinding;所有响应带契约安全头") {
+        let home = tempHome("sc-api-")
+        let (daemon, _) = try startTestDaemon(home: home)
+        defer { daemon.shutdown() }
+        let port = daemon.server.port
+        // 合法:回环名 + 实际端口
+        for host in ["127.0.0.1:\(port)", "localhost:\(port)", "LOCALHOST:\(port)"] {
+            let r = rawHttp(port: port, "GET /api/health HTTP/1.1\r\nHost: \(host)\r\n\r\n")
+            try ok(r.hasPrefix("HTTP/1.1 200"), "Host \(host) 应放行(实际 \(r.prefix(40)))")
+        }
+        // DNS rebinding:域名已解析到 127.0.0.1,但 Host 仍是攻击者域名 —— 即便 Origin 与之同源
+        let rebinding = rawHttp(port: port, "POST /api/record/start HTTP/1.1\r\nHost: evil.example:\(port)\r\nOrigin: http://evil.example:\(port)\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+        try ok(rebinding.hasPrefix("HTTP/1.1 403") && rebinding.contains("invalid Host"), "rebinding 应 403 invalid Host(实际 \(rebinding.prefix(60)))")
+        // 缺 Host / 缺端口 / 端口不符 / 静态页同样拦
+        for req in ["GET /api/health HTTP/1.1\r\n\r\n",
+                    "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                    "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port &+ 1)\r\n\r\n",
+                    "GET / HTTP/1.1\r\nHost: evil.example:\(port)\r\n\r\n"] {
+            let r = rawHttp(port: port, req)
+            try ok(r.hasPrefix("HTTP/1.1 403"), "应 403:\(req.debugDescription)(实际 \(r.prefix(40)))")
+        }
+        // Origin 不同源 → invalid Origin(Host 合法时)
+        let badOrigin = rawHttp(port: port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin: http://evil.example\r\n\r\n")
+        try ok(badOrigin.hasPrefix("HTTP/1.1 403") && badOrigin.contains("invalid Origin"), "跨源 Origin 应 403 invalid Origin")
+        // 安全头:普通响应 + 403 响应
+        for r in [rawHttp(port: port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n"), rebinding] {
+            let lower = r.lowercased()
+            try ok(lower.contains("x-content-type-options: nosniff"), "nosniff")
+            try ok(lower.contains("x-frame-options: deny"), "X-Frame-Options: DENY")
+            try ok(lower.contains("cache-control: no-store"), "no-store")
+        }
+        // 纯函数边界
+        try ok(!isAllowedHost(nil, port: port, bindHost: "127.0.0.1"), "缺 Host")
+        try ok(!isAllowedHost("127.0.0.1.evil.example:\(port)", port: port, bindHost: "127.0.0.1"), "前缀伪装")
+        try ok(isAllowedHost("192.168.1.5:\(port)", port: port, bindHost: "192.168.1.5"), "显式 --host 的地址放行")
+        try ok(!isAllowedHost("192.168.1.5:\(port)", port: port, bindHost: "0.0.0.0"), "0.0.0.0 不代表任意 Host")
+    }
+
     it("api: SSE 事件流(hello + profiles + levels)") {
         let home = tempHome("sc-api-")
         let (daemon, _) = try startTestDaemon(home: home)
@@ -137,7 +175,7 @@ func registerApiTests() {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
         }
         try ok(connected, "SSE socket 连接")
-        let httpReq = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n"
+        let httpReq = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:\(daemon.server.port)\r\nAccept: text/event-stream\r\n\r\n"
         _ = httpReq.data(using: .utf8)!.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
         var buf = Data()
         var chunk = [UInt8](repeating: 0, count: 16384)
