@@ -20,7 +20,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/canvas-zh-dark.png">
-    <img src="docs/media/canvas-zh-light.png" alt="Sonicanvas 画布：Music 和 USB 麦克风接入混音器，经混响送到监听音箱，同时送进录音机" width="100%">
+    <img src="docs/media/canvas-zh-light.png" alt="Sonicanvas 画布：远程嘉宾和 USB 麦克风接入混音器，经混响送到监听音箱，同时送进录音机" width="100%">
   </picture>
 </p>
 

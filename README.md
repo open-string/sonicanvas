@@ -20,7 +20,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/canvas-en-dark.png">
-    <img src="docs/media/canvas-en-light.png" alt="A Sonicanvas canvas: Music and a USB microphone feed a mixer, which goes through a hall reverb to studio monitors and to a recorder" width="100%">
+    <img src="docs/media/canvas-en-light.png" alt="A Sonicanvas canvas: a remote guest and a USB microphone feed a mixer, which goes through a hall reverb to studio monitors and to a recorder" width="100%">
   </picture>
 </p>
 

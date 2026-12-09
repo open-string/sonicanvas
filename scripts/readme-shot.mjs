@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /* readme-shot — 生成 README 用的画布截图：docs/media/canvas-{en,zh}-{light,dark}.png（2880×1640）。
  * 与 gui-test 同一套密闭环境（bin/sonicanvasd + fake-audio-helper + 注入的插件扫描结果），
- * 但换成真实场景命名（播客采集：应用 + 麦克风 → 混音 → 混响 → 监听 / 录音），中英文各用本语言的节点名。
+ * 但换成真实场景命名（播客采集：远程嘉宾 + 麦克风 → 混音 → 混响 → 监听 / 录音），中英文各用本语言的节点名。
+ * 截图里不出现任何真实产品的名称或图标：音源用通用的“远程嘉宾”应用节点，取不到图标时界面回退为通用图形。
  * 用法：npm run build:control && node scripts/readme-shot.mjs
  * 依赖 playwright（或 playwright-core）：本仓库 node_modules，或 PLAYWRIGHT_MODULE_DIR 指向含它的 node_modules；
  * CHROMIUM 可指定浏览器可执行文件。
@@ -37,8 +38,8 @@ const REVERB = {
 };
 
 const NAMES = {
-  en: { profile: 'Podcast', app: 'Music', mic: 'USB Microphone', mix: 'Show Mix', rec: 'Episode Recorder', out: 'Studio Monitors' },
-  zh: { profile: '播客', app: 'Music', mic: 'USB 麦克风', mix: '节目混音', rec: '节目录音', out: '监听音箱' },
+  en: { profile: 'Podcast', app: 'Remote Guest', mic: 'USB Microphone', mix: 'Show Mix', rec: 'Episode Recorder', out: 'Studio Monitors' },
+  zh: { profile: '播客', app: '远程嘉宾', mic: 'USB 麦克风', mix: '节目混音', rec: '节目录音', out: '监听音箱' },
 };
 
 /** REST 信封客户端（{ok,data} → data）。 */
@@ -89,8 +90,8 @@ async function startDaemon() {
   return { url, stop };
 }
 
-/** 播客场景：应用（未播放，虚线）+ 麦克风 → 混音 → 混响 → 监听；混音 → 录音。
- * 应用名用进程名 Music（中文系统也一样），daemon 才能找到 Music.app 的真实图标。 */
+/** 播客场景：远程嘉宾（会议软件里的通话音频，未播放，虚线）+ 麦克风 → 混音 → 混响 → 监听；混音 → 录音。
+ * 应用名故意不对应任何真实应用，daemon 取不到图标，卡片显示通用应用图形。 */
 async function seed(base, n) {
   const p = await rest(base, 'POST', '/api/profiles/import', { profile: {
     name: n.profile,
