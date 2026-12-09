@@ -37,7 +37,7 @@
 
 | 平台 | 下载 | 要求 |
 | --- | --- | --- |
-| macOS | [Apple 芯片](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_arm64.dmg)（M1 及以后）· [Intel 芯片](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_x86_64.dmg) | macOS 13+，按应用捕获需 macOS 14.2+ |
+| macOS | [Apple 芯片](https://github.com/open-string/sonicanvas/releases/download/v1.3.0/Sonicanvas_1.3.0_arm64.dmg)（M1 及以后）· [Intel 芯片](https://github.com/open-string/sonicanvas/releases/download/v1.3.0/Sonicanvas_1.3.0_x86_64.dmg) | macOS 13+，按应用捕获需 macOS 14.2+ |
 | Windows | 安装包将在安装验证完成后提供；源码构建见 [Windows 构建指南](windows/README.md) | Windows 10 22H2（build 19045）或 Windows 11 x64；虚拟路由使用自行安装的 VB-CABLE 等外部线材 |
 
 > 不确定机型：苹果菜单 →「关于本机」，显示「芯片」即 Apple 芯片。新版本发布后文件名会带新版本号，从 [Releases 页面](https://github.com/open-string/sonicanvas/releases/latest)取最新即可。
@@ -59,9 +59,7 @@
 
 打开 DMG，把 Sonicanvas.app 拖入「应用程序」即可。安装包完全自包含、零依赖，数据存放在 `~/Library/Application Support/sonicanvas`。
 
-> **首次打开被拦？** 安装包为 ad-hoc 签名（暂未公证）：
-> - **macOS 15 及以后**：先双击打开一次（会被拦下）→ 系统设置 → 隐私与安全性 → 点**仍要打开**
-> - **macOS 13–14**：右键 App →「打开」→「打开」
+macOS 安装包已使用 Developer ID 签名，并通过 Apple 公证。
 
 首次启动会自动完成三件事：
 
@@ -99,7 +97,7 @@ npm run serve            # daemon + GUI → http://127.0.0.1:17788
 
 ## Windows
 
-`main` 分支同时包含 Rust/Tauri Windows 应用。Windows v1.2.0 安装包将在最终安装验证完成后补充；本次正式 Release 先提供 macOS 下载。源码构建见 [Windows 构建指南](windows/README.md)。
+`main` 分支同时包含 Rust/Tauri Windows 应用。本次发布 macOS 安装包。Windows 安装包将在最终安装验证完成后补充。源码构建见 [Windows 构建指南](windows/README.md)。
 
 Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。虚拟路由使用自行安装的 VB-CABLE 等外部线材，当前安装配方不含 Windows 内核驱动。真实设备验收与自动化测试分开记录。上面的功能概览介绍 macOS；Windows 使用 WASAPI，不支持 Apple AU 插件。
 
@@ -112,7 +110,6 @@ Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。虚拟路
 - 按应用捕获只覆盖**应用进程**，`afplay` 等裸命令行工具无法捕获。
 - 不支持**向应用送音**（macOS 没有这个 API）。给录音应用喂音请经虚拟声卡中转，这条路径已自动化。
 - 乐器类（MIDI）插件暂不支持。
-- 安装包暂未公证（ad-hoc 签名），首次打开需按[安装](#安装)中的说明放行。
 - 旧版本（< 1.0）配置文件不兼容：升级前先用旧版导出 Profile JSON，再在新版导入。
 
 ## 参与开发

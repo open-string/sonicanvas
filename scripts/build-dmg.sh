@@ -2,6 +2,7 @@
 # build-dmg — 组装 Sonicanvas.app 并产出 DMG 安装包(全原生,无内嵌 Node)
 #
 # 用法：scripts/build-dmg.sh [版本号，默认取 package.json]
+#   使用 SONICANVAS_SIGN_IDENTITY 指定 Developer ID Application 证书。
 #   产物：dist/Sonicanvas_<ver>_<arch>.dmg 与 dist/Sonicanvas.app
 #
 # .app 结构（完全自包含，仓库零 npm 运行时依赖）：
@@ -22,28 +23,41 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 
 VERSION="${1:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)}"
-ARCH=$(uname -m) # x86_64 / arm64
+ARCH="${SONICANVAS_TARGET_ARCH:-$(uname -m)}"
+case "$ARCH" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported macOS architecture: $ARCH" >&2; exit 1 ;;
+esac
 MIN_MACOS=13.0
 SWIFT_TARGET="$ARCH-apple-macosx$MIN_MACOS"
+SIGN_IDENTITY="${SONICANVAS_SIGN_IDENTITY:--}"
 DIST="$ROOT/dist"
 APP="$DIST/Sonicanvas.app"
 CACHE="$DIST/cache"
 mkdir -p "$DIST" "$CACHE" # CACHE 需显式建：全新 checkout 无 dist/（gitignore），图标编译 -o 直写其下
 
+for model in native/models/*.gguf; do
+  [[ -f "$model" ]] || continue
+  if [[ "$(head -c 4 "$model")" != GGUF ]]; then
+    echo "Missing GGUF data for $model. Run git lfs pull before packaging." >&2
+    exit 1
+  fi
+done
+
 echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 
 # ---------- 1. 编译 ----------
 echo "==> 编译 sc-audio（音频核）"
-scripts/build-sprime.sh   # → native/sprime/lib/*.a（SubRoFormer S' 分离运行时）
+scripts/build-sprime.sh -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" -DGGML_NATIVE=OFF
 swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -I native/sprime -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++
 echo "==> 编译控制面（sonicanvasd / sonicanvas CLI，SPM release）"
-swift build --package-path native/control -c release
+swift build --package-path native/control -c release --triple "$SWIFT_TARGET"
 cp native/control/.build/release/sonicanvasd "$DIST/sonicanvasd"
 cp native/control/.build/release/sonicanvas  "$DIST/sonicanvas-cli"
 echo "==> 编译 Sonicanvas 壳（native/sonicanvas-app.swift）"
 swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -o "$DIST/Sonicanvas" native/sonicanvas-app.swift
 echo "==> 编译 SonicanvasVirtualAudio HAL 驱动（scripts/build-driver.sh）"
-MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" scripts/build-driver.sh   # → build/SonicanvasVirtualAudio.driver（首启由 daemon 自动装入系统 HAL 目录）
+MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" scripts/build-driver.sh "$ARCH"
 
 # ---------- 2. 组装 .app ----------
 echo "==> 组装 $APP"
@@ -115,10 +129,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# ---------- 3. 签名（ad-hoc：无开发者证书；分发给他人需自签 Developer ID） ----------
-echo "==> ad-hoc 签名"
-codesign --force --deep --sign - "$APP"
-codesign --verify "$APP"
+# ---------- 3. 签名 ----------
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "==> ad-hoc 签名"
+  codesign --force --deep --sign - "$APP"
+else
+  echo "==> Developer ID 签名"
+  sign=(codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY")
+  "${sign[@]}" "$APP/Contents/Resources/SonicanvasVirtualAudio.driver"
+  "${sign[@]}" "$APP/Contents/MacOS/sonicanvasd"
+  "${sign[@]}" "$APP/Contents/MacOS/sonicanvas-cli"
+  "${sign[@]}" --entitlements scripts/signing/audio-engine.entitlements "$APP/Contents/MacOS/sc-audio"
+  "${sign[@]}" --entitlements scripts/signing/app.entitlements "$APP"
+fi
+codesign --verify --deep --strict "$APP"
 
 # ---------- 4. DMG ----------
 DMG="$DIST/Sonicanvas_${VERSION}_${ARCH}.dmg"
@@ -129,8 +153,9 @@ cp -R "$APP" "$STAGING/Sonicanvas.app"
 
 STAGE_MB=$(( $(du -sm "$STAGING" | cut -f1) * 2 + 64 ))
 SPARSE="$DIST/sonicanvas-staging"
-MNT="/tmp/sonicanvas-dmg-mount"
-rm -f "$SPARSE.sparseimage"; rm -rf "$MNT"; mkdir -p "$MNT"
+MNT="$(mktemp -d "${TMPDIR:-/tmp}/sonicanvas-dmg.XXXXXX")"
+trap 'hdiutil detach "$MNT" -quiet 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true' EXIT
+rm -f "$SPARSE.sparseimage"
 hdiutil create -size "${STAGE_MB}m" -volname "sonicanvas $VERSION" -fs "HFS+" -type SPARSE -o "$SPARSE" -quiet
 hdiutil attach "$SPARSE.sparseimage" -mountpoint "$MNT" -nobrowse -quiet
 cp -R "$STAGING/Sonicanvas.app" "$MNT/"
@@ -138,6 +163,13 @@ ln -s /Applications "$MNT/Applications"
 hdiutil detach "$MNT" -quiet
 rm -f "$DMG"
 hdiutil convert "$SPARSE.sparseimage" -format UDZO -o "$DMG" -quiet
-rm -f "$SPARSE.sparseimage"; rm -rf "$STAGING" "$MNT"
+rm -f "$SPARSE.sparseimage"; rm -rf "$STAGING"
+rmdir "$MNT"
+trap - EXIT
+
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+  codesign --verify --strict "$DMG"
+fi
 
 echo "==> 完成：$DMG ($(du -h "$DMG" | cut -f1))"

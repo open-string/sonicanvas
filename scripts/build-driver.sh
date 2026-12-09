@@ -11,7 +11,7 @@ OUT="build/SonicanvasVirtualAudio.driver"
 rm -rf "$OUT"
 mkdir -p "$OUT/Contents/MacOS"
 
-clang -O2 -Wall -Wextra -Wno-unused-parameter \
+clang -arch "${1:-$(uname -m)}" -O2 -Wall -Wextra -Wno-unused-parameter \
     -fvisibility=hidden \
     -dynamiclib \
     native/virtual-audio.c \

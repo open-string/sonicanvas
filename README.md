@@ -37,7 +37,7 @@ Devices, apps, mixers, effects and recorders are nodes on a freeform canvas, and
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS | [Apple silicon](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_arm64.dmg) (M1 and later) · [Intel](https://github.com/open-string/sonicanvas/releases/download/v1.2.0/Sonicanvas_1.2.0_x86_64.dmg) | macOS 13+. Per-app capture needs macOS 14.2+. |
+| macOS | [Apple silicon](https://github.com/open-string/sonicanvas/releases/download/v1.3.0/Sonicanvas_1.3.0_arm64.dmg) (M1 and later) · [Intel](https://github.com/open-string/sonicanvas/releases/download/v1.3.0/Sonicanvas_1.3.0_x86_64.dmg) | macOS 13+. Per-app capture needs macOS 14.2+. |
 | Windows | Installers follow after installation validation. Build from source with the [Windows build guide](windows/README.md). | Windows 10 22H2 (build 19045) or Windows 11 x64. Virtual routing uses an independently installed cable such as VB-CABLE. |
 
 > Not sure which Mac you have? Open  → About This Mac. "Chip" means Apple silicon. New releases change the filename, so grab the latest from the [Releases page](https://github.com/open-string/sonicanvas/releases/latest).
@@ -59,9 +59,7 @@ The features and guide below describe the macOS version. For Windows, see [Windo
 
 Open the DMG and drag Sonicanvas.app into Applications. The bundle is fully self-contained with zero dependencies. Data lives in `~/Library/Application Support/sonicanvas`.
 
-> **Blocked on first open?** The app is ad-hoc signed (not yet notarized).
-> - **macOS 15 and later**: open the app once (it gets blocked), then go to System Settings → Privacy & Security → **Open Anyway**.
-> - **macOS 13–14**: right-click the app → Open → Open.
+The macOS release is signed with Developer ID and notarized by Apple.
 
 First launch takes care of three things:
 
@@ -99,7 +97,7 @@ Every feature also has a CLI equivalent. See `sonicanvas --help`.
 
 ## Windows
 
-The `main` branch also contains the Rust/Tauri Windows app. Windows v1.2.0 installers will follow after final installation validation; this release currently provides macOS downloads only. See the [Windows build guide](windows/README.md) for source builds.
+The `main` branch also contains the Rust/Tauri Windows app. This release provides macOS downloads. Windows installers will follow after final installation validation. See the [Windows build guide](windows/README.md) for source builds.
 
 The Windows target is Windows 10 22H2 (19045) / Windows 11 x64. Virtual routing uses an independently installed cable such as VB-CABLE; the current installer recipe includes no Windows kernel driver. Real-device acceptance remains separate from automated tests. The feature overview above describes macOS; Windows uses WASAPI and does not support Apple AU plugins.
 
@@ -112,7 +110,6 @@ Sonicanvas runs fully locally: no telemetry, no accounts, and audio samples neve
 - Per-app capture covers **app processes** only. Bare CLI tools like `afplay` can't be tapped.
 - There is no **audio injection into apps**, because macOS has no API for it. Route through a virtual sound card instead; that path is automated.
 - Instrument plugins (MIDI synths) aren't supported yet.
-- The app is not notarized yet (ad-hoc signed). Allow it on first open as described in [Install](#install).
 - Config files from pre-1.0 versions aren't compatible. Export profiles as JSON from the old version first.
 
 ## Contributing

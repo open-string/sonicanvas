@@ -1,6 +1,6 @@
 {
   "name": "sonicanvas",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "macOS audio routing studio: virtual audio devices, per-app capture, mixing, effects. Native Swift control plane + Web GUI.",
   "keywords": [
     "macos",

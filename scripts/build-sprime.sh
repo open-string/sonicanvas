@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cmake -S native/sprime -B native/sprime/build >/dev/null
+cmake -S native/sprime -B native/sprime/build "$@" >/dev/null
 cmake --build native/sprime/build --target srf_stream -j"$(sysctl -n hw.ncpu)" >/dev/null
 
 mkdir -p native/sprime/lib
