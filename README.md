@@ -105,7 +105,7 @@ The Windows target is Windows 10 22H2 (19045) / Windows 11 x64. Virtual routing 
 
 ## Privacy
 
-Sonicanvas runs fully locally: no telemetry, no accounts, and audio samples never leave your machine. Architecture details are in [architecture.md](architecture.md).
+Sonicanvas runs fully locally: no telemetry, no accounts, and audio samples never leave your machine. Architecture details are in [architecture.md](architecture.md). See the [privacy policy](docs/legal/PRIVACY.md) and [terms of use](docs/legal/TERMS.md). Record only what you have the right to record, and get consent before recording calls or other people.
 
 ## Known limitations
 
@@ -123,4 +123,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: `npm test` (hermetic 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Third-party components and their licenses are listed in [third-party-notices.html](web/third-party-notices.html), also shown in the app under Settings → About.
+
+VST is a registered trademark of Steinberg Media Technologies GmbH. Audio Units and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation.

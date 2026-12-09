@@ -105,7 +105,7 @@ Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。虚拟路
 
 ## 隐私
 
-全本地运行，无遥测、无账号，音频样本全程不离开本机。架构细节见 [architecture.md](architecture.md)。
+全本地运行，无遥测、无账号，音频样本全程不离开本机。架构细节见 [architecture.md](architecture.md)。另见 [隐私政策](docs/legal/PRIVACY.zh.md) 和 [使用条款](docs/legal/TERMS.zh.md)。只录制你有权录制的内容，录制通话或他人的声音前先征得对方同意。
 
 ## 已知限制
 
@@ -123,4 +123,6 @@ Windows 目标系统为 Windows 10 22H2（19045）和 Windows 11 x64。虚拟路
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](LICENSE)。第三方组件及其许可证见 [third-party-notices.html](web/third-party-notices.html)，应用内 设置 → 关于 中也能查看。
+
+VST 是 Steinberg Media Technologies GmbH 的注册商标。Audio Units 和 macOS 是 Apple Inc. 的商标。Windows 是 Microsoft Corporation 的商标。
