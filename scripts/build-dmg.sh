@@ -23,6 +23,8 @@ ROOT=$(pwd)
 
 VERSION="${1:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)}"
 ARCH=$(uname -m) # x86_64 / arm64
+MIN_MACOS=13.0
+SWIFT_TARGET="$ARCH-apple-macosx$MIN_MACOS"
 DIST="$ROOT/dist"
 APP="$DIST/Sonicanvas.app"
 CACHE="$DIST/cache"
@@ -32,15 +34,15 @@ echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 
 # ---------- 1. 编译 ----------
 echo "==> 编译 sc-audio（音频核）"
-swiftc -swift-version 5 -O -I native/clap -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift
+swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift
 echo "==> 编译控制面（sonicanvasd / sonicanvas CLI，SPM release）"
 swift build --package-path native/control -c release
 cp native/control/.build/release/sonicanvasd "$DIST/sonicanvasd"
 cp native/control/.build/release/sonicanvas  "$DIST/sonicanvas-cli"
 echo "==> 编译 Sonicanvas 壳（native/sonicanvas-app.swift）"
-swiftc -swift-version 5 -O -o "$DIST/Sonicanvas" native/sonicanvas-app.swift
+swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -o "$DIST/Sonicanvas" native/sonicanvas-app.swift
 echo "==> 编译 SonicanvasVirtualAudio HAL 驱动（scripts/build-driver.sh）"
-scripts/build-driver.sh   # → build/SonicanvasVirtualAudio.driver（首启由 daemon 自动装入系统 HAL 目录）
+MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" scripts/build-driver.sh   # → build/SonicanvasVirtualAudio.driver（首启由 daemon 自动装入系统 HAL 目录）
 
 # ---------- 2. 组装 .app ----------
 echo "==> 组装 $APP"
@@ -86,7 +88,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>CFBundleIconFile</key><string>Sonicanvas</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.audio</string>
     <key>NSHighResolutionCapable</key><true/>
     <!-- TCC 归责 .app 本体：子进程（sonicanvasd/sc-audio）请求麦克风时弹窗引用此描述 -->

@@ -2593,7 +2593,9 @@ extension CoreSession {
             src.unit = nil
         }
         if src.aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(src.aggID) }
-        if src.tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(src.tapID) }
+        if #available(macOS 14.2, *), src.tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(src.tapID)
+        }
         if let abl = src.captureABL {
             for i in 0..<Int(abl.pointee.mNumberBuffers) {
                 if let data = abl[i].mBuffers.mData { data.deallocate() }
