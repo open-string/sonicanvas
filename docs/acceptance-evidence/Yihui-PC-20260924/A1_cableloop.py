@@ -23,7 +23,7 @@ print("cable input node:", cable)
 P(nodes["tone"], {"on": False, "muted": True})
 
 tone_proc = subprocess.Popen([
-    r"C:\Users\Yihui\lab\wavway\build\tauri-dist\sc-audio-win.exe", "tone",
+    r"C:\Users\<user>\lab\wavway\build\tauri-dist\sc-audio-win.exe", "tone",
     "--endpoint", CABLE_PLAY, "--frequency", "440", "--gain", "0.2", "--seconds", "12"],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 time.sleep(1)

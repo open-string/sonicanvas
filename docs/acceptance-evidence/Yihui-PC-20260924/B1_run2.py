@@ -7,7 +7,7 @@ PROF = "prf_b15cb16c80"
 nodes = json.loads(Path("A1_nodes.json").read_text(encoding="utf-8"))
 rec, mixer, tone = nodes["rec"], nodes["mixer"], nodes["tone"]
 CABLE_RENDER = "{0.0.0.00000000}.{b1ed5224-de3a-42d2-bfae-9c67e5712534}"
-EXE = r"C:\Users\Yihui\lab\wavway\build\tauri-dist\sc-audio-win.exe"
+EXE = r"C:\Users\<user>\lab\wavway\build\tauri-dist\sc-audio-win.exe"
 
 # 系统声音节点（上次已建 nd_a6813eeaa0 则复用）并连到录音机
 sysn = "nd_a6813eeaa0"

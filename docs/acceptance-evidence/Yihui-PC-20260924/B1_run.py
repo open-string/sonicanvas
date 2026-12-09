@@ -10,7 +10,7 @@ rec, mixer, spk = nodes["rec"], nodes["mixer"], nodes["spk"]
 tone = nodes["tone"]
 CABLE_RENDER = "{0.0.0.00000000}.{b1ed5224-de3a-42d2-bfae-9c67e5712534}"   # CABLE Input (render)
 CABLE_HWID = "{0.0.0.00000000}.{b1ed5224-de3a-42d2-bfae-9c67e5712534}"
-EXE = r"C:\Users\Yihui\lab\wavway\build\tauri-dist\sc-audio-win.exe"
+EXE = r"C:\Users\<user>\lab\wavway\build\tauri-dist\sc-audio-win.exe"
 
 # 1) 清理录音机旧连线
 for e in api.call("GET", f"/api/profiles/{PROF}").get("edges", []):

@@ -8,8 +8,6 @@
     "audio-routing",
     "core-audio",
     "virtual-audio-device",
-    "loopback",
-    "blackhole-alternative",
     "per-app-capture",
     "clap",
     "lv2",

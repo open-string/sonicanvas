@@ -1,5 +1,5 @@
 {
-  "file": "C:\\Users\\Yihui\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-142252-7ef62aee.wav",
+  "file": "C:\\Users\\<user>\\AppData\\Local\\Sonicanvas\\recordings\\sonicanvas-20260924-142252-7ef62aee.wav",
   "format": {
     "channels": 2,
     "rate": 48000,

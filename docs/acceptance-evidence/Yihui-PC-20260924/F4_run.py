@@ -4,7 +4,7 @@ import api, json, subprocess, time
 from pathlib import Path
 
 PROF = "prf_b15cb16c80"
-EXE = r"C:\Users\Yihui\lab\wavway\build\tauri-dist\sc-audio-win.exe"
+EXE = r"C:\Users\<user>\lab\wavway\build\tauri-dist\sc-audio-win.exe"
 CABLE_RENDER = "{0.0.0.00000000}.{b1ed5224-de3a-42d2-bfae-9c67e5712534}"
 
 def daemon_pids():
