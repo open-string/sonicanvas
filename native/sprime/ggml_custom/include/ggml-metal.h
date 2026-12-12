@@ -51,6 +51,13 @@ GGML_BACKEND_API void ggml_backend_metal_set_abort_callback(ggml_backend_t backe
 // ref: https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
 GGML_BACKEND_API bool ggml_backend_metal_supports_family(ggml_backend_t backend, int family);
 
+// True when large dense GEMMs use SIMD-group matrices with half-staged F16 operands.
+GGML_BACKEND_API bool ggml_backend_metal_uses_simdgroup_mm(ggml_backend_t backend);
+
+// Borrow a shared Metal tensor after synchronizing its producer. A private buffer returns NULL.
+// The pointer is valid until the graph workspace is reused or released.
+GGML_BACKEND_API const void * ggml_backend_metal_get_shared_tensor_data(const struct ggml_tensor * tensor);
+
 // capture all command buffers committed the next time `ggml_backend_graph_compute` is called
 GGML_BACKEND_API void ggml_backend_metal_capture_next_compute(ggml_backend_t backend);
 

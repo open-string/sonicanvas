@@ -29,7 +29,7 @@
     "test": "swift build --package-path native/control && native/control/.build/debug/sonicanvas-tests && node --test test/i18n.test.js",
     "test:gui": "node scripts/gui-test.mjs",
     "test:conformance": "python3 tests/conformance/run.py --daemon all",
-    "build:native": "mkdir -p bin && scripts/build-sprime.sh && swiftc -swift-version 5 -O -I native/clap -I native/sprime -o bin/sc-audio native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++ && codesign -f -s - bin/sc-audio",
+    "build:native": "mkdir -p bin && scripts/build-sprime.sh && swiftc -swift-version 5 -O -I native/clap -I native/sprime -o bin/sc-audio native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lsrf_scnet -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++ && codesign -f -s - bin/sc-audio",
     "build:dmg": "scripts/build-dmg.sh",
     "build:control": "mkdir -p bin && swift build --package-path native/control -c release && cp native/control/.build/release/sonicanvasd native/control/.build/release/sonicanvas bin/",
     "build:app": "npm run build:native && npm run build:control && swiftc -swift-version 5 -O -o bin/SonicanvasApp native/sonicanvas-app.swift"

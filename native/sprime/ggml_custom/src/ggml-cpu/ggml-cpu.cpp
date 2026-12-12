@@ -490,6 +490,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         case GGML_OP_SRF_NRROPE:
             return src0->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
                 op->src[1]->type == GGML_TYPE_I32 && op->src[2]->type == GGML_TYPE_F32 && op->src[3]->type == GGML_TYPE_F32;
+        case GGML_OP_SRF_DEPTHWISE_RMS:
+        case GGML_OP_SRF_GRN:
+            return false;
         case GGML_OP_SRF_ADD3:
             return src0->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
                 op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_F32;

@@ -1,0 +1,19 @@
+#version 450
+
+// One row of [gate | up] per workgroup row. Both halves share a bias vector
+// across rows. Keep the gate, its exponential, and the output in FP32.
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) readonly buffer Bias { float bias[]; };
+layout(binding = 2, std430) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint width; } p;
+
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    if (col >= p.width) return;
+    uint row = gl_GlobalInvocationID.y;
+    uint at = row * (2 * p.width) + col;
+    float gate = x[at] + bias[col];
+    float up = x[at + p.width] + bias[col + p.width];
+    y[row * p.width + col] = (gate / (1.0 + exp(-gate))) * up;
+}

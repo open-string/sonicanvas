@@ -13,6 +13,8 @@
 #include <limits>
 #include <cmath>
 
+static int ggml_metal_op_srf_time_mix(ggml_metal_op_t ctx, int idx);
+
 static ggml_metal_buffer_id ggml_metal_get_buffer_id(const ggml_tensor * t) {
     if (!t) {
         return { nullptr, 0 };
@@ -517,6 +519,11 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
         case GGML_OP_SRF_ADD3:
             {
                 n_fuse = ggml_metal_op_srf_add3(ctx, idx);
+            } break;
+        case GGML_OP_SRF_DEPTHWISE_RMS:
+        case GGML_OP_SRF_GRN:
+            {
+                n_fuse = ggml_metal_op_srf_time_mix(ctx, idx);
             } break;
         case GGML_OP_GROUP_NORM:
             {
@@ -3882,8 +3889,9 @@ int ggml_metal_op_srf_rope(ggml_metal_op_t ctx, int idx) {
     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
 
     GGML_ASSERT(ggml_is_contiguous(op));
-    GGML_ASSERT(op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_F32);
-    GGML_ASSERT(ne00 % 32 == 0 && nb00 == sizeof(float));
+    const bool packed_keys = op->type == GGML_TYPE_F16;
+    GGML_ASSERT(op->type == op->src[0]->type && op->src[2]->type == GGML_TYPE_F32);
+    GGML_ASSERT(packed_keys ? (ne00 == 64 && op->view_src) : (ne00 % 32 == 0 && nb00 == sizeof(float)));
 
     ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
     ggml_metal_buffer_id bid_src1 = ggml_metal_get_buffer_id(op->src[1]);
@@ -3908,7 +3916,7 @@ int ggml_metal_op_srf_rope(ggml_metal_op_t ctx, int idx) {
 
     auto pipeline = ggml_metal_library_get_pipeline_srf_rope(lib, op);
 
-    const int64_t items = (int64_t) ne01 * ne02 * ne03 * (ne00 / 32);   // (row, head) pairs
+    const int64_t items = (int64_t) ne01 * ne02 * ne03 * (packed_keys ? 16 : ne00 / 32);
     const int nth = 128;
 
     ggml_metal_encoder_set_pipeline(enc, pipeline);
@@ -3969,6 +3977,42 @@ int ggml_metal_op_srf_swiglu(ggml_metal_op_t ctx, int idx) {
 
     ggml_metal_encoder_dispatch_threadgroups(enc, (int) ((rows + args.rpt - 1) / args.rpt), 1, 1, nth, 1, 1);
 
+    return 1;
+}
+
+static int ggml_metal_op_srf_time_mix(ggml_metal_op_t ctx, int idx) {
+    ggml_tensor * op = ctx->node(idx);
+    const ggml_tensor * input = op->src[0];
+    const int32_t channels = input->ne[0];
+    const int32_t frames = input->ne[1];
+    const int32_t bands = input->ne[2];
+    ggml_metal_encoder_t enc = ctx->enc;
+    ggml_metal_encoder_set_pipeline(enc, ggml_metal_library_get_pipeline_base(ctx->lib, op->op));
+
+    const bool depthwise = op->op == GGML_OP_SRF_DEPTHWISE_RMS;
+    const int sources = depthwise ? 4 : 3;
+    for (int i = 0; i < sources; ++i) {
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[i]), i + 1);
+    }
+    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op), sources + 1);
+
+    if (depthwise) {
+        float eps;
+        memcpy(&eps, op->op_params, sizeof(eps));
+        ggml_metal_kargs_srf_depthwise_rms args = { frames, eps, ggml_get_op_params_i32(op, 1) };
+        ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
+        ggml_metal_encoder_dispatch_threadgroups(enc, (frames - args.skip + SRF_DEPTHWISE_FRAMES_PER_GROUP - 1) / SRF_DEPTHWISE_FRAMES_PER_GROUP,
+                                                bands, 1, 32 * SRF_DEPTHWISE_FRAMES_PER_GROUP, 1, 1);
+    } else {
+        ggml_metal_kargs_srf_grn args = {
+            channels, ggml_get_op_params_i32(op, 2), ggml_get_op_params_i32(op, 0), ggml_get_op_params_i32(op, 1),
+            int32_t(op->ne[1]), frames, op->src[3] ? int32_t(op->src[3]->ne[1]) : 0, ggml_get_op_params_i32(op, 3),
+        };
+        ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[3] ? op->src[3] : op->src[0]), 5);
+        ggml_metal_encoder_set_threadgroup_memory_size(enc, (channels + 3) / 4 * 4 * sizeof(float), 0);
+        ggml_metal_encoder_dispatch_threadgroups(enc, bands, 1, 1, SRF_GRN_THREADS, 1, 1);
+    }
     return 1;
 }
 

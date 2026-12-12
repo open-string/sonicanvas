@@ -626,6 +626,7 @@ struct vk_device_struct {
     vk::Device device;
     uint32_t vendor_id;
     vk::DriverId driver_id;
+    std::string driver_info;
     vk_device_architecture architecture;
     vk_queue compute_queue;
     vk_queue transfer_queue;
@@ -838,6 +839,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_geglu[2];
     vk_pipeline pipeline_reglu[2];
     vk_pipeline pipeline_swiglu[2];
+    vk_pipeline pipeline_srf_swiglu;
     vk_pipeline pipeline_swiglu_oai[2];
     vk_pipeline pipeline_geglu_erf[2];
     vk_pipeline pipeline_geglu_quick[2];
@@ -4843,6 +4845,9 @@ static void ggml_vk_load_shaders(vk_device& device) {
     CREATE_GLU(reglu)
     CREATE_GLU(swiglu)
     CREATE_GLU(swiglu_oai)
+    ggml_vk_create_pipeline(device, device->pipeline_srf_swiglu, "srf_swiglu_f32",
+                            srf_swiglu_f32_fp32_len, srf_swiglu_f32_fp32_data, "main", 3,
+                            sizeof(uint32_t), {128, 1, 1}, {}, 1);
     CREATE_GLU(geglu_erf)
     CREATE_GLU(geglu_quick)
 #undef CREATE_GLU
@@ -5293,6 +5298,11 @@ static vk_device ggml_vk_get_device(size_t idx) {
         device->properties = props2.properties;
         device->vendor_id = device->properties.vendorID;
         device->driver_id = driver_props.driverID;
+        device->driver_info = driver_props.driverName.data();
+        if (driver_props.driverInfo[0]) {
+            device->driver_info += " ";
+            device->driver_info += driver_props.driverInfo.data();
+        }
 
         if (device->driver_id == vk::DriverId::eMoltenvk) {
             // Disable external_memory_host until https://github.com/KhronosGroup/MoltenVK/pull/2622
@@ -13785,6 +13795,15 @@ static bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgr
             return false;
         }
         break;
+    case GGML_OP_SRF_SWIGLU: {
+        auto & pipeline = ctx->device->pipeline_srf_swiglu;
+        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+        const uint32_t width = (uint32_t)node->ne[0];
+        ggml_vk_dispatch_pipeline(ctx, compute_ctx, pipeline, {ggml_vk_tensor_subbuffer(ctx, src0),
+            ggml_vk_tensor_subbuffer(ctx, src1), ggml_vk_tensor_subbuffer(ctx, node)}, std::array<uint32_t, 1>{width},
+            {width, (uint32_t)ggml_nrows(node), 1});
+        break;
+    }
     case GGML_OP_GLU:
         switch (ggml_get_glu_op(node)) {
         case GGML_GLU_OP_GEGLU:
@@ -15902,6 +15921,21 @@ bool ggml_backend_is_vk(ggml_backend_t backend) {
     return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_vk_guid());
 }
 
+bool ggml_backend_vk_uses_matrix_cores(ggml_backend_t backend) {
+    if (!ggml_backend_is_vk(backend)) return false;
+    const auto & device = static_cast<ggml_backend_vk_context *>(backend->context)->device;
+    return device->coopmat2 || device->coopmat_support;
+}
+
+bool ggml_backend_vk_runtime_info(ggml_backend_t backend, char * info, size_t size) {
+    if (!ggml_backend_is_vk(backend) || !info || !size) return false;
+    const auto & device = static_cast<ggml_backend_vk_context *>(backend->context)->device;
+    const char * matrix = device->coopmat2 ? "NV_coopmat2" : device->coopmat_support ? "KHR_coopmat" : "none";
+    snprintf(info, size, "%s (driverVersion 0x%08x), FP16 %s, cooperative matrix %s",
+             device->driver_info.c_str(), device->properties.driverVersion, device->fp16 ? "yes" : "no", matrix);
+    return true;
+}
+
 int ggml_backend_vk_get_device_count() {
     return ggml_vk_get_device_count();
 }
@@ -15910,6 +15944,20 @@ void ggml_backend_vk_get_device_description(int device, char * description, size
     GGML_ASSERT(device < (int) vk_instance.device_indices.size());
     int dev_idx = vk_instance.device_indices[device];
     ggml_vk_get_device_description(dev_idx, description, description_size);
+}
+
+bool ggml_backend_vk_get_discrete_key(int device, char * key, size_t size) {
+    const auto gpu = vk_instance.instance.enumeratePhysicalDevices().at(vk_instance.device_indices.at(device));
+    vk::PhysicalDeviceIDProperties id;
+    vk::PhysicalDeviceProperties2 props;
+    props.pNext = &id;
+    gpu.getProperties2(&props);
+    if (props.properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) return false;
+    char uuid[VK_UUID_SIZE * 2 + 1] = {};
+    for (size_t i = 0; i < VK_UUID_SIZE; ++i) snprintf(uuid + i * 2, 3, "%02x", (unsigned) id.deviceUUID[i]);
+    snprintf(key, size, "%04x-%04x-%08x-%s", props.properties.vendorID, props.properties.deviceID,
+             props.properties.driverVersion, uuid);
+    return true;
 }
 
 void ggml_backend_vk_get_device_memory(int device, size_t * free, size_t * total) {
@@ -15937,7 +15985,9 @@ void ggml_backend_vk_get_device_memory(int device, size_t * free, size_t * total
             *total += heap.size;
 
             if (membudget_supported && i < budgetprops.heapUsage.size()) {
-                *free += budgetprops.heapBudget[i] - budgetprops.heapUsage[i];
+                // The driver can shrink a budget below current usage while other apps allocate.
+                const auto budget = std::min(heap.size, budgetprops.heapBudget[i]);
+                if (budget > budgetprops.heapUsage[i]) *free += budget - budgetprops.heapUsage[i];
             } else {
                 *free += heap.size;
             }
@@ -16394,6 +16444,17 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_ADD_ID:
             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_I32 &&
                    op->type == GGML_TYPE_F32;
+        case GGML_OP_SRF_SWIGLU: {
+            if (op->op_params[0] == GGML_GLU_OP_GEGLU_ERF) return false;
+            const auto alignment = device->properties.limits.minStorageBufferOffsetAlignment;
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                   ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) &&
+                   ggml_nelements(op->src[1]) == op->src[0]->ne[0] &&
+                   op->src[0]->view_offs % alignment == 0 && op->src[1]->view_offs % alignment == 0 &&
+                   ggml_nrows(op) <= device->properties.limits.maxComputeWorkGroupCount[1] &&
+                   (op->ne[0] + 127) / 128 <= device->properties.limits.maxComputeWorkGroupCount[0] &&
+                   ggml_nelements(op->src[0]) <= UINT32_MAX;
+        }
         case GGML_OP_SILU_BACK:
         case GGML_OP_RMS_NORM_BACK:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;

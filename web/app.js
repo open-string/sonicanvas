@@ -455,13 +455,14 @@ const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOu
  *  命中表内默认值 = 未改过名 → 用本地化 kindLabel；用户 rename 后不再命中，原样显示。 */
 /** 分离器档位元数据：[SDR(20首), 节点延迟线 ms, M6 独占 RTF] —— 面板指标行与 i18n 短标签配对。 */
 const SEP_PRESET_META = {
-  'balanced': [7.72, 337, 0.16],
-  'lowlat': [7.61, 207, 0.38],
-  'eco': [7.90, 497, 0.06],
-  'quality': [7.92, 457, 0.12],
+  'balanced': [8.01, 337, 0.16],
+  'lowlat': [7.89, 207, 0.38],
+  'eco': [8.16, 497, 0.06],
+  'quality': [8.21, 457, 0.12],
   'b-balanced': [8.66, 337, 0.36],
   'b-quality': [8.94, 457, 0.28],
   'b-hiq': [9.01, 577, 0.16],
+  'scnet': [7.86, 1157, 0.2],
 };
 const SERVER_DEFAULT_NAMES = {
   '信号发生器': 'tone', '播放器': 'player', '音序器': 'seq', '混音器': 'mixer',

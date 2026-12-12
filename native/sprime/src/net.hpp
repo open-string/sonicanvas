@@ -2,6 +2,7 @@
 // Semantics: SPEC.md §3-§4 (normative: the Python engine). Do not change signatures.
 #pragma once
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,6 +15,7 @@ struct StreamConfig {
     int R = 7;   // tokens recomputed per step
     int N = 50;  // K/V context tokens
     int W = 12;  // TimeMix (GRN) window tokens
+    bool optimize_balanced = false;
 };
 
 struct NetWeights {                  // DSP buffers stored in the same GGUF
@@ -36,6 +38,12 @@ public:
     // model geometry (GGUF srf.* metadata; B defaults 576 / 18 / 1536 / 12, S' = 384 / 12 / 1024 / 6)
     void model_dims(int& dim, int& heads, int& ffn, int& n_layers) const;
 
+    const char* device_description() const;
+    bool vulkan_info(char* info, std::size_t size) const;
+    bool uses_vulkan() const;
+    uint64_t peak_model_bytes() const;
+    // Compile and run the periodic Metal cache rotation during warm-up, before reset().
+    void warm_rebase();
     void reset();
 
     // feats: 4*k frames x 128 channels x 128 bands (StreamingAnalysis layout, row-major); k may be 0.
@@ -61,6 +69,8 @@ public:
     // Wall time of the last step() in nanoseconds (0 on the CPU backend for the compute split is acceptable).
     long long last_ns_build = 0;
     long long last_ns_compute = 0;
+    long long last_ns_readback = 0;
+    long long last_ns_mask = 0;
     long long last_ns_total = 0;
 
 private:

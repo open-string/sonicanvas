@@ -67,6 +67,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_base(ggml
     switch (op) {
         case GGML_OP_ADD_ID: op_str = "add_id"; break;
         case GGML_OP_CONCAT: op_str = "concat"; break;
+        case GGML_OP_SRF_DEPTHWISE_RMS: op_str = "srf_depthwise_rms"; break;
+        case GGML_OP_SRF_GRN: op_str = "srf_grn"; break;
         default: GGML_ABORT("fatal error");
     };
 
@@ -1866,7 +1868,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_srf_rope(ggml_me
     char base[256];
     char name[256];
 
-    snprintf(base, 256, "kernel_srf_rope");
+    snprintf(base, 256, "%s", op->type == GGML_TYPE_F16 ? "kernel_srf_rebase_keys" : "kernel_srf_rope");
     snprintf(name, 256, "%s", base);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
@@ -1887,7 +1889,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_srf_swiglu(ggml_
     const bool c4 = op->ne[0] % 4 == 0 &&
         op->src[0]->nb[1] % 16 == 0 && op->src[0]->nb[2] % 16 == 0 && op->src[0]->nb[3] % 16 == 0;
 
-    snprintf(base, 256, "kernel_srf_swiglu_%s%s", ggml_type_name(op->type), c4 ? "_4" : "");   // srf_hact
+    const bool use_gelu = ggml_get_op_params_i32(op, 0) == GGML_GLU_OP_GEGLU_ERF;
+    snprintf(base, 256, "kernel_srf_%s_%s%s", use_gelu ? "geglu_erf" : "swiglu", ggml_type_name(op->type), c4 ? "_4" : "");
     snprintf(name, 256, "%s", base);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);

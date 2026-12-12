@@ -86,6 +86,11 @@ static void ggml_backend_metal_buffer_shared_clear(ggml_backend_buffer_t buffer,
     ggml_metal_buffer_clear(ctx, value);
 }
 
+const void * ggml_backend_metal_get_shared_tensor_data(const struct ggml_tensor * tensor) {
+    ggml_backend_buffer_t buffer = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+    return buffer && buffer->iface.get_tensor == ggml_backend_metal_buffer_shared_get_tensor ? tensor->data : nullptr;
+}
+
 static ggml_backend_buffer_i ggml_backend_metal_buffer_shared_i = {
     /* .free_buffer   = */ ggml_backend_metal_buffer_shared_free_buffer,
     /* .get_base      = */ ggml_backend_metal_buffer_shared_get_base,
@@ -631,6 +636,13 @@ bool ggml_backend_metal_supports_family(ggml_backend_t backend, int family) {
     ggml_metal_t ctx = (ggml_metal_t)backend->context;
 
     return ggml_metal_supports_family(ctx, family);
+}
+
+bool ggml_backend_metal_uses_simdgroup_mm(ggml_backend_t backend) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+    auto dev = static_cast<ggml_metal_device_t>(ggml_backend_get_device(backend)->context);
+    const auto * props = ggml_metal_device_get_props(dev);
+    return props->has_simdgroup_mm && !props->has_tensor;
 }
 
 void ggml_backend_metal_capture_next_compute(ggml_backend_t backend) {

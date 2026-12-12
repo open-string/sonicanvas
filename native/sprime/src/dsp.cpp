@@ -22,9 +22,17 @@
 // vector FMA rate.  The synthesis sum is the
 // reference's "one matmul", y[t] = 60 Re sum_k sum_j bb[k, j] up[t - 60 j] exp(j phi_k t), evaluated as
 // y[60 m + lat0 + p] = sum_k sum_d' K[k, d', p] w[k, m - d_max + d'] with the tap, its offset phasor and the factor 60 folded
-// into K (backend.py: wt).  Its inner loops use NEON intrinsics where available (define SRF_DSP_NO_NEON to disable) and a plain
-// C++ fallback elsewhere; both compute the same sum.
+// into K (backend.py: wt). The synthesis sum uses Accelerate on macOS 15+, NEON on other ARM builds,
+// and independent phase lanes on other targets.
 #include "dsp.hpp"
+#include "fft.hpp"
+
+#if defined(__APPLE__)
+#include <Accelerate/Accelerate.h>
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+#define SRF_DSP_ACCELERATE_SYNTH 1
+#endif
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -116,104 +124,6 @@ inline void expj_word(int64_t words, double& c, double& s) {
     c = std::cos(a);
     s = std::sin(a);
 }
-
-// ---------------------------------------------------------------------------------------------------------------
-// Power-of-two complex FFT: radix 2, decimation in frequency, in place, natural order in and out.
-template <class T>
-class FFT {
-public:
-    FFT() = default;
-    explicit FFT(int n) { init(n); }
-
-    void init(int n) {
-        if (n < 2 || (n & (n - 1)) != 0) throw std::invalid_argument("srf::dsp: FFT size must be a power of two >= 2");
-        n_ = n;
-        int lg = 0;
-        while ((1 << lg) < n) ++lg;
-        rev_.resize(n);
-        for (int i = 0; i < n; ++i) {
-            int r = 0;
-            for (int b = 0; b < lg; ++b) r |= ((i >> b) & 1) << (lg - 1 - b);
-            rev_[i] = r;
-        }
-        // the twiddles of the stage with block length `len` (len = n, n/2, ..., 2) are contiguous: e^{-2 pi i j / len}
-        twr_.assign(n - 1, T(0));
-        twi_.assign(n - 1, T(0));
-        for (int len = n; len >= 2; len >>= 1) {
-            for (int j = 0; j < len / 2; ++j) {
-                const double a = -2.0 * K_PI * (double)j / (double)len;
-                twr_[n - len + j] = (T)std::cos(a);
-                twi_[n - len + j] = (T)std::sin(a);
-            }
-        }
-    }
-
-    // forward: X[k] = sum_n x[n] e^{-2 pi i k n / N};   inverse: x[n] = (1/N) sum_k X[k] e^{+2 pi i k n / N}  (np.fft.ifft)
-    void run(T* re, T* im, bool inverse) const {
-        const int n = n_;
-        const T sgn = inverse ? T(-1) : T(1);
-        for (int len = n; len >= 2; len >>= 1) {
-            const int half = len >> 1;
-            const T* tr = twr_.data() + (n - len);
-            const T* ti = twi_.data() + (n - len);
-            if (half <= 16) {
-                for (int base = 0; base < n; base += len) {
-                    T xr[16], xi[16], yr[16], yi[16];
-                    for (int j = 0; j < half; ++j) {
-                        xr[j] = re[base + j];
-                        xi[j] = im[base + j];
-                        yr[j] = re[base + half + j];
-                        yi[j] = im[base + half + j];
-                    }
-                    for (int j = 0; j < half; ++j) {
-                        const T wr = tr[j];
-                        const T wi = sgn * ti[j];
-                        const T dr = xr[j] - yr[j], di = xi[j] - yi[j];
-                        re[base + j] = xr[j] + yr[j];
-                        im[base + j] = xi[j] + yi[j];
-                        re[base + half + j] = dr * wr - di * wi;
-                        im[base + half + j] = dr * wi + di * wr;
-                    }
-                }
-            } else {
-                for (int base = 0; base < n; base += len) {
-                    T* ur = re + base;
-                    T* ui = im + base;
-                    T* vr = ur + half;
-                    T* vi = ui + half;
-                    for (int j = 0; j < half; ++j) {
-                        const T wr = tr[j];
-                        const T wi = sgn * ti[j];
-                        const T dr = ur[j] - vr[j], di = ui[j] - vi[j];
-                        ur[j] += vr[j];
-                        ui[j] += vi[j];
-                        vr[j] = dr * wr - di * wi;
-                        vi[j] = dr * wi + di * wr;
-                    }
-                }
-            }
-        }
-        if (inverse) {
-            const T inv = T(1) / T(n);
-            for (int i = 0; i < n; ++i) {
-                re[i] *= inv;
-                im[i] *= inv;
-            }
-        }
-        for (int i = 0; i < n; ++i) {
-            const int j = rev_[i];
-            if (j > i) {
-                std::swap(re[i], re[j]);
-                std::swap(im[i], im[j]);
-            }
-        }
-    }
-
-private:
-    std::vector<int> rev_;
-    std::vector<T> twr_, twi_;
-    int n_ = 0;
-};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fixed 32-point complex transforms (local STFT, inverse STFT) by compile-time recursion: natural-order output, the input is
@@ -377,6 +287,41 @@ Bank build_bank_impl(const float* sb_w, int n_taps_src, double half_ms) {
 
 // ---------------------------------------------------------------------------------------------------------------
 // StreamingAnalysis
+#if defined(__APPLE__)
+class AnalysisFFT {
+public:
+    AnalysisFFT() = default;
+    AnalysisFFT(const AnalysisFFT&) = delete;
+    AnalysisFFT& operator=(const AnalysisFFT&) = delete;
+    ~AnalysisFFT() { if (setup_) vDSP_destroy_fftsetup(setup_); }
+
+    void init(int length) {
+        for (int n = length; n > 1; n >>= 1) ++log2_length_;
+        setup_ = vDSP_create_fftsetup(log2_length_, kFFTRadix2);
+        if (!setup_) throw std::bad_alloc();
+        length_ = length;
+        inverse_scale_ = 1.0f / float(length);
+    }
+
+    void run(float* real, float* imag, bool inverse) const {
+        DSPSplitComplex data{real, imag};
+        vDSP_fft_zip(setup_, &data, 1, log2_length_, inverse ? kFFTDirection_Inverse : kFFTDirection_Forward);
+        if (inverse) {
+            vDSP_vsmul(real, 1, &inverse_scale_, real, 1, length_);
+            vDSP_vsmul(imag, 1, &inverse_scale_, imag, 1, length_);
+        }
+    }
+
+private:
+    FFTSetup setup_ = nullptr;
+    vDSP_Length log2_length_ = 0;
+    vDSP_Length length_ = 0;
+    float inverse_scale_ = 0.0f;
+};
+#else
+using AnalysisFFT = FFT<float>;
+#endif
+
 struct AnalysisState {
     bool ok = false;
     // geometry (frontend.StreamingAnalysis.__init__)
@@ -387,7 +332,7 @@ struct AnalysisState {
     std::vector<double> win;                // [32] periodic Hann / sqrt(32)
     std::vector<double> tw32r, tw32i;       // [16] cos / sin(2 pi j / 32)
     std::vector<float> hre, him;            // [nfreq][2K][60] polyphase tap spectra, float32 as in the reference
-    FFT<float> fft;
+    AnalysisFFT fft;
     // scratch, allocated once
     std::vector<float> buf, zr, zi, xre, xim, wre, wim;
     std::vector<double> v_re, v_im, anc_re, anc_im, fre, fim, spe, sim;
@@ -749,6 +694,10 @@ void analysis_chunk(AnalysisState& S, StreamingAnalysis& A, const float* x, int 
 
 // ---------------------------------------------------------------------------------------------------------------
 // StreamingSynthesis
+#if defined(SRF_DSP_ACCELERATE_SYNTH)
+constexpr int K_SYNTH_TILE_ROWS = 64;
+#endif
+
 struct SynthState {
     bool ok = false;
     // constants (backend.StreamingSynthesis.__init__)
@@ -763,7 +712,7 @@ struct SynthState {
     std::vector<double> psr_all, psi_all;       // [K][8] exp(j psi_k(delta)) = exp(j phi_k 60 delta), delta = 0..7
     float tw32r[K_NSTFT / 2] = {0.0f};          // cos / sin(2 pi j / 32)
     float tw32i[K_NSTFT / 2] = {0.0f};
-    std::vector<float> kre, kim;                // [K][n_taps][64]: 60 * H[p, d] * (cos(phi_k o), -sin(phi_k o)), o = 60 d + lat0 + p
+    std::vector<float> bank_weights;            // [real, imag][K][n_taps][64], including the tap and its phasor
     // stream state
     std::vector<float> prev_re, prev_im;        // [K][3][32][8] windowed frames k_last - 2 .. k_last
     std::vector<float> tail_re, tail_im;        // [K][n_hist][8] last n_hist modulated baseband samples
@@ -777,6 +726,9 @@ struct SynthState {
                                                 //   history first; the synthesis kernel reads them in place
     std::vector<float> out;                     // [8][T * 64]: T output groups x 60 phases (padded to 64)
     std::vector<float> corr;                    // [n_new] edge normaliser
+#if defined(SRF_DSP_ACCELERATE_SYNTH)
+    std::vector<float> matrix_rows;             // One tile of input groups for the Accelerate synthesis bank
+#endif
 };
 
 void synth_init(SynthState& S, const float* up_full, const float* f_center, int half_ms) {
@@ -819,8 +771,15 @@ void synth_init(SynthState& S, const float* up_full, const float* f_center, int 
     //      exp(j phi_k t) = exp(j psi_k(j)) * exp(j phi_k o)  (exact: the 32-bit phase words add mod 2^32).  The baseband is
     //      modulated per subband sample (see synth_push) and the taps carry the phasor at their own offset:
     //      K[p, k, d'] = (60 H[p, d], phasor) with d = d_max - d', o = 60 d + lat0 + p      (backend.py: wt)
-    S.kre.assign((size_t)K * n_taps * K_SYNTH_PHASE, 0.0f);
-    S.kim.assign((size_t)K * n_taps * K_SYNTH_PHASE, 0.0f);
+    const size_t coefficients = (size_t)K * n_taps;
+    const size_t plane = coefficients * K_SYNTH_PHASE;
+    S.bank_weights.assign(2 * plane, 0.0f);
+    float* real_weights = S.bank_weights.data();
+    float* imag_weights = real_weights + plane;
+#if defined(SRF_DSP_ACCELERATE_SYNTH)
+    if (__builtin_available(macOS 15.0, *))
+        S.matrix_rows.resize(2 * coefficients * K_SYNTH_TILE_ROWS);
+#endif
     S.psr_all.assign((size_t)K * 8, 0.0);
     S.psi_all.assign((size_t)K * 8, 0.0);
     for (int k = 0; k < K; ++k) {
@@ -832,8 +791,8 @@ void synth_init(SynthState& S, const float* up_full, const float* f_center, int 
                 double c, s;
                 expj_word(S.steps[k] * (o + p), c, s);
                 const double g = F * H[(size_t)p * n_taps + (n_taps - 1 - d)];   // g = (factor * H)[:, ::-1]: d <-> d_max - d'
-                S.kre[((size_t)k * n_taps + d) * K_SYNTH_PHASE + p] = (float)(g * c);
-                S.kim[((size_t)k * n_taps + d) * K_SYNTH_PHASE + p] = (float)(-g * s);
+                real_weights[((size_t)k * n_taps + d) * K_SYNTH_PHASE + p] = (float)(g * c);
+                imag_weights[((size_t)k * n_taps + d) * K_SYNTH_PHASE + p] = (float)(-g * s);
             }
         }
         for (int dl = 0; dl < 8; ++dl)
@@ -1034,20 +993,59 @@ SRF_NOINLINE void synth_blk(const float* wr, const float* wi, const float* kr, c
 }
 #endif
 
+#if defined(SRF_DSP_ACCELERATE_SYNTH)
+void synth_matrix(SynthState& S, int length, int start, int groups, float* output) {
+    const int taps = kBands * S.n_taps;
+    const int columns = 2 * taps;
+    // Each row gathers the input taps for one output group. The weight matrix produces
+    // all phases for that group, summing the real and imaginary products over the bands.
+    for (int batch = 0; batch < K_BATCH; ++batch)
+        for (int first = 0; first < groups; first += K_SYNTH_TILE_ROWS) {
+            const int rows = std::min(groups - first, K_SYNTH_TILE_ROWS);
+            for (int row = 0; row < rows; ++row) {
+                float* real = S.matrix_rows.data() + (size_t)row * columns;
+                float* imag = real + taps;
+                for (int band = 0; band < kBands; ++band) {
+                    const size_t offset = ((size_t)band * length + start + first + row) * K_BATCH + batch;
+                    for (int tap = 0; tap < S.n_taps; ++tap) {
+                        const size_t i = offset + (size_t)tap * K_BATCH;
+                        *real++ = S.wb_re[i];
+                        *imag++ = S.wb_im[i];
+                    }
+                }
+            }
+            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, rows, K_SYNTH_PHASE, columns,
+                        1.0f, S.matrix_rows.data(), columns, S.bank_weights.data(), K_SYNTH_PHASE,
+                        0.0f, output + ((size_t)batch * groups + first) * K_SYNTH_PHASE, K_SYNTH_PHASE);
+        }
+}
+#endif
+
 // The synthesis bank:  out[b][(m - m_a) * 64 + p] = sum over bands k of
 //   sum_d' (K_re[k, d', p] * Re w_b[k, m - d_max + d'] + K_im[k, d', p] * Im w_b[k, m - d_max + d'])
 // for the T output groups m_a .. m_a + T - 1; w = S.wb_re / S.wb_im ([K][L][8]), subband sample (j0 - n_hist) in row 0;
 // s0 = row of subband sample m_a - d_max.  The 128 bands x 13 taps x 2 x 8 batches x 5760 samples = 153 M multiply-adds of one
 // push are the bulk of the synthesis cost: about 2.3 ms of the 2.7 ms of a push of 12 frames on this machine.
-void synth_kernel(const SynthState& S, int L, int s0, int T, float* out) {
+void synth_kernel(SynthState& S, int L, int s0, int T, float* out) {
     const int K = kBands, NB = K_BATCH, NT = S.n_taps, P = K_SYNTH_PHASE;
+#if defined(SRF_DSP_ACCELERATE_SYNTH)
+    if (__builtin_available(macOS 15.0, *)) {
+        const auto previous = BLASGetThreading();
+        // Keep the matrix computation on this worker so it leaves the other cores available.
+        if (BLASSetThreading(BLAS_THREADING_SINGLE_THREADED) == 0) {
+            synth_matrix(S, L, s0, T, out);
+            BLASSetThreading(previous);
+            return;
+        }
+    }
+#endif
+    const float* kre = S.bank_weights.data();
+    const float* kim = kre + (size_t)K * NT * P;
     std::fill(out, out + (size_t)NB * T * P, 0.0f);
 #if SRF_DSP_NEON
     // Loop order: phase block, band, output group, batch quad.  The output is accumulated over the 128 bands with a
     // read-modify-write.  While the groups are looped, the band's kernel slice (6.7 KB) and its source rows stay in L1.
     // (Band outermost measured the same.)
-    const float* kre = S.kre.data();
-    const float* kim = S.kim.data();
     for (int ph = 0; ph < kFactor; ph += 4 * 5)                     // 60 phases = 3 blocks of 20
         for (int k = 0; k < K; ++k) {
             const float* kr = kre + (size_t)k * NT * P;
@@ -1061,23 +1059,26 @@ void synth_kernel(const SynthState& S, int L, int s0, int T, float* out) {
                 }
         }
 #else
-    for (int b = 0; b < NB; ++b)
-        for (int g = 0; g < T; ++g)
-            for (int p = 0; p < kFactor; ++p) {
-                float acc = 0.0f;
-                for (int k = 0; k < K; ++k) {
-                    const size_t row = ((size_t)k * L + s0 + g) * NB + b;
-                    const float* wr = S.wb_re.data() + row;
-                    const float* wi = S.wb_im.data() + row;
-                    const float* kr = S.kre.data() + ((size_t)k * NT) * P + p;
-                    const float* ki = S.kim.data() + ((size_t)k * NT) * P + p;
-                    float part = 0.0f;
-                    for (int d = 0; d < NT; ++d)
-                        part = (part + wr[(size_t)d * NB] * kr[(size_t)d * P]) + wi[(size_t)d * NB] * ki[(size_t)d * P];
-                    acc += part;
+    // A band's tap rows fit in L1. Accumulate its 60 phases (padded to 64) in
+    // parallel, keeping the reference order of the taps and bands in each lane.
+    for (int k = 0; k < K; ++k) {
+        const float* kr = kre + (size_t)k * NT * P;
+        const float* ki = kim + (size_t)k * NT * P;
+        for (int g = 0; g < T; ++g) {
+            for (int b = 0; b < NB; ++b) {
+                const size_t row = ((size_t)k * L + s0 + g) * NB + b;
+                alignas(32) float part[P]{};
+                for (int d = 0; d < NT; ++d) {
+                    const float re = S.wb_re[row + (size_t)d * NB];
+                    const float im = S.wb_im[row + (size_t)d * NB];
+                    for (int p = 0; p < P; ++p)
+                        part[p] = (part[p] + re * kr[d * P + p]) + im * ki[d * P + p];
                 }
-                out[((size_t)b * T + g) * P + p] = acc;
+                float* dst = out + ((size_t)b * T + g) * P;
+                for (int p = 0; p < P; ++p) dst[p] += part[p];
             }
+        }
+    }
 #endif
 }
 

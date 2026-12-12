@@ -39,5 +39,5 @@ windows/**/target/
 
 # SubRoFormer S' separation runtime: cmake/lib 产物不入库
 # （模型权重 native/models/*.gguf 走 git-lfs 入库，见 .gitattributes）
-native/sprime/build/
+native/sprime/build*/
 native/sprime/lib/

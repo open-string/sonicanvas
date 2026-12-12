@@ -636,6 +636,8 @@ extern "C" {
         GGML_OP_SRF_RMS,
         GGML_OP_SRF_NRROPE,
         GGML_OP_SRF_ADD3,
+        GGML_OP_SRF_DEPTHWISE_RMS,
+        GGML_OP_SRF_GRN,
         GGML_OP_COUNT,
     };
 
@@ -2749,6 +2751,12 @@ extern "C" {
             int                   mode,
             int                   const_pos);
 
+    // Metal: rotate the 32 key elements in each packed [key32, value32] F16 cache row.
+    // position[0] is the signed table offset shared by every row. The result aliases kv.
+    GGML_API struct ggml_tensor * ggml_srf_rebase_keys_inplace(
+            struct ggml_context * ctx, struct ggml_tensor * kv,
+            struct ggml_tensor * position, struct ggml_tensor * table);
+
     // SwiGLU with a fused bias (streaming SubRoFormer port), CPU + Metal:
     //   x        (2*ff, n1, n2, n3) f32, ne0 contiguous, any strides on i1, i2, i3
     //   bias     f32 (2*ff), contiguous
@@ -2760,6 +2768,10 @@ extern "C" {
             struct ggml_tensor  * x,
             struct ggml_tensor  * bias,
             enum ggml_type        otype);
+
+    // GELU (erf) gate with the same bias and gate/value layout as ggml_srf_swiglu; F32 output.
+    GGML_API struct ggml_tensor * ggml_srf_geglu_erf(
+            struct ggml_context * ctx, struct ggml_tensor * x, struct ggml_tensor * bias);
 
     // srf_fusion_ops: RMSNorm*scale (+ optional bias) in one kernel (CPU + Metal):
     //   x      f32 (ne0, n1, n2, n3), ne0 contiguous, rows strided
@@ -2800,6 +2812,40 @@ extern "C" {
             struct ggml_tensor  * b,
             struct ggml_tensor  * c,
             enum ggml_type        otype);
+
+    // Metal-only TimeMix convolution, bias and RMSNorm. x is contiguous F32
+    // [128, frames, bands], taps are contiguous F16 [128, 7].
+    GGML_API struct ggml_tensor * ggml_srf_depthwise_rms(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * taps,
+            struct ggml_tensor  * bias,
+            struct ggml_tensor  * scale,
+            float                 eps);
+
+    // Omit unchanged rows [3, 3 + skip) from the otherwise identical output.
+    GGML_API struct ggml_tensor * ggml_srf_depthwise_rms_skip(
+            struct ggml_context * ctx, struct ggml_tensor * x, struct ggml_tensor * taps,
+            struct ggml_tensor * bias, struct ggml_tensor * scale, float eps, int32_t skip);
+
+    // Metal-only TimeMix global response normalization. Normalize using the
+    // newest valid frames, and apply the gain only to [first, first + count).
+    GGML_API struct ggml_tensor * ggml_srf_grn(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * x,
+            struct ggml_tensor  * gamma,
+            struct ggml_tensor  * beta,
+            int32_t               valid,
+            int32_t               first,
+            int32_t               count);
+
+    // Each stream owns an exclusive persistent cache per TimeMix block. x holds either
+    // the full window or the fresh rows emitted by depthwise_rms_skip. After reading the
+    // full window, retain cache->ne[1] rows starting at save_first for the next step.
+    GGML_API struct ggml_tensor * ggml_srf_grn_cached(
+            struct ggml_context * ctx, struct ggml_tensor * x, struct ggml_tensor * gamma,
+            struct ggml_tensor * beta, struct ggml_tensor * cache, int32_t window,
+            int32_t save_first, int32_t valid, int32_t first, int32_t count);
 
     // CUDA-only, noncausal FP16 attention for 40-wide heads. Padding to the
     // tensor-core tile width is internal to this operation.

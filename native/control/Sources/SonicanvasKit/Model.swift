@@ -29,8 +29,8 @@ public let KIND_LABEL: [String: String] = [
 ]
 
 public let FILTER_TYPES = ["gain", "lowpass", "highpass"]
-/// 分离器引擎档位（音频核 native/sprime：SubRoFormer S' 流式分离）。
-public let SEPARATOR_PRESETS = ["balanced", "lowlat", "eco", "quality", "b-balanced", "b-quality", "b-hiq"]
+/// 分离器引擎档位（音频核 native/sprime：SubRoFormer S'/B 流式分离 + plain SCNet CPU）。
+public let SEPARATOR_PRESETS = ["balanced", "lowlat", "eco", "quality", "b-balanced", "b-quality", "b-hiq", "scnet"]
 public let SEQ_STEPS = 16
 public let SEQ_DIVISIONS = [1, 2, 4]
 public let BLOCK_INNER_KINDS = ["mixer", "filter", "plugin", "tone", "player", "seq"]

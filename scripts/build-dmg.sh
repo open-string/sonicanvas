@@ -49,7 +49,7 @@ echo "==> sonicanvas $VERSION ($ARCH) — 原生控制面（Swift）"
 # ---------- 1. 编译 ----------
 echo "==> 编译 sc-audio（音频核）"
 scripts/build-sprime.sh -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" -DGGML_NATIVE=OFF
-swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -I native/sprime -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++
+swiftc -target "$SWIFT_TARGET" -swift-version 5 -O -I native/clap -I native/sprime -o "$DIST/sc-audio" native/sc-audio.swift native/clap_host.swift native/plugin_host.swift native/au_host.swift native/lv2_host.swift native/vst3_host.swift native/separator.swift -L native/sprime/lib -lsrf_stream -lsrf_net -lsrf_dsp -lsrf_scnet -lggml -lggml-base -lggml-blas -lggml-cpu -lggml-metal -framework Metal -framework CoreGraphics -framework Accelerate -lc++
 echo "==> 编译控制面（sonicanvasd / sonicanvas CLI，SPM release）"
 swift build --package-path native/control -c release --triple "$SWIFT_TARGET"
 cp native/control/.build/release/sonicanvasd "$DIST/sonicanvasd"

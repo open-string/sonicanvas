@@ -4397,6 +4397,7 @@ void ggml_compute_forward_srf_swiglu(const ggml_compute_params * params, ggml_te
     const int ith = params->ith;
     const int nth = params->nth;
 
+    const bool use_gelu = ggml_get_op_params_i32(dst, 0) == GGML_GLU_OP_GEGLU_ERF;
     GGML_ASSERT(dst->type == GGML_TYPE_F32);   // srf_hact: CPU stays F32
     const int64_t ff = dst->ne[0];
     const int64_t nr = dst->ne[1] * dst->ne[2] * dst->ne[3];
@@ -4415,7 +4416,8 @@ void ggml_compute_forward_srf_swiglu(const ggml_compute_params * params, ggml_te
             const float x0 = x[c] + b[c];
             const float x1 = x[ff + c] + b[ff + c];
 
-            d[c] = ggml_silu_f32(x0) * x1;
+            const float gate = use_gelu ? 0.5f*x0*(1.0f + erff(x0*SQRT_2_INV)) : ggml_silu_f32(x0);
+            d[c] = gate * x1;
         }
     }
 }

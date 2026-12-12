@@ -10,24 +10,33 @@
 import Foundation
 import CSprime
 
-/// 引擎档位 = 模型 × 流式配置（研究侧 20 首 MUSDB 同口径 SDR；delayMs = 节点延迟线深度；
-/// RTF 为 M6 独占实测，步时争抢时虚高）。S' = 29M 蒸馏学生（f16 GGUF 58MB），
-/// B = 97M 教师原版（q8_0 GGUF 117MB，与 f16 同速同质：20 首 8.937 vs 8.936）。
+/// 引擎档位 = 模型 × 流式配置（原生 ggml 引擎 20 首 MUSDB 同口径 SDR；delayMs = 节点延迟线深度；
+/// RTF 为 M6 独占实测，步时争抢时虚高）。S' = 29M 蒸馏学生（f16 GGUF 58MB）：v2（paper-recipe
+/// 微调，GEGLU 门控）全档位优于 v1（+0.26~0.30 SDR），四个 S 档统一用 v2；B = 97M 教师原版
+/// （q8_0 GGUF 117MB，与 f16 同速同质：20 首 8.937 vs 8.936）。
 enum SprimePreset: String, CaseIterable {
-    case balanced  // S' 62ms S2/A1/R7：SDR 7.72 · 延迟线 337ms · RTF 0.16
-    case lowlat    // S' 62ms S1/A1/R7：SDR 7.61 · 207ms · RTF 0.38。
+    case balanced  // S' v2 62ms S2/A1/R7：SDR 8.01 · 延迟线 337ms · RTF 0.16
+    case lowlat    // S' v2 62ms S1/A1/R7：SDR 7.89 · 207ms · RTF 0.38。
                    // 触发图级低延迟模式：源 ring 水位 100→50ms（AudioCore.compileGraph）
-    case eco       // S' 62ms S6/A1/R9：SDR 7.90 · 497ms · RTF 0.064（算力最省）
-    case quality   // S' 93ms S3/A2/R7：SDR 7.92 · 457ms · RTF 0.115
+    case eco       // S' v2 62ms S6/A1/R9：SDR 8.16 · 497ms · RTF 0.064（算力最省）
+    case quality   // S' v2 93ms S3/A2/R7：SDR 8.21 · 457ms · RTF 0.115
     case bBalanced = "b-balanced" // B 62ms S2/A1/R7：SDR 8.66 · 337ms · RTF ~0.36
     case bQuality  = "b-quality"  // B 93ms S3/A2/R7：SDR 8.94 · 457ms · RTF 0.28
     case bHiq      = "b-hiq"      // B 93ms S6/A2/R8：SDR 9.01 · 577ms · RTF 0.164（最高质量）
+    case scnet     // plain SCNet CPU：SDR 7.86 · 延迟线 1157ms · RTF 0.2（CPU 兜底档，Separatit Lightweight）
 
-    var model: String { rawValue.hasPrefix("b-") ? "b" : "s" }
+    /// native/models/ 下的权重文件（scripts/fetch-sprime-model.sh 取回）。
+    var weights: String {
+        switch self {
+        case .lowlat, .balanced, .eco, .quality: return "sprime_v2_f16.gguf"
+        case .scnet: return "scnet_plain_t80_f32.gguf"
+        default: return "subroformer-perceptual-q8_0.gguf"
+        }
+    }
 
     var s: Int32 {
         switch self {
-        case .eco, .bHiq: return 6
+        case .eco, .bHiq, .scnet: return 6
         case .quality, .bQuality: return 3
         case .lowlat: return 1
         default: return 2
@@ -46,7 +55,12 @@ enum SprimePreset: String, CaseIterable {
         default: return 7
         }
     }
-    var analysisHalfMs: Double { model == "b" && self != .bBalanced ? 93 : (self == .quality ? 93 : 62) }
+    var analysisHalfMs: Double {
+        switch self {
+        case .quality, .bQuality, .bHiq: return 93
+        default: return 62
+        }
+    }
     /// 0 = C 侧 auto（引擎最坏延迟 + 150ms 余量）
     var delayMs: Int32 { self == .lowlat ? 207 : 0 }
 }
@@ -66,16 +80,25 @@ final class SprimeSeparator {
 
     init(preset: SprimePreset) {
         self.preset = preset
-        guard let gguf = SprimeSeparator.locateWeights(model: preset.model) else {
-            loadError = preset.model == "b"
-                ? "模型权重缺失（native/models/subroformer-perceptual-q8_0.gguf）"
-                : "模型权重缺失（native/models/sprime_k13000ema_f16.gguf）"
+        guard let gguf = SprimeSeparator.locateWeights(file: preset.weights) else {
+            loadError = "模型权重缺失（native/models/\(preset.weights)）"
             delayFrames = 0
             return
         }
         var err = [CChar](repeating: 0, count: 256)
-        if let h = srf_stream_open(gguf, preset.s, preset.a, preset.r, 50, 12,
-                                   preset.analysisHalfMs, 16, "metal", preset.delayMs, &err, err.count) {
+        let h: OpaquePointer?
+        switch preset {
+        case .scnet:      // plain SCNet CPU 引擎（Separatit Lightweight 档）
+            h = srf_stream_open_scnet(gguf, 0, &err, err.count)
+        case .balanced:   // = Separatit S′ v2 Low Latency 档：Metal 加速布局（TimeMix 融合、缓存旋转等）
+            h = srf_stream_open_sprime_tier(gguf, Int32(SRF_TIER_LOW_LATENCY), "metal", &err, err.count)
+        case .bHiq:       // = Separatit Original Base 配置（S6/A2/R8@93ms）：同一加速布局
+            h = srf_stream_open_original_base(gguf, "metal", &err, err.count)
+        default:          // 其余档位沿用参考路径（与研究侧 CLI 同配置逐位一致）
+            h = srf_stream_open(gguf, preset.s, preset.a, preset.r, 50, 12,
+                                preset.analysisHalfMs, 16, "metal", preset.delayMs, &err, err.count)
+        }
+        if let h = h {
             handle = h
             delayFrames = Int(srf_stream_delay_samples(h))
             stageL = [Float32](repeating: 0, count: 4096)
@@ -152,15 +175,19 @@ final class SprimeSeparator {
     var stepMsP95: Double { handle.map { srf_stream_step_ms_p95($0) } ?? -1 }
     var stepsRun: Int64 { handle.map { srf_stream_steps($0) } ?? -1 }
 
-    /// 权重查找（model: "s" = S' 学生，"b" = B 教师 q8_0）：env → .app Resources → 源码树。
-    static func locateWeights(model: String) -> String? {
-        let name = model == "b" ? "subroformer-perceptual-q8_0.gguf" : "sprime_k13000ema_f16.gguf"
-        let envKey = model == "b" ? "SONICANVAS_SUBROB_GGUF" : "SONICANVAS_SPRIME_GGUF"
+    /// 权重查找（file: native/models/ 文件名）：env → .app Resources → 源码树。
+    static func locateWeights(file: String) -> String? {
+        let envKey: String
+        switch file {
+        case "subroformer-perceptual-q8_0.gguf": envKey = "SONICANVAS_SUBROB_GGUF"
+        case "scnet_plain_t80_f32.gguf": envKey = "SONICANVAS_SCNET_GGUF"
+        default: envKey = "SONICANVAS_SPRIME_GGUF"
+        }
         let fm = FileManager.default
         if let p = ProcessInfo.processInfo.environment[envKey], fm.fileExists(atPath: p) { return p }
         var dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
         for _ in 0..<6 {
-            for rel in ["../Resources/models/\(name)", "models/\(name)", "native/models/\(name)"] {
+            for rel in ["../Resources/models/\(file)", "models/\(file)", "native/models/\(file)"] {
                 let cand = dir.appendingPathComponent(rel).standardized
                 if fm.fileExists(atPath: cand.path) { return cand.path }
             }

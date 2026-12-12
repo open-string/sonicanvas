@@ -3712,6 +3712,25 @@ template [[host_name("kernel_srf_attn_f16_f16_nk64")]] kernel kernel_srf_attn_t 
 // head at row (i1, i2, i3) is rotated in pairs (2j, 2j+1) by the angle of its position: cos / sin come from a lookup
 // table f32[2, 16, NPOS] (GGUF rope.w order).  Negative positions rotate the other way (sin -> -sin).
 
+// One lane rotates one complex pair. Read and write only the key half of the
+// packed cache, with the same FP32 arithmetic and single FP16 store as the cast path.
+kernel void kernel_srf_rebase_keys(
+        constant ggml_metal_kargs_srf_rope & args [[buffer(0)]],
+        device const int * position [[buffer(2)]],
+        device const float2 * table [[buffer(3)]],
+        device half2 * kv [[buffer(4)]],
+        uint item [[thread_position_in_grid]]) {
+    const uint row = item / 16;
+    if (row >= uint(args.ne1 * args.ne2 * args.ne3)) return;
+    const uint pair = item % 16;
+    const int p = position[0];
+    const float2 cs = table[16 * abs(p) + pair];
+    const float s = p < 0 ? -cs.y : cs.y;
+    device half2 & key = kv[32 * row + pair];
+    const float2 x = float2(key);
+    key = half2(fma(-x.y, s, x.x * cs.x), fma(x.y, cs.x, x.x * s));
+}
+
 kernel void kernel_srf_rope(
         constant ggml_metal_kargs_srf_rope & args,
         device const char    * src0,       // x (f32, strided rows)
@@ -3769,7 +3788,7 @@ kernel void kernel_srf_rope(
 // threadgroup handles rpt consecutive rows; a thread handles VS consecutive channels of a row (VS = 4 needs
 // ff % 4 == 0 and 16-byte aligned row strides).  T = float or float4.
 
-template <typename T, typename DT, int VS>
+template <typename T, typename DT, int VS, bool GEGLU = false>
 kernel void kernel_srf_swiglu(
         constant ggml_metal_kargs_srf_swiglu & args,
         device const char    * src0,       // x
@@ -3812,7 +3831,8 @@ kernel void kernel_srf_swiglu(
             const T v0 = *x0 + *b0;
             const T v1 = *x1 + *b1;
 
-            *(device DT *) (db + dsz*i0) = (DT) ((v0 / (1.0f + exp(-v0))) * v1);
+            const T gate = GEGLU ? 0.5f*v0*(1.0f + erf_approx<T>(v0*SQRT_2_INV)) : v0 / (1.0f + exp(-v0));
+            *(device DT *) (db + dsz*i0) = (DT) (gate * v1);
         }
     }
 }
@@ -3823,6 +3843,9 @@ template [[host_name("kernel_srf_swiglu_f32")]]   kernel kernel_srf_swiglu_t ker
 template [[host_name("kernel_srf_swiglu_f32_4")]] kernel kernel_srf_swiglu_t kernel_srf_swiglu<float4, float4, 4>;
 template [[host_name("kernel_srf_swiglu_f16")]]   kernel kernel_srf_swiglu_t kernel_srf_swiglu<float,  half,   1>;
 template [[host_name("kernel_srf_swiglu_f16_4")]] kernel kernel_srf_swiglu_t kernel_srf_swiglu<float4, half4,  4>;
+
+template [[host_name("kernel_srf_geglu_erf_f32")]]   kernel kernel_srf_swiglu_t kernel_srf_swiglu<float,  float,  1, true>;
+template [[host_name("kernel_srf_geglu_erf_f32_4")]] kernel kernel_srf_swiglu_t kernel_srf_swiglu<float4, float4, 4, true>;
 
 // srf_attn_ol: small fused attention with an online softmax (streaming SubRoFormer port), D = 32, queries <= 256.
 // One threadgroup (one power-of-two multiple of 32 threads, >= queries) per (head, batch), lane = query.  The
@@ -4006,6 +4029,108 @@ template [[host_name("kernel_srf_rms_f32_f32")]] kernel kernel_srf_rms_t kernel_
 template [[host_name("kernel_srf_rms_f16_f32")]] kernel kernel_srf_rms_t kernel_srf_rms<half,  float>;
 template [[host_name("kernel_srf_rms_f32_f16")]] kernel kernel_srf_rms_t kernel_srf_rms<float, half>;
 template [[host_name("kernel_srf_rms_f16_f16")]] kernel kernel_srf_rms_t kernel_srf_rms<half,  half>;
+
+// Seven-tap depthwise convolution followed by bias and RMSNorm. Each SIMD group
+// handles one frame and reads four adjacent channels per lane.
+kernel void kernel_srf_depthwise_rms(
+        constant ggml_metal_kargs_srf_depthwise_rms & args,
+        device const float4 * input,
+        device const half4 * taps,
+        device const float4 * bias,
+        device const float4 * scale,
+        device float4 * output,
+        uint2 group [[threadgroup_position_in_grid]],
+        ushort simd [[simdgroup_index_in_threadgroup]],
+        ushort lane [[thread_index_in_simdgroup]]) {
+    const int row = int(group.x) * SRF_DEPTHWISE_FRAMES_PER_GROUP + simd;
+    const int frame = row < 3 ? row : row + args.skip;
+    if (row >= args.frames - args.skip) {
+        return;
+    }
+
+    const int band_start = int(group.y) * args.frames;
+    float4 value(0.0f);
+    #pragma unroll
+    for (int tap = 0; tap < 7; ++tap) {
+        const int src = frame + tap - 3;
+        if (src >= 0 && src < args.frames) {
+            // Match the half conversion of the original im2col input.
+            const half4 sample = half4(input[(band_start + src) * 32 + lane]);
+            value = fma(float4(sample), float4(taps[tap * 32 + lane]), value);
+        }
+    }
+    value += bias[lane];
+    const float inv_rms = 1.0f / sqrt(simd_sum(dot(value, value)) / 128.0f + args.eps);
+    output[(int(group.y) * (args.frames - args.skip) + row) * 32 + lane] = (value * inv_rms) * scale[lane];
+}
+
+// Logical rows consist of the left convolution edge, the saved middle and the fresh tail.
+inline float srf_hidden(const device float * fresh, const device float * cache,
+                        int skip, int channels, int frame, int channel) {
+    if (frame < 3) return fresh[frame * channels + channel];
+    if (frame < 3 + skip) return cache[(frame - 3) * channels + channel];
+    return fresh[(frame - skip) * channels + channel];
+}
+
+// One threadgroup per band. Walk contiguous channels in each frame, reduce
+// channel norms in threadgroup memory, and write only the requested frames.
+kernel void kernel_srf_grn(
+        constant ggml_metal_kargs_srf_grn & args,
+        device const float * input,
+        device const float * gamma,
+        device const float * beta,
+        device float * output,
+        device float * cache,
+        threadgroup float * norms [[threadgroup(0)]],
+        uint band [[threadgroup_position_in_grid]],
+        ushort tid [[thread_index_in_threadgroup]],
+        ushort simd [[simdgroup_index_in_threadgroup]],
+        ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float partial[SRF_GRN_THREADS / 32];
+    threadgroup float mean;
+    device const float * x = input + band * args.fresh * args.channels;
+    cache += band * args.cache_frames * args.channels;
+    const int skip = args.frames - args.fresh;
+    device float * y = output + band * args.count * args.channels;
+    float total = 0.0f;
+    for (int c = tid; c < args.channels; c += SRF_GRN_THREADS) {
+        float squares = 0.0f;
+        for (int f = args.frames - args.valid; f < args.frames; ++f) {
+            const float value = srf_hidden(x, cache, skip, args.channels, f, c);
+            squares += value * value;
+        }
+        const float norm = sqrt(squares);
+        norms[c] = norm;
+        total += norm;
+    }
+    total = simd_sum(total);
+    if (lane == 0) {
+        partial[simd] = total;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float sum = 0.0f;
+        for (int i = 0; i < SRF_GRN_THREADS / 32; ++i) {
+            sum += partial[i];
+        }
+        mean = sum / args.channels + 1e-6f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int c = tid; c < args.channels; c += SRF_GRN_THREADS) {
+        const float gain = norms[c] / mean;
+        const float scale = gamma[c];
+        const float bias = beta[c];
+        for (int f = 0; f < args.count; ++f) {
+            const float value = srf_hidden(x, cache, skip, args.channels, args.first + f, c);
+            y[f * args.channels + c] = ((value * gain) * scale + bias) + value;
+        }
+        // Each channel belongs to one thread. The advancing window puts every
+        // overlapping source ahead of its destination during this forward copy.
+        for (int f = 0; f < args.cache_frames; ++f) {
+            cache[f * args.channels + c] = srf_hidden(x, cache, skip, args.channels, args.save_first + f, c);
+        }
+    }
+}
 
 // srf_nrrope (srf_fusion_ops): qkv bias + QK RMSNorm*scale + RoPE + v bias.  One threadgroup (32 threads) per row
 // of x = the RAW qkv GEMM output [3d, ne1, ne2, ne3]: all lanes reduce the sums of squares of the biased q and k
