@@ -658,6 +658,22 @@ open class AudioCore {
         return res
     }
 
+    /// 同名多进程行的 pid 选择:上次选中的行仍在出声 > 任一行出声 > 上次 pid 还活着 > 最小 pid。
+    /// 中间不换 pid 是刻意的:静默 helper(如应用的常驻辅助进程)的行序在两次刷新间会漂移,
+    /// 没有粘性 pid 就会每次刷新翻面,图同步跟着不停重建 tap,造成音频断续。
+    public static func chooseAppPid(rows: [(pid: Int, playing: Bool, recording: Bool)], previous: Int?) -> Int {
+        if let previous, let row = rows.first(where: { $0.pid == previous }), row.playing || row.recording {
+            return previous
+        }
+        if let active = rows.first(where: { $0.playing || $0.recording }) {
+            return active.pid
+        }
+        if let previous, rows.contains(where: { $0.pid == previous }) {
+            return previous
+        }
+        return rows.map { $0.pid }.min() ?? 0
+    }
+
     /// 应用表落地:pid/playing 映射 + 图中应用节点 pid 变化检测。
     public func applyApps(_ rawApps: [JSONValue]) {
         lock.lock(); defer { lock.unlock() }
@@ -672,14 +688,23 @@ open class AudioCore {
             if name.hasPrefix("com.apple.") { return false }
             return true
         }
-        var next: [String: Int] = [:]
-        var info: [String: (Int, Bool, Bool)] = [:]
+        // 同名多行按名字分组选择;行序随刷新漂移不影响结果(见 chooseAppPid)。
+        var grouped: [String: [(pid: Int, playing: Bool, recording: Bool)]] = [:]
+        var order: [String] = []
         for a in apps {
             guard let name = a["name"]?.stringValue, let pid = a["pid"]?.intValue else { continue }
-            // 同名多行:有音频活动的行优先(名→pid 命中静默行会让 tap 落到不出声的进程)
-            if let prev = info[name], (prev.1 || prev.2), !(a["playing"]?.boolValue == true || a["recording"]?.boolValue == true) { continue }
-            next[name] = pid
-            info[name] = (pid, a["playing"]?.boolValue == true, a["recording"]?.boolValue == true)
+            if grouped[name] == nil { order.append(name); grouped[name] = [] }
+            grouped[name]?.append((pid, a["playing"]?.boolValue == true, a["recording"]?.boolValue == true))
+        }
+        let previousPids = appPids
+        var next: [String: Int] = [:]
+        var info: [String: (Int, Bool, Bool)] = [:]
+        for name in order {
+            let rows = grouped[name] ?? []
+            let chosen = AudioCore.chooseAppPid(rows: rows, previous: previousPids[name])
+            let row = rows.first { $0.pid == chosen }
+            next[name] = chosen
+            info[name] = (chosen, row?.playing == true, row?.recording == true)
         }
         // 别名兜底:归并前的原始 helper 名也可解析到同一 pid(旧配置兼容)
         for a in apps {
