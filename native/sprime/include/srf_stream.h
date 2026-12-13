@@ -8,6 +8,12 @@
 // stems.  If the worker falls behind (it should not: RTF << 1), unready slots are played as
 // zeros (a dropout) and the stream stays aligned — it never skews.
 //
+// Silent input costs little: after one full context of silence (every sample below -100 dBFS) the worker
+// skips the engine and publishes silence in step with the input until audio returns, running one real step
+// every couple of seconds so the accelerator stays powered and the first step after a pause stays inside the
+// scheduling margin.  S' and B only; SRF_STREAM_SILENCE_GATE=0 disables the gate and
+// SRF_STREAM_SILENCE_KEEPWARM overrides the keep-warm seconds (0 = no steps while idle).
+//
 // Layout of the 8 output channels: [stem * 2 + channel], stems in the model order
 // vocals, bass, drums, other; channel 0 = L, 1 = R.  All planar float.
 #pragma once
@@ -91,6 +97,7 @@ long long srf_stream_in_samples(const srf_stream*);      // samples accepted per
 long long srf_stream_out_samples(const srf_stream*);     // samples emitted per channel
 long long srf_stream_starved(const srf_stream*);         // slots that were zero-filled
 long long srf_stream_steps(const srf_stream*);           // engine steps run
+long long srf_stream_idle_blocks(const srf_stream*);     // input blocks the silence gate bypassed the engine for
 double srf_stream_step_audio_ms(const srf_stream*);      // audio duration advanced by one steady-state inference step
 double srf_stream_step_ms_p95(const srf_stream*);        // engine step wall time p95
 double srf_stream_step_ms_total(const srf_stream*);      // engine step wall time, summed since open

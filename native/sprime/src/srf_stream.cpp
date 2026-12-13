@@ -11,6 +11,7 @@
 #include <complex>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,30 @@ using namespace srf;
 namespace {
 
 long long now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// A block counts as silent when every sample stays below this floor (-100 dBFS).  A paused application feeds
+// exact zeros through its process tap; the floor also catches dither residue.
+constexpr float kSilenceFloor = 1e-5f;
+
+bool block_is_silent(const float* x, size_t n) {
+    for (size_t i = 0; i < n; ++i) if (std::fabs(x[i]) > kSilenceFloor) return false;
+    return true;
+}
+
+// Environment switch that is on unless it is set to "0".
+bool env_enabled(const char* name) {
+    const char* v = std::getenv(name);
+    return !v || std::strcmp(v, "0") != 0;
+}
+
+// Non-negative floating-point environment value, or the fallback when unset or malformed.
+double env_seconds(const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return fallback;
+    char* end = nullptr;
+    const double d = std::strtod(v, &end);
+    return (end && *end == '\0' && d >= 0) ? d : fallback;
+}
 
 struct StepStats {
     std::array<srf_step_profile, 256> times{};
@@ -114,11 +139,27 @@ struct srf_stream {
 #endif
 
     // diagnostics
-    std::atomic<long long> in_samples{0}, starved{0}, steps{0};
+    std::atomic<long long> in_samples{0}, starved{0}, steps{0}, idle_blocks{0};
     StepStats step_ms;                          // worker only
 
     int chunk = 0;                              // engine input block = kSamplesPerToken * S
     std::vector<std::complex<float>> balanced_est; // worker scratch for the emitted spectra
+
+    // Silence gating (worker only; S' and B, not SCNet).  After silence_drain silent blocks in a row the network
+    // is skipped and one zero block is published per input block, in step with the input clock, until audio returns.
+    // Idle does not idle the accelerator completely: one real step on silence every keepwarm_blocks keeps the GPU
+    // powered up and the context flushed.  Without it the first step after a long pause pays seconds of wake-up
+    // (measured 1.2 s after 12 s of silence on a Radeon Pro 5300M) and everything it produced misses its deadline.
+    bool gate_enabled = true;
+    int silence_drain = 1;                      // silent blocks to run through the engine before idling
+    int keepwarm_blocks = 10;                   // idle blocks between keep-warm steps (0 = never run while idle)
+    int silent_blocks = 0;
+    int idle_since_run = 0;
+    bool idle = false;
+    std::vector<float> silence;                 // worker scratch for the idle publish
+    bool trace = false;                         // SRF_STREAM_TRACE=1: one line per worker block
+    long long trace_it = 0;
+    long long trace_t0 = 0;
 
     ~srf_stream() {
 #if defined(__APPLE__)
@@ -232,6 +273,35 @@ struct srf_stream {
         output.push(planes, size_t(count - late), first + late);
     }
 
+    // 0 = run the engine on this block, 1 = bypass it and publish silence.  The drain first runs the silence
+    // through the engine, so the tail of the last audio is released and the context settles on nothing but
+    // silence; the keep-warm steps during idle keep it that way and hold the GPU at a powered state.
+    bool gate(const float* block) {
+#ifdef SRF_HAVE_SCNET
+        if (scnet) return false;
+#endif
+        if (!gate_enabled || !block_is_silent(block, size_t(2) * chunk)) {
+            silent_blocks = 0;
+            idle = false;
+            return false;
+        }
+        if (idle) {
+            if (keepwarm_blocks <= 0 || ++idle_since_run < keepwarm_blocks) return true;
+            idle_since_run = 0;
+            return false;
+        }
+        if (++silent_blocks <= silence_drain) return false;
+        idle = true;
+        idle_since_run = 0;
+        return true;
+    }
+
+    void publish_silence() {
+        if (silence.empty()) silence.assign(output_channels * size_t(chunk), 0.f);
+        publish(silence.data(), chunk);
+        idle_blocks.fetch_add(1, std::memory_order_relaxed);
+    }
+
     void process_block(const float* block) {
 #ifdef SRF_HAVE_SCNET
         if (scnet) {
@@ -270,7 +340,14 @@ struct srf_stream {
                 }
                 input.pull({block.data(), block.data() + chunk}, size_t(chunk), input_frame);
                 input_frame += chunk;
-                process_block(block.data());
+                const bool bypass = gate(block.data());
+                if (bypass) publish_silence(); else process_block(block.data());
+                if (trace) {
+                    std::fprintf(stderr, "it=%lld wall=%.3f in=%lld out=%lld played=%lld cap=%lld starved=%lld bypass=%d\n",
+                                 ++trace_it, (now_ns() - trace_t0) / 1e9, input_frame, output_frame,
+                                 played.load(std::memory_order_relaxed), captured.load(std::memory_order_relaxed),
+                                 starved.load(std::memory_order_relaxed), (int)bypass);
+                }
             }
         } catch (const std::exception& e) {
             publish_error(e.what());
@@ -309,6 +386,27 @@ static srf_stream* open_stream(const char* gguf_path, const StreamConfig& cfg,
         e->an = std::make_unique<StreamingAnalysis>(bank);
         e->sy = std::make_unique<StreamingSynthesis>(w.sb_up.data(), w.sb_f_center.data(), int(e->half_ms_sy));
         if (backend_name == "metal" || e->net->uses_vulkan()) e->warm_up(measured_p95);
+
+        // The silence gate first runs one full context of silence (attention window, analysis, lookahead) through the
+        // engine: that releases the tail of the last audio and leaves the engine holding nothing else, which is
+        // where skipping further steps stops changing the state.
+        e->gate_enabled = env_enabled("SRF_STREAM_SILENCE_GATE");
+        {
+            const char* tv = std::getenv("SRF_STREAM_TRACE");
+            e->trace = tv && *tv && std::strcmp(tv, "0") != 0;
+            e->trace_t0 = now_ns();
+        }
+        // The silence drain runs the engine on silence until the K/V rings (the last round_up(N,32) tokens) and
+        // the analysis/lookahead path hold nothing but silence: the tail of the last audio is released and the
+        // resumed step attends to the same all-silence context an un-gated engine would have.  About 2.6 s of
+        // full-rate stepping at the onset of a pause; shorter gaps never engage the gate at all.
+        const int ring_tokens = ((cfg.N + 31) / 32) * 32;
+        const int drain_tokens = std::max(ring_tokens, cfg.R + e->an->latency_tokens + cfg.A);
+        e->silence_drain = std::max(1, (drain_tokens + cfg.S - 1) / cfg.S);
+        // Keep-warm cadence, in blocks: one real step every ~2.4 s of idle (2.88 s of idle measured harmless,
+        // 11.8 s measured at 1.2 s of wake-up).  SRF_STREAM_SILENCE_KEEPWARM overrides the seconds (0 = off).
+        const double keepwarm_s = env_seconds("SRF_STREAM_SILENCE_KEEPWARM", 2.4);
+        e->keepwarm_blocks = keepwarm_s > 0 ? std::max(1, int(keepwarm_s * kSampleRate / e->chunk + 0.5)) : 0;
 
         // Auto delay covers the analysis/lookahead window and 150 ms of scheduling margin.  A step that runs longer
         // than (margin + 26.75) ms misses its playback deadline, and the GPUs of Intel Macs step close enough to the
@@ -544,7 +642,9 @@ int srf_stream_reset(srf_stream* e) {
     e->input_frame = e->output_frame = 0;
     e->captured = 0;
     e->played = -int64_t(e->delay);
-    e->in_samples = e->starved = e->steps = 0;
+    e->in_samples = e->starved = e->steps = e->idle_blocks = 0;
+    e->silent_blocks = 0;
+    e->idle = false;
     e->step_ms.clear();
     return 0;
 }
@@ -553,6 +653,7 @@ long long srf_stream_in_samples(const srf_stream* e) { return e ? e->in_samples.
 long long srf_stream_out_samples(const srf_stream* e) { return e ? e->played.load(std::memory_order_relaxed) + e->delay : -1; }
 long long srf_stream_starved(const srf_stream* e) { return e ? e->starved.load() : -1; }
 long long srf_stream_steps(const srf_stream* e) { return e ? e->steps.load() : -1; }
+long long srf_stream_idle_blocks(const srf_stream* e) { return e ? e->idle_blocks.load() : -1; }
 double srf_stream_step_audio_ms(const srf_stream* e) {
     if (!e) return 0;
 #ifdef SRF_HAVE_SCNET
