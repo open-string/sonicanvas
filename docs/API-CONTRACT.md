@@ -60,7 +60,7 @@ Windows `windows/control-rs/src/`（`lib.rs`、`native.rs`、`main.rs`）。
 | POST /api/system/default | | {hwId,scope}→核 system.setDefault |
 | GET /api/apps/icon?name= | | 核 app.icon→裸 image/png 二进制；**平台扩展：仅 macOS** 以 `{home}/icon-cache` 缓存图标位图 |
 | GET /api/apps | 是 | 核 core.processes 数组 |
-| GET /api/hardware | 是 | {available,version,started,ready,platform,active,error,sourceErrors,processId,rate:48,lateQuanta} |
+| GET /api/hardware | 是 | {available,version,started,ready,platform,active,error,sourceErrors,processId,rate:48,lateQuanta}；**平台扩展：仅 macOS**，核上报时另有 `separator:{presets:[string],default:string}`——presets 为本机实时可用的分离器档位（Intel Mac 只有 `eco`，Apple Silicon 为全部），default 为默认档 |
 | GET /api/diagnostics | | **平台扩展：仅 Windows** {hardware,native,hello,stderr,appTakeover:{cardUid,leases:[]}} |
 | POST /api/compatibility/probe | | **平台扩展：仅 Windows** 核 core.compatibility |
 | GET /api/system-audio | 是 | {"active":bool}（激活 profile 含 kind=system 节点） |
@@ -109,6 +109,7 @@ Node：{"id":"nd_<10hex>","type":"source|processor|output|soundcard","kind":"inp
  "params":{volume,muted,origin:"auto|manual",pinned,mono?,name,filterType?("gain|lowpass|highpass"),freq?,amp?,on?,file?,loop?,steps?[{on,note}x16],bpm?,division?,gate?,playing?,pluginParams?{id:num},pluginState?,inputGains?[num]},
  "ref":{id,name,...随 kind},"x":n,"y":n,"block"?:定义,"replacementBackup"?:obj}
  - ref 形状：input/device {id,name,uid?,platform?,endpointId?...}；soundcard 同+virtual:true；application {id:"app:<name>",name,muteOriginal?,platform?,pid?,executablePath?,processCreatedAt?}；system {id:"system",name:"系统声音"}；tone/seq/player {id:"tone|seq|player",name}；midi {id:"keyboard"|hwId,name,virtual?}；plugin {id:"<format>:<path>#<pluginId>",name,format,path,pluginId,vendor,version,notes?}；block {id:"block",name}
+ - 分离器（**平台扩展：仅 macOS**）：kind="separator"，inChannels=2，channels=8，`params.sepPreset` 取 `hardware.separator.presets` 之一。新建节点未指定时取 `hardware.separator.default`；节点上存着不在 presets 里的值时（存量图，或 API 直接写入），下发给核之前回退为 default，节点上存的值不改。
  - GUI 端口计算：source outPorts=物理通道||channels；soundcard 同(cardCh)；processor out=channels(recorder=0)；output out=0；inPorts：output/soundcard=物理||channels；processor=inChannels；source=0
 Edge：{"id":"ed_<10hex>","from":{"node","ch"},"to":{"node","ch"},"midi"?:bool,"muted"?:bool}
 BlockDef：{"id":"blk_<10hex>","name","nodes":[Node],"edges":[Edge],"createdAt":ms,"inputs":[{node,ch}],"outputs":[{node,ch}],"midiIns":[{node}]}
@@ -191,7 +192,7 @@ GET data 公共形状（键集两侧一致，值按平台真实能力）：
 - id 生成：prf_/nd_/ed_/blk_ + 10 位小写 hex；时间戳 Unix ms；exportedAt ISO-8601 带 7 位小数 Z。
 - 录音目录 `{home}/recordings`，文件名 `sonicanvas-yyyyMMdd-HHmmss-<8hex>.wav`。
 - AutoLife（ReconcileActivity，发现后）：激活（或唯一）profile 上 origin:auto 且未连线未 pinned 且不在 autoHidden 60s 窗的 input/device/soundcard/application 节点移除；正在发声应用/占用端点加入（selfNode 偏好控制自身进程）。**平台实现可降级**：Windows Rust 先实现"设备变化→增删 auto 节点"最小集，应用节点可选。
-- 核协议：音频核子进程（macOS `sc-audio`、Windows `sc-audio-win.exe`）`core` 子命令，stdin/stdout 各一行 JSON `{id,method,params}`→`{id,result|error}`；请求 30s 超时→杀进程重启；协议版本 1（core.hello 校验）。用到：core.hello/core.devices/core.processes/core.status/core.ambient/graph.set/app.icon/device.control/system.setDefault/record.start/record.stop/plugin.gui/plugin.retry/midi.list/midi.note/core.compatibility/core.shutdown。
+- 核协议：音频核子进程（macOS `sc-audio`、Windows `sc-audio-win.exe`）`core` 子命令，stdin/stdout 各一行 JSON `{id,method,params}`→`{id,result|error}`；请求 30s 超时→杀进程重启；协议版本 1（core.hello 校验）；macOS 核的 core.hello 结果另带 `separator:{presets,default}`（透传为 hardware.separator）。用到：core.hello/core.devices/core.processes/core.status/core.ambient/graph.set/app.icon/device.control/system.setDefault/record.start/record.stop/plugin.gui/plugin.retry/midi.list/midi.note/core.compatibility/core.shutdown。
 - **graph.set**：profile→核图 JSON 的编译语义（BindGraph/CompileGraph：节点含 kind/channels/params/ref/file/on/loop，recorder 带 inChannels，源节点带 product 信息；历史真源为 C# NativeAudio.cs，现以各平台实现为准——Windows `windows/control-rs/src/native.rs`、macOS Swift 侧）。启动/激活/每次节点或边变更后同步（应用全量图）。
 - 日志：`{home}/logs/daemon-*.log` 追加；POST /api/log 落 message。
 

@@ -36,6 +36,9 @@ public final class RoutingEngine {
     public private(set) var profileArray: [Profile] = []
     public private(set) var blockList: [BlockDef] = []   // Block 库,随 config 持久化(保持插入序)
     public var meta: [String: JSONValue] = [:]
+    /// 分离器节点的默认档位(spec 没指定时)。音频核上报本机默认档后由 AudioCore 改写:Intel Mac 上只有
+    /// eco 跟得上实时。存量节点记的档位不迁移,下发给核时再按可用档位回退(AudioCore.resolvedSepPreset)。
+    public var separatorDefaultPreset = "balanced"
     public var levels: JSONValue = .object([:])          // profileId -> {nodes:{nodeId:{in,out}}}(核回填)
     public let store: Store?
     var userHidden: [String: Int64] = [:]
@@ -405,7 +408,7 @@ public final class RoutingEngine {
     public func addNode(_ profileKey: String, _ spec: JSONValue) throws -> Node {
         lock.lock(); defer { lock.unlock() }
         let idx = try profileIndexOrThrow(profileKey)
-        let node = try createNode(spec)
+        let node = try createNode(spec, separatorDefault: separatorDefaultPreset)
         try assertNodeUnique(&profileArray[idx], node)
         profileArray[idx].nodes.append(node)
         profileArray[idx].updatedAt = nowMs()

@@ -1045,6 +1045,9 @@ final class CoreSession: @unchecked Sendable {
                 "rate": Int(rate),
                 "devices": deviceListFull(),
                 "defaults": ["input": Int(defaultDevice(true)), "output": Int(defaultDevice(false))],
+                // 分离器档位能力：presets = 本机实时可用的档位（下拉只列这些），default = 默认档
+                "separator": ["presets": SprimePreset.realtime.map { $0.rawValue },
+                              "default": SprimePreset.defaultPreset.rawValue],
             ])
         case "core.processes":
             // 进程表在核内查询（供 Node 调和 / GUI 轮询 —— 不必另起 sc-audio processes 子进程）
@@ -1380,9 +1383,10 @@ final class CoreSession: @unchecked Sendable {
                 // seqTargets/seqOuts 在全部节点解析完后回填（乐器实例可能声明在后面的节点里）
             }
             // 分离器节点：按「节点键#档位」取/建引擎（C 侧自带 worker 线程与延迟线），
-            // 固定延迟计入 PDC（extraLatency 不建 selfDelay 环 —— 引擎本身就是真延迟）
+            // 固定延迟计入 PDC（extraLatency 不建 selfDelay 环 —— 引擎本身就是真延迟）。
+            // 档位经 resolve 落到本机实时可用的档位（Intel Mac 只开放 eco；存量图里的 balanced 在那里是静音）
             if kind == "separator" {
-                let preset = SprimePreset(rawValue: (n["sep"] as? [String: Any])?["preset"] as? String ?? "") ?? .balanced
+                let preset = SprimePreset.resolve((n["sep"] as? [String: Any])?["preset"] as? String ?? "")
                 let eng = SprimeEngineCache.shared.acquire(nodeKey: key, preset: preset)
                 node.sepEngine = eng
             }
@@ -2191,12 +2195,15 @@ final class CoreSession: @unchecked Sendable {
                 "output": ["rms": m.outCount == 0 ? 0 : (outTotal / (n * Double(m.outCount))).squareRoot(), "ch": outCh],
             ]
         }
-        // 分离器诊断（撕裂读容忍）：starved = 延迟线欠载补零的采样数（非 0 = 供给不上）
+        // 分离器诊断（撕裂读容忍）：starved = 延迟线欠载补零的采样数（非 0 = 供给不上）；
+        // backend = 实际承接推理的后端（balanced 档在 Metal / 独显 Vulkan 间择优，见 separator.swift）；
+        // preset = 引擎实际运行的档位（节点请求的档位本机不开放时已回退，见 SprimePreset.resolve）
         var seps: [String: Any] = [:]
         for node in g.order where node.kind == "separator" {
             if let eng = node.sepEngine, eng.loadError == nil {
                 seps[node.key] = ["steps": eng.stepsRun, "starved": eng.starved,
-                                  "stepMsP95": eng.stepMsP95, "delayFrames": eng.delayFrames]
+                                  "stepMsP95": eng.stepMsP95, "delayFrames": eng.delayFrames,
+                                  "backend": eng.backend, "preset": eng.preset.rawValue]
             }
         }
         if !seps.isEmpty { devs["_seps"] = seps }

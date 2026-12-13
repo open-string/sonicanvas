@@ -237,6 +237,10 @@ open class AudioCore {
     public internal(set) var defaults: JSONValue?
     public internal(set) var coreVersion: JSONValue?
     public var corePid: Int?
+    /// 核上报的分离器档位能力（core.hello 的 separator）：presets = 本机实时可用的档位，default = 默认档。
+    /// 旧核 / Windows 核 / 测试桩不上报，此时为空 = 不限制。
+    public internal(set) var separatorPresets: [String] = []
+    public internal(set) var separatorDefault: String?
     var appListAt: Int64 = 0
     var coreStartAt: Int64 = 0
     var rapidCrashes = 0
@@ -313,6 +317,11 @@ open class AudioCore {
         defaults = hello["defaults"]
         corePid = hello["pid"]?.intValue
         coreVersion = hello["version"]
+        let separator = hello["separator"]
+        separatorPresets = separator?["presets"]?.arrayValue?.compactMap { $0.stringValue } ?? []
+        separatorDefault = separator?["default"]?.stringValue
+        // 新加的分离器节点落在核报的默认档上（Intel Mac 只有 eco 跟得上实时）
+        if let d = separatorDefault, SEPARATOR_PRESETS.contains(d) { engine.separatorDefaultPreset = d }
         ready = true
         if !wired {
             wired = true
@@ -1027,7 +1036,7 @@ open class AudioCore {
                 core["kind"] = .string("recorder")
             } else if node.kind == "separator" {
                 core["kind"] = .string("separator")
-                core["sep"] = .obj([("preset", .string(node.params.sepPreset ?? "balanced"))])
+                core["sep"] = .obj([("preset", .string(resolvedSepPreset(node.params.sepPreset)))])
             } else if node.kind == "soundcard" {
                 core["kind"] = .string("soundcard")
                 core["source"] = .string(node.id)
@@ -1068,7 +1077,7 @@ open class AudioCore {
         result.needSources = needSources
         result.needOutputs = needOutputs
         // 分离器 lowlat 档 → 图级低延迟模式（音频核把源 ring 水位 100→50ms 并一次性排水）
-        if allNodes.contains(where: { $0.kind == "separator" && ($0.params.sepPreset ?? "balanced") == "lowlat" }) {
+        if allNodes.contains(where: { $0.kind == "separator" && resolvedSepPreset($0.params.sepPreset) == "lowlat" }) {
             result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi)), ("lowLatency", .bool(true))])
         } else {
             result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi))])
@@ -1541,7 +1550,18 @@ open class AudioCore {
         st["coreaudioDevices"] = .array(devs)
         st["captures"] = .array(captures)
         st["players"] = .array(players)
+        if !separatorPresets.isEmpty {
+            st["separator"] = .object(["presets": .array(separatorPresets.map { .string($0) }),
+                                       "default": separatorDefault.map { .string($0) } ?? .null])
+        }
         return .object(st)
+    }
+
+    /// 分离器节点下发给核的档位。核只开放部分档位的机器（Intel Mac 仅 eco）上，其余档位回退到核的默认档：
+    /// 节点自己记的档位不动，换台机器仍按原档位跑。
+    public func resolvedSepPreset(_ preset: String?) -> String {
+        let asked = preset ?? engine.separatorDefaultPreset
+        return separatorPresets.isEmpty || separatorPresets.contains(asked) ? asked : (separatorDefault ?? asked)
     }
 
     public func stop() {

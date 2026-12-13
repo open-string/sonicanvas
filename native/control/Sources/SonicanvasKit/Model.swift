@@ -247,7 +247,9 @@ func roundedInt(_ v: JSONValue?) -> Int? {
 }
 
 /// 节点工厂 —— spec 为 REST/导入来的动态 JSON(与 model.js createNode(spec) 一致)。
-public func createNode(_ spec: JSONValue) throws -> Node {
+/// separatorDefault:分离器节点没指定档位时用的默认档(引擎的 separatorDefaultPreset;音频核上报本机
+/// 默认档后 Intel Mac 上是 eco —— 那里只有它跟得上实时)。
+public func createNode(_ spec: JSONValue, separatorDefault: String = "balanced") throws -> Node {
     guard let kind = spec["kind"]?.stringValue else {
         throw ModelError("node kind must be one of \(NODE_KINDS.joined(separator: ", "))")
     }
@@ -448,8 +450,9 @@ public func createNode(_ spec: JSONValue) throws -> Node {
         params.freq = clamp(spec["freq"]?.asDoubleLoose ?? 1000, 20, 20000)
     }
     if kind == "separator" {
-        let v = spec["sepPreset"]?.stringValue ?? spec["preset"]?.stringValue ?? "balanced"
-        params.sepPreset = SEPARATOR_PRESETS.contains(v) ? v : "balanced"
+        let fallback = SEPARATOR_PRESETS.contains(separatorDefault) ? separatorDefault : "balanced"
+        let v = spec["sepPreset"]?.stringValue ?? spec["preset"]?.stringValue ?? fallback
+        params.sepPreset = SEPARATOR_PRESETS.contains(v) ? v : fallback
     }
     if kind == "tone" {
         params.freq = clamp(spec["freq"]?.asDoubleLoose ?? 440, 20, 20000)

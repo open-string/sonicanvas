@@ -310,10 +310,18 @@ static srf_stream* open_stream(const char* gguf_path, const StreamConfig& cfg,
         e->sy = std::make_unique<StreamingSynthesis>(w.sb_up.data(), w.sb_f_center.data(), int(e->half_ms_sy));
         if (backend_name == "metal" || e->net->uses_vulkan()) e->warm_up(measured_p95);
 
-        // Auto delay covers the analysis/lookahead window and 150 ms of scheduling margin.
+        // Auto delay covers the analysis/lookahead window and 150 ms of scheduling margin.  A step that runs longer
+        // than (margin + 26.75) ms misses its playback deadline, and the GPUs of Intel Macs step close enough to the
+        // budget that the historical margin starved there (Power Saving tier: 17-18% of a minute zero-filled under
+        // desktop load), so those builds carry 100 ms more.
         if (delay_ms <= 0) {
             const int d = e->an->latency_tokens;
-            delay_ms = int((d + cfg.A) * 40 + 26.75 + cfg.S * 40 + 150.0 + extra_margin_ms + 0.999);
+#if defined(__APPLE__) && defined(__x86_64__)
+            const int scheduling_reserve_ms = 100;
+#else
+            const int scheduling_reserve_ms = 0;
+#endif
+            delay_ms = int((d + cfg.A) * 40 + 26.75 + cfg.S * 40 + 150.0 + scheduling_reserve_ms + extra_margin_ms + 0.999);
         }
         e->delay = int(int64_t(delay_ms) * kSampleRate / 1000);
         e->input.allocate(size_t(e->chunk) * 6 + 16384);

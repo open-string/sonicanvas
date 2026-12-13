@@ -47,6 +47,7 @@ srf_stream* srf_stream_open_sprime_balanced_on(const char* gguf_path, const char
 //   SRF_TIER_LOW_LATENCY   S/A/R = 2/1/7, 337 ms: S' Balanced, the heaviest
 //   SRF_TIER_STANDARD      S/A/R = 4/1/7, 417 ms: about half the work
 //   SRF_TIER_POWER_SAVING  S/A/R = 6/1/9, 577 ms on Metal (497 ms elsewhere): the least work
+// Each figure includes 150 ms of scheduling margin, plus the 100 ms reserve of Intel Mac builds (srf_stream.cpp).
 // backend: as for srf_stream_open_sprime_balanced_on, or NULL for the platform's default.
 enum { SRF_TIER_POWER_SAVING = 0, SRF_TIER_STANDARD = 1, SRF_TIER_LOW_LATENCY = 2 };
 srf_stream* srf_stream_open_sprime_tier(const char* gguf_path, int tier, const char* backend, char* err, size_t err_len);
