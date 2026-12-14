@@ -2,9 +2,7 @@ import Foundation
 import SonicanvasKit
 
 // dsp:真实 Swift 核(sc-audio graph-selftest)的 DSP 语义验证。
-// 无 bin/sc-audio 时跳过(记 skip)。
-
-var dspSkips = 0
+// 无 bin/sc-audio / 无权重时跳过(TestFailure 消息以 "SKIP:" 开头,runner 记 skip 不算失败)。
 
 func dspRun(_ graph: JSONValue) throws -> JSONValue {
     let helper = candidateAppRoots().first { fileExists($0 + "/bin/sc-audio") }.map { $0 + "/bin/sc-audio" }
