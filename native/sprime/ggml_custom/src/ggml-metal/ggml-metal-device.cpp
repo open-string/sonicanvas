@@ -930,6 +930,24 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_acc(ggml_
     return res;
 }
 
+// Tiled mat-mat pipeline for devices without simdgroup matrix support (see kernel_mul_mm_tiled).
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_tiled(ggml_metal_library_t lib, const ggml_tensor * op) {
+    char name[256];
+    snprintf(name, sizeof name, "kernel_mul_mm_tiled_%s_%s", ggml_type_name(op->src[0]->type), ggml_type_name(op->src[1]->type));
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    res.nr0 = 128;
+    res.nr1 = 64;
+    res.smem = (128 * 32 + 32 * 64) * sizeof(float);  // sa + sb panels
+    res.nsg = 8;                                      // 256 threads / 32
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);

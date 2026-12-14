@@ -1804,8 +1804,15 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor * 
                                                                length:size
                                                               options:MTLResourceStorageModeShared
                                                           deallocator:nil];
-
-        GGML_ASSERT(buf_src);
+        if (!buf_src) {
+            // newBufferWithBytesNoCopy demands page-aligned mapped memory and can fail transiently (e.g. under
+            // memory pressure).  Copy through a staging buffer instead of aborting the host process.
+            GGML_LOG_WARN("%s: newBufferWithBytesNoCopy failed for %zu bytes, falling back to a staging copy\n", __func__, size);
+            buf_src = [buf->dev->mtl_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+            GGML_ASSERT(buf_src);
+            memcpy(buf_src.contents, data_ptr, size);
+            [buf_src didModifyRange:NSMakeRange(0, size)];
+        }
 
         // dst
         struct ggml_metal_buffer_id bid_dst = ggml_metal_buffer_get_id(buf, tensor);
@@ -1861,8 +1868,12 @@ void ggml_metal_buffer_get_tensor(ggml_metal_buffer_t buf, const struct ggml_ten
                                                                length:size
                                                               options:MTLResourceStorageModeShared
                                                           deallocator:nil];
-
-        GGML_ASSERT(buf_dst);
+        if (!buf_dst) {
+            // same fallback as set_tensor: stage through an owned buffer instead of aborting
+            GGML_LOG_WARN("%s: newBufferWithBytesNoCopy failed for %zu bytes, falling back to a staging copy\n", __func__, size);
+            buf_dst = [buf->dev->mtl_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+            GGML_ASSERT(buf_dst);
+        }
 
         id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
 
@@ -1880,6 +1891,10 @@ void ggml_metal_buffer_get_tensor(ggml_metal_buffer_t buf, const struct ggml_ten
 
         [cmd_buf commit];
         [cmd_buf waitUntilCompleted];
+
+        if (buf_dst.contents != data) {
+            memcpy(data, buf_dst.contents, size);
+        }
     }
 }
 

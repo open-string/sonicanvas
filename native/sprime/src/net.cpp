@@ -465,6 +465,11 @@ void SubRoFormerNet::Impl::init(const std::string& gguf, const StreamConfig& c, 
 #endif
     // SRF_NET_STD_OPS=1 forces the standard-op path on CPU / Metal too (verification of that path against the fused ops)
     std_ops = (!is_metal && !ggml_backend_is_cpu(backend)) || env_int("SRF_NET_STD_OPS", 0) != 0;
+#if defined(SRF_HAVE_METAL)
+    // The fused kernels are validated on Apple GPUs only; other Metal devices (AMD on Intel
+    // Macs) answer with invalid or non-deterministic audio, so compose from standard ops there.
+    if (is_metal && !ggml_backend_metal_supports_family(backend, 7)) std_ops = true;
+#endif
     // im2col output type: F16 on Metal (the depthwise / patch GEMMs then take the fast f16-activation mul_mm path;
     // mul_mm stages f32 activations through half internally anyway, so the numbers do not change).  The elementwise
     // ops after those GEMMs are f32 (ggml_metal_op_bin only accepts f32 operands).  The standard-op path stays F32.

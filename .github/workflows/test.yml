@@ -29,6 +29,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true # 分离器 DSP 用例要实跑引擎：*.gguf 权重走 git-lfs（缺权重时用例按 SKIP 约定跳过）
 
       - name: Build native core（un-skip Swift DSP 用例）
         run: npm run build:native

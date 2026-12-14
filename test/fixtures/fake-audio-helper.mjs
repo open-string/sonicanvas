@@ -102,9 +102,13 @@ async function runFakeCore() {
     const { id, method } = req;
     const params = req.params || {};
     switch (method) {
-      case 'core.hello':
-        respond(id, { pid: process.pid, version: 3, rate: 48000, devices: DEVICES, defaults: { input: 50, output: 51 } });
+      case 'core.hello': {
+        // $FAKE_SEPARATOR_PRESETS=eco[,…] → 带分离器档位能力（真核在 Intel Mac 上只开放 eco；首项为默认档；不设 = 不上报）
+        const sep = (process.env.FAKE_SEPARATOR_PRESETS || '').split(',').filter(Boolean);
+        respond(id, { pid: process.pid, version: 3, rate: 48000, devices: DEVICES, defaults: { input: 50, output: 51 },
+          ...(sep.length ? { separator: { presets: sep, default: sep[0] } } : {}) });
         break;
+      }
       case 'core.processes':
         respond(id, { processes: PROCESSES });
         break;

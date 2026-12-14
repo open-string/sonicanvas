@@ -11275,6 +11275,114 @@ constant short FC_mul_mm_ne13  [[function_constant(FC_MUL_MM + 3)]];
 constant short FC_mul_mm_r2    [[function_constant(FC_MUL_MM + 4)]];
 constant short FC_mul_mm_r3    [[function_constant(FC_MUL_MM + 5)]];
 
+// ---------------------------------------------------------------------------------------
+// Tiled mat-mat for devices without simdgroup matrix support (AMD GPUs, older Apple GPUs).
+// 64x64 output tile per threadgroup; K staged in 32-wide threadgroup panels; each thread
+// accumulates a 4x4 register tile.  The network's activations can exceed the fp16 range,
+// so the panels and accumulators are f32 regardless of the operand types.
+// ---------------------------------------------------------------------------------------
+
+template<typename T0, typename T1>
+kernel void kernel_mul_mm_tiled(
+        constant ggml_metal_kargs_mul_mm & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiitg[[thread_index_in_threadgroup]]) {
+    constexpr int TROW = 128;    // output rows per threadgroup
+    constexpr int TCOL = 64;     // output cols per threadgroup
+    constexpr int TSTK = 32;     // K staged per panel
+    constexpr int NT   = 256;    // threads per threadgroup
+    constexpr int TR   = 8;      // register tile rows
+    constexpr int TC   = 4;      // register tile cols
+
+    const int im  = (int)tgpig.z;
+    const int i12 = im % args.ne12;
+    const int i13 = im / args.ne12;
+
+    const uint64_t off0 = (uint64_t)(i12/args.r2)*args.nb02 + (uint64_t)(i13/args.r3)*args.nb03;
+    const uint64_t off1 = (uint64_t)i12*args.nb12 + (uint64_t)i13*args.nb13;
+
+    const size_t s01 = args.nb01 / sizeof(T0);
+    const size_t s11 = args.nb11 / sizeof(T1);
+
+    device const T0 * w = (device const T0 *) (src0 + off0);
+    device const T1 * x = (device const T1 *) (src1 + off1);
+
+    threadgroup float * sa = (threadgroup float *) shmem;         // [TROW][TSTK]
+    threadgroup float * sb = sa + TROW*TSTK;                      // [TSTK][TCOL]
+
+    const int r0 = (int)tgpig.y * TROW;
+    const int c0 = (int)tgpig.x * TCOL;
+
+    const int tr = tiitg / 16;    // 0..15, register tile row block
+    const int tc = tiitg % 16;    // 0..15, register tile col block
+
+    float4 acc[TR] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+
+    for (int kbase = 0; kbase < args.ne00; kbase += TSTK) {
+        // stage weights in 4-wide groups (consecutive stores; avoid threadgroup float4 stores,
+        // which the AMD SC compiler miscompiles)
+        for (int i = 0; i < TROW*TSTK/(NT*4); ++i) {
+            const int g   = tiitg + i*NT;
+            const int row = g / (TSTK/4);
+            const int k4g = g % (TSTK/4);
+            const int k   = k4g*4;
+            const int rr  = r0 + row;
+            threadgroup float * dstp = sa + row*TSTK + k;
+            for (int j = 0; j < 4; ++j) {
+                dstp[j] = (rr < args.ne0 && kbase + k + j < args.ne00)
+                        ? float(w[(size_t)rr*s01 + (kbase + k + j)]) : 0.f;
+            }
+        }
+        // stage activations column-first so a wave touches contiguous src1 memory
+        for (int i = 0; i < TSTK*TCOL/(NT*4); ++i) {
+            const int g   = tiitg + i*NT;
+            const int c   = g / (TSTK/4);
+            const int k4g = g % (TSTK/4);
+            const int k   = k4g*4;
+            for (int j = 0; j < 4; ++j) {
+                sb[(k + j)*TCOL + c] = (c0 + c < args.ne1 && kbase + k + j < args.ne00)
+                        ? float(x[(size_t)(c0 + c)*s11 + (kbase + k + j)]) : 0.f;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        threadgroup const float4 * av = (threadgroup const float4 *) (sa + (tr*TR)*TSTK);
+        threadgroup const float4 * b  = (threadgroup const float4 *) (sb + tc*TC);
+        for (int k4 = 0; k4 < TSTK/4; ++k4) {
+            const float4 b0 = b[(k4*4 + 0)*(TCOL/4)];
+            const float4 b1 = b[(k4*4 + 1)*(TCOL/4)];
+            const float4 b2 = b[(k4*4 + 2)*(TCOL/4)];
+            const float4 b3 = b[(k4*4 + 3)*(TCOL/4)];
+            for (int r = 0; r < TR; ++r) {
+                const float4 wv = av[r*(TSTK/4) + k4];
+                acc[r] += wv.x*b0 + wv.y*b1 + wv.z*b2 + wv.w*b3;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    for (int r = 0; r < TR; ++r) {
+        const int row = r0 + tr*TR + r;
+        if (row >= args.ne0) continue;
+        device float * out = (device float *) dst + (size_t)im*args.ne0*args.ne1 + (size_t)row + (size_t)(c0 + tc*TC)*args.ne0;
+        const float4 v = acc[r];
+        if (c0 + tc*TC + 0 < args.ne1) out[0]                 = v.x;
+        if (c0 + tc*TC + 1 < args.ne1) out[args.ne0]          = v.y;
+        if (c0 + tc*TC + 2 < args.ne1) out[2*(size_t)args.ne0] = v.z;
+        if (c0 + tc*TC + 3 < args.ne1) out[3*(size_t)args.ne0] = v.w;
+    }
+}
+
+typedef decltype(kernel_mul_mm_tiled<half, float>) mul_mm_tiled_t;
+template [[host_name("kernel_mul_mm_tiled_f16_f32")]] kernel mul_mm_tiled_t kernel_mul_mm_tiled<half,  float>;
+template [[host_name("kernel_mul_mm_tiled_f32_f32")]] kernel mul_mm_tiled_t kernel_mul_mm_tiled<float, float>;
+template [[host_name("kernel_mul_mm_tiled_f16_f16")]] kernel mul_mm_tiled_t kernel_mul_mm_tiled<half,  half>;
+template [[host_name("kernel_mul_mm_tiled_f32_f16")]] kernel mul_mm_tiled_t kernel_mul_mm_tiled<float, half>;
+
 // each block_q contains 16*nl weights
 #ifdef GGML_METAL_HAS_TENSOR
 template<

@@ -453,7 +453,8 @@ const inPorts = (n) => (n.type === 'output' ? (physCh('out', n.ref?.id) || n.cha
 const outPorts = (n) => (n.type === 'source' ? (n.kind === 'application' ? appOutCh(n) : (physCh('in', n.ref?.id) || n.channels)) : n.type === 'soundcard' ? (cardCh(n) || n.channels) : n.type === 'processor' ? (n.kind === 'recorder' ? 0 : n.channels) : 0);
 /** 服务端落库的默认节点名（src/core/model.js KIND_LABEL，中文硬编码）→ 按当前语言显示。
  *  命中表内默认值 = 未改过名 → 用本地化 kindLabel；用户 rename 后不再命中，原样显示。 */
-/** 分离器档位元数据：[SDR(20首), 节点延迟线 ms, M6 独占 RTF] —— 面板指标行与 i18n 短标签配对。 */
+/** 分离器档位元数据：[SDR(20首), 节点延迟线 ms, M6 独占 RTF] —— 面板指标行与 i18n 短标签配对。
+ *  与 native/separator.swift 的档位注释同源（Apple Silicon 口径）。 */
 const SEP_PRESET_META = {
   'balanced': [8.01, 337, 0.16],
   'lowlat': [7.89, 207, 0.38],
@@ -463,6 +464,24 @@ const SEP_PRESET_META = {
   'b-quality': [8.94, 457, 0.28],
   'b-hiq': [9.01, 577, 0.16],
   'scnet': [7.86, 1157, 0.2],
+};
+/** Intel Mac（GPU 无 simdgroup matrix）：核只开放 eco 一档；延迟多 100ms 调度储备，RTF 为 i7-9750H + 5300M
+ *  在桌面负载下的实测（随负载浮动）。核上报的档位少于全量时查这张表。 */
+const SEP_PRESET_META_INTEL = { 'eco': [8.16, 597, '0.7–0.9'] };
+/** 核开放的档位（GET /api/hardware 的 separator.presets；核没报 = 全部）与默认档。 */
+const sepOffered = () => {
+  const offered = state.hardware?.separator?.presets;
+  return offered?.length ? offered.filter((v) => SEP_PRESET_META[v]) : Object.keys(SEP_PRESET_META);
+};
+const sepDefault = () => {
+  const offered = sepOffered();
+  const d = state.hardware?.separator?.default;
+  return offered.includes(d) ? d : offered[0];
+};
+/** 节点实际生效的档位：节点记的档位本机没开放（如 Intel Mac 上存量图里的 balanced）时，核按默认档跑。 */
+const sepShown = (n) => {
+  const offered = sepOffered();
+  return offered.includes(n.params?.sepPreset) ? n.params.sepPreset : sepDefault();
 };
 const SERVER_DEFAULT_NAMES = {
   '信号发生器': 'tone', '播放器': 'player', '音序器': 'seq', '混音器': 'mixer',
@@ -1734,12 +1753,15 @@ function procNodeHtml(n) {
   } else if (n.kind === 'separator') {
     // 分离器：档位选择 + 选中档指标（SDR/延迟/RTF）+ 输出说明（4 单声道 stem 端口）。
     // 选项标签保持短（长标注会把节点卡撑爆）；指标随选中档动态显示在下方一行。
-    const preset = n.params.sepPreset || 'balanced';
-    const meta = SEP_PRESET_META[preset] || SEP_PRESET_META.balanced;
+    // 下拉只列本机开放的档位（Intel Mac 仅 eco）；节点记的档位没开放时按默认档显示与运行。
+    const offered = sepOffered();
+    const preset = sepShown(n);
+    const table = offered.length < Object.keys(SEP_PRESET_META).length ? SEP_PRESET_META_INTEL : SEP_PRESET_META;
+    const meta = table[preset] || SEP_PRESET_META[preset] || SEP_PRESET_META.eco;
     body = `
       <div class="filter-row">
         <select data-action="sep-preset" data-node="${n.id}" aria-label="${t('sep.preset')}">
-${Object.keys(SEP_PRESET_META).map((v) => `          <option value="${v}" ${preset === v ? 'selected' : ''}>${t('sep.preset.' + v)}</option>`).join('\n')}
+${offered.map((v) => `          <option value="${v}" ${preset === v ? 'selected' : ''}>${t('sep.preset.' + v)}</option>`).join('\n')}
         </select>
       </div>
       <div class="sep-meta"><span class="hint">${t('sep.metrics', { sdr: meta[0], ms: meta[1], rtf: meta[2] })}</span></div>
@@ -4705,6 +4727,8 @@ const ACTIONS = {
       const spot = placeVisible(p, 390, 36 + (idx % 3) * 210);
       const spec = { kind: el.dataset.kind, pinned: true, x: spot.x, y: spot.y };
       if (spec.kind === 'filter') spec.filterType = 'lowpass';
+      // 分离器：档位落本机默认档（Intel Mac 仅 eco）。显式带上，节点记下的就是实际在跑的档位。
+      if (spec.kind === 'separator') spec.sepPreset = sepDefault();
       const node = await api('POST', `/api/profiles/${p.id}/nodes`, spec);
       await ensureActive(p);
       toast(t('toast.addPlugin', { name: kindLabel(spec.kind) }));

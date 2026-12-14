@@ -360,6 +360,44 @@ func registerApiTests() {
         try ok(hw["available"]?.boolValue == true)
         try eq(hw["coreaudioDevices"]?.arrayValue?.count, 5)
     }
+
+    it("api: 分离器档位 — 核只开放部分档位(Intel Mac 仅 eco)：hardware 暴露、新节点默认、下发回退") {
+        let home = tempHome("sc-api-")
+        setenv("FAKE_SEPARATOR_PRESETS", "eco", 1)
+        defer { unsetenv("FAKE_SEPARATOR_PRESETS") }
+        let (daemon, http) = try startTestDaemon(home: home)
+        defer { daemon.shutdown() }
+        let hw = try http.api("GET", "/api/hardware")
+        try eq(hw["separator"]?["presets"]?.arrayValue?.map { $0.stringValue ?? "" }, ["eco"])
+        try eq(hw["separator"]?["default"]?.stringValue, "eco")
+        let p = try http.api("POST", "/api/profiles", body: ["name": "SEP", "active": true])
+        let pid = p["id"]!.stringValue!
+        // 没指定档位 → 落核报的默认档
+        let n1 = try http.api("POST", "/api/profiles/\(pid)/nodes", body: ["kind": "separator"])
+        try eq(n1["params"]?["sepPreset"]?.stringValue, "eco")
+        // 显式指定的档位原样保存(换台机器仍按原档位跑),只在下发给核时回退
+        let n2 = try http.api("POST", "/api/profiles/\(pid)/nodes", body: ["kind": "separator", "sepPreset": "balanced"])
+        try eq(n2["params"]?["sepPreset"]?.stringValue, "balanced")
+        let core = daemon.hardware
+        try eq(core?.resolvedSepPreset("balanced"), "eco")
+        try eq(core?.resolvedSepPreset("lowlat"), "eco")
+        try eq(core?.resolvedSepPreset("eco"), "eco")
+        try eq(core?.resolvedSepPreset(nil), "eco")
+    }
+
+    it("api: 分离器档位 — 核不上报(旧核/Windows)时不限制,默认 balanced") {
+        let home = tempHome("sc-api-")
+        let (daemon, http) = try startTestDaemon(home: home)
+        defer { daemon.shutdown() }
+        let hw = try http.api("GET", "/api/hardware")
+        try ok(hw["separator"] == nil, "不上报 separator")
+        let p = try http.api("POST", "/api/profiles", body: ["name": "SEP", "active": true])
+        let n = try http.api("POST", "/api/profiles/\(p["id"]!.stringValue!)/nodes", body: ["kind": "separator"])
+        try eq(n["params"]?["sepPreset"]?.stringValue, "balanced")
+        let core = daemon.hardware
+        try eq(core?.resolvedSepPreset("lowlat"), "lowlat")
+        try eq(core?.resolvedSepPreset(nil), "balanced")
+    }
 }
 
 var didTouchProfile = false

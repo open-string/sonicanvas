@@ -140,7 +140,9 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
     res->d_queue = dispatch_queue_create("ggml-metal", DISPATCH_QUEUE_CONCURRENT);
 
     res->use_fusion      = getenv("GGML_METAL_FUSION_DISABLE") == nil;
-    res->use_concurrency = getenv("GGML_METAL_CONCURRENCY_DISABLE") == nil;
+    // Multi-command-buffer encoding races on non-Apple GPUs (sparse output corruption on AMD),
+    // so keep it only for the Apple SoCs it was validated on.  GGML_METAL_CONCURRENCY_DISABLE still forces it off.
+    res->use_concurrency = getenv("GGML_METAL_CONCURRENCY_DISABLE") == nil && props_dev->supports_gpu_family_apple7;
 
     {
         const char * val = getenv("GGML_METAL_GRAPH_DEBUG");

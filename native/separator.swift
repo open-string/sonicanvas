@@ -9,6 +9,7 @@
 // → 逐级向上的 models/ 与 native/models/（源码树 bin/sc-audio）。
 import Foundation
 import CSprime
+import Metal
 
 /// 引擎档位 = 模型 × 流式配置（原生 ggml 引擎 20 首 MUSDB 同口径 SDR；delayMs = 节点延迟线深度；
 /// RTF 为 M6 独占实测，步时争抢时虚高）。S' = 29M 蒸馏学生（f16 GGUF 58MB）：v2（paper-recipe
@@ -61,8 +62,26 @@ enum SprimePreset: String, CaseIterable {
         default: return 62
         }
     }
-    /// 0 = C 侧 auto（引擎最坏延迟 + 150ms 余量）
+    /// 0 = C 侧 auto（引擎最坏延迟 + 150ms 余量；Intel Mac 构建另加 100ms 调度储备）
     var delayMs: Int32 { self == .lowlat ? 207 : 0 }
+
+    /// 本机实时可用的档位，按下拉展示顺序，首项即默认档。引擎在 Apple7 及以上的 Metal 设备（Apple Silicon）
+    /// 上走融合算子 + simdgroup matrix，全部档位都跟得上实时；Intel Mac 的 AMD / Intel GPU 没有 simdgroup
+    /// matrix，走标准算子 + tiled GEMM，只有最省算力的 eco 档跟得上（i7-9750H + 5300M：240ms 步长，步时 p95
+    /// 170–245ms，随桌面负载浮动）。其余档在那里晚于播放时限的块整段丢弃，输出基本是静音，所以不开放。
+    /// 平台差异与实测见 docs/separator-platforms.zh.md。
+    static let realtime: [SprimePreset] =
+        MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true ? SprimePreset.allCases : [.eco]
+
+    /// 默认档 = 本机实时可用档位的首项。
+    static var defaultPreset: SprimePreset { realtime[0] }
+
+    /// 节点请求的档位落到本机实际能用的档位：不可用（或无法识别）时回退到默认档——存量图里存着别的
+    /// 档位也得能出声。
+    static func resolve(_ raw: String) -> SprimePreset {
+        let asked = SprimePreset(rawValue: raw) ?? defaultPreset
+        return realtime.contains(asked) ? asked : defaultPreset
+    }
 }
 
 /// 一个运行中的分离引擎（一个节点键 + 档位对应一个实例，跨 mix.set 复用）。
@@ -71,6 +90,8 @@ final class SprimeSeparator {
     private let lock = UnfairLock()
     let preset: SprimePreset
     private(set) var loadError: String?
+    /// 实际承接推理的引擎后端（"metal" | "dev:Vulkan0"；仅 balanced 档会择优，其余档固定 "metal"）；meters 上报用。
+    private(set) var backend = "metal"
     /// 节点引入的固定延迟（采样数，48kHz）——计入 PDC。
     let delayFrames: Int
     /// RT 线程暂存：deinterleave 输入 / 引擎平面输出（块长超限一次性增长）。
@@ -90,8 +111,10 @@ final class SprimeSeparator {
         switch preset {
         case .scnet:      // plain SCNet CPU 引擎（Separatit Lightweight 档）
             h = srf_stream_open_scnet(gguf, 0, &err, err.count)
-        case .balanced:   // = Separatit S′ v2 Low Latency 档：Metal 加速布局（TimeMix 融合、缓存旋转等）
-            h = srf_stream_open_sprime_tier(gguf, Int32(SRF_TIER_LOW_LATENCY), "metal", &err, err.count)
+        case .balanced:   // = Separatit S′ v2 Low Latency 档：Metal 加速布局 + Separatit 的后端择优探针
+            let picked = SprimeSeparator.openSprimeTierBestBackend(gguf, Int32(SRF_TIER_LOW_LATENCY), &err)
+            h = picked.handle
+            backend = picked.backend
         case .bHiq:       // = Separatit Original Base 配置（S6/A2/R8@93ms）：同一加速布局
             h = srf_stream_open_original_base(gguf, "metal", &err, err.count)
         default:          // 其余档位沿用参考路径（与研究侧 CLI 同配置逐位一致）
@@ -174,6 +197,43 @@ final class SprimeSeparator {
     var starved: Int64 { handle.map { srf_stream_starved($0) } ?? -1 }
     var stepMsP95: Double { handle.map { srf_stream_step_ms_p95($0) } ?? -1 }
     var stepsRun: Int64 { handle.map { srf_stream_steps($0) } ?? -1 }
+
+    /// S′ 档位的后端择优（同步自 Separatit app/SeparationEngine.swift）：平台默认后端（Metal）与独显
+    /// Vulkan 设备（dev:Vulkan0）各打开一次，走引擎自带的校准运行 —— 预热 + 12 步计时，NaN / 静音
+    /// 输出直接判打开失败 —— 保留步时 p95 更小者。Apple Silicon 上 Metal 胜出；Vulkan 候选只在带
+    /// SRF_USE_VULKAN 的构建且系统装有 MoltenVK ICD 时存在（官方构建仅 Metal：打开即失败、自动跳过）。
+    /// 全部失败时 err 留首个候选的失败原因：排障要看的是 Metal 为什么起不来，而不是"没有 Vulkan0"。
+    static func openSprimeTierBestBackend(_ gguf: String, _ tier: Int32, _ err: inout [CChar]) -> (handle: OpaquePointer?, backend: String) {
+        var handle: OpaquePointer?
+        var bestMs = Double.infinity
+        var bestName = "metal"
+        var firstFailure: [CChar]?
+        for name in [nil, "dev:Vulkan0"] as [String?] {
+            var measured = 0.0
+            let probe: OpaquePointer?
+            if let name {
+                probe = name.withCString {
+                    srf_stream_open_sprime_profiled(gguf, tier, $0, &measured, &err, err.count)
+                }
+            } else {
+                probe = srf_stream_open_sprime_profiled(gguf, tier, nil, &measured, &err, err.count)
+            }
+            guard let probe = probe else {
+                if firstFailure == nil { firstFailure = err }
+                continue
+            }
+            if measured < bestMs {
+                if let handle = handle { srf_stream_close(handle) }
+                handle = probe
+                bestMs = measured
+                bestName = name ?? "metal"
+            } else {
+                srf_stream_close(probe)
+            }
+        }
+        if handle == nil, let firstFailure = firstFailure { err = firstFailure }
+        return (handle, bestName)
+    }
 
     /// 权重查找（file: native/models/ 文件名）：env → .app Resources → 源码树。
     static func locateWeights(file: String) -> String? {

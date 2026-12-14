@@ -376,4 +376,41 @@ func registerMergeAppsTests() {
         try eq(core.appPids["Chrome"], 301, "宿主名解析 pid")
         try eq(core.appPids["Chrome Helper"], 301, "旧 helper 名别名兜底")
     }
+
+    it("chooseAppPid:静默同名行粘住上次 pid,出声行优先,进程消失才换") {
+        // 两个静默同名 helper:行序漂移不能让 pid 翻面(翻面会触发图重同步、重建 tap)
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 58119, playing: false, recording: false),
+                                             (pid: 58120, playing: false, recording: false)], previous: 58120), 58120)
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 58120, playing: false, recording: false),
+                                             (pid: 58119, playing: false, recording: false)], previous: 58120), 58120)
+        // 上次选中的行仍在出声 → 不被其他出声行顶掉
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 1, playing: true, recording: false),
+                                             (pid: 2, playing: true, recording: false)], previous: 1), 1)
+        // 上次选中的静默了、另一行出声 → 跟随出声行
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 1, playing: false, recording: false),
+                                             (pid: 2, playing: true, recording: false)], previous: 1), 2)
+        // 上次 pid 消失 → 出声行优先,否则最小 pid(与行序无关)
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 9, playing: false, recording: false),
+                                             (pid: 7, playing: true, recording: false)], previous: 5), 7)
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 9, playing: false, recording: false),
+                                             (pid: 7, playing: false, recording: false)], previous: 5), 7)
+        try eq(AudioCore.chooseAppPid(rows: [(pid: 7, playing: false, recording: false),
+                                             (pid: 9, playing: false, recording: false)], previous: nil), 7)
+        try eq(AudioCore.chooseAppPid(rows: [], previous: 5), 0)
+    }
+
+    it("applyApps:同名静默行跨刷新粘住 pid(行序漂移不再改写 pid 表)") {
+        let e = try RoutingEngine()
+        let core = AudioCore(engine: e, helperCmd: ["/nonexistent"])
+        let silent19: JSONValue = ["pid": 19, "name": "Ego Helper", "playing": false, "recording": false]
+        let silent20: JSONValue = ["pid": 20, "name": "Ego Helper", "playing": false, "recording": false]
+        core.applyApps([silent19, silent20])
+        try eq(core.appPids["Ego Helper"], 19, "无历史时取最小 pid")
+        core.applyApps([silent20, silent19])
+        try eq(core.appPids["Ego Helper"], 19, "行序漂移不改变选择")
+        core.applyApps([silent20, silent19, ["pid": 20, "name": "Ego Helper", "playing": true]])
+        try eq(core.appPids["Ego Helper"], 20, "任一行出声即跟随")
+        core.applyApps([silent19, silent20])
+        try eq(core.appPids["Ego Helper"], 20, "出声结束后粘在原 pid,不回落到行序首行")
+    }
 }

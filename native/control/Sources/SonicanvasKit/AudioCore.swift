@@ -237,6 +237,10 @@ open class AudioCore {
     public internal(set) var defaults: JSONValue?
     public internal(set) var coreVersion: JSONValue?
     public var corePid: Int?
+    /// 核上报的分离器档位能力（core.hello 的 separator）：presets = 本机实时可用的档位，default = 默认档。
+    /// 旧核 / Windows 核 / 测试桩不上报，此时为空 = 不限制。
+    public internal(set) var separatorPresets: [String] = []
+    public internal(set) var separatorDefault: String?
     var appListAt: Int64 = 0
     var coreStartAt: Int64 = 0
     var rapidCrashes = 0
@@ -313,6 +317,11 @@ open class AudioCore {
         defaults = hello["defaults"]
         corePid = hello["pid"]?.intValue
         coreVersion = hello["version"]
+        let separator = hello["separator"]
+        separatorPresets = separator?["presets"]?.arrayValue?.compactMap { $0.stringValue } ?? []
+        separatorDefault = separator?["default"]?.stringValue
+        // 新加的分离器节点落在核报的默认档上（Intel Mac 只有 eco 跟得上实时）
+        if let d = separatorDefault, SEPARATOR_PRESETS.contains(d) { engine.separatorDefaultPreset = d }
         ready = true
         if !wired {
             wired = true
@@ -649,6 +658,22 @@ open class AudioCore {
         return res
     }
 
+    /// 同名多进程行的 pid 选择:上次选中的行仍在出声 > 任一行出声 > 上次 pid 还活着 > 最小 pid。
+    /// 中间不换 pid 是刻意的:静默 helper(如应用的常驻辅助进程)的行序在两次刷新间会漂移,
+    /// 没有粘性 pid 就会每次刷新翻面,图同步跟着不停重建 tap,造成音频断续。
+    public static func chooseAppPid(rows: [(pid: Int, playing: Bool, recording: Bool)], previous: Int?) -> Int {
+        if let previous, let row = rows.first(where: { $0.pid == previous }), row.playing || row.recording {
+            return previous
+        }
+        if let active = rows.first(where: { $0.playing || $0.recording }) {
+            return active.pid
+        }
+        if let previous, rows.contains(where: { $0.pid == previous }) {
+            return previous
+        }
+        return rows.map { $0.pid }.min() ?? 0
+    }
+
     /// 应用表落地:pid/playing 映射 + 图中应用节点 pid 变化检测。
     public func applyApps(_ rawApps: [JSONValue]) {
         lock.lock(); defer { lock.unlock() }
@@ -663,14 +688,23 @@ open class AudioCore {
             if name.hasPrefix("com.apple.") { return false }
             return true
         }
-        var next: [String: Int] = [:]
-        var info: [String: (Int, Bool, Bool)] = [:]
+        // 同名多行按名字分组选择;行序随刷新漂移不影响结果(见 chooseAppPid)。
+        var grouped: [String: [(pid: Int, playing: Bool, recording: Bool)]] = [:]
+        var order: [String] = []
         for a in apps {
             guard let name = a["name"]?.stringValue, let pid = a["pid"]?.intValue else { continue }
-            // 同名多行:有音频活动的行优先(名→pid 命中静默行会让 tap 落到不出声的进程)
-            if let prev = info[name], (prev.1 || prev.2), !(a["playing"]?.boolValue == true || a["recording"]?.boolValue == true) { continue }
-            next[name] = pid
-            info[name] = (pid, a["playing"]?.boolValue == true, a["recording"]?.boolValue == true)
+            if grouped[name] == nil { order.append(name); grouped[name] = [] }
+            grouped[name]?.append((pid, a["playing"]?.boolValue == true, a["recording"]?.boolValue == true))
+        }
+        let previousPids = appPids
+        var next: [String: Int] = [:]
+        var info: [String: (Int, Bool, Bool)] = [:]
+        for name in order {
+            let rows = grouped[name] ?? []
+            let chosen = AudioCore.chooseAppPid(rows: rows, previous: previousPids[name])
+            let row = rows.first { $0.pid == chosen }
+            next[name] = chosen
+            info[name] = (chosen, row?.playing == true, row?.recording == true)
         }
         // 别名兜底:归并前的原始 helper 名也可解析到同一 pid(旧配置兼容)
         for a in apps {
@@ -1027,7 +1061,7 @@ open class AudioCore {
                 core["kind"] = .string("recorder")
             } else if node.kind == "separator" {
                 core["kind"] = .string("separator")
-                core["sep"] = .obj([("preset", .string(node.params.sepPreset ?? "balanced"))])
+                core["sep"] = .obj([("preset", .string(resolvedSepPreset(node.params.sepPreset)))])
             } else if node.kind == "soundcard" {
                 core["kind"] = .string("soundcard")
                 core["source"] = .string(node.id)
@@ -1068,7 +1102,7 @@ open class AudioCore {
         result.needSources = needSources
         result.needOutputs = needOutputs
         // 分离器 lowlat 档 → 图级低延迟模式（音频核把源 ring 水位 100→50ms 并一次性排水）
-        if allNodes.contains(where: { $0.kind == "separator" && ($0.params.sepPreset ?? "balanced") == "lowlat" }) {
+        if allNodes.contains(where: { $0.kind == "separator" && resolvedSepPreset($0.params.sepPreset) == "lowlat" }) {
             result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi)), ("lowLatency", .bool(true))])
         } else {
             result.graph = .obj([("nodes", .array(graphNodes)), ("edges", .array(graphEdges)), ("midi", .array(graphMidi))])
@@ -1541,7 +1575,18 @@ open class AudioCore {
         st["coreaudioDevices"] = .array(devs)
         st["captures"] = .array(captures)
         st["players"] = .array(players)
+        if !separatorPresets.isEmpty {
+            st["separator"] = .object(["presets": .array(separatorPresets.map { .string($0) }),
+                                       "default": separatorDefault.map { .string($0) } ?? .null])
+        }
         return .object(st)
+    }
+
+    /// 分离器节点下发给核的档位。核只开放部分档位的机器（Intel Mac 仅 eco）上，其余档位回退到核的默认档：
+    /// 节点自己记的档位不动，换台机器仍按原档位跑。
+    public func resolvedSepPreset(_ preset: String?) -> String {
+        let asked = preset ?? engine.separatorDefaultPreset
+        return separatorPresets.isEmpty || separatorPresets.contains(asked) ? asked : (separatorDefault ?? asked)
     }
 
     public func stop() {
