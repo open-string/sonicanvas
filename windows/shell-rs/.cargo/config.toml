@@ -7,4 +7,4 @@
 #   export PATH="$HOME/.cargo/bin:<self-contained>:$HOME/tools/w64devkit/bin:$PATH"
 [target.x86_64-pc-windows-gnu]
 linker = "C:/Users/Yihui/.rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe"
-rustflags = ["-C", "dlltool=C:/Users/Yihui/lab/wavway/build/rust-shim/dlltool.exe"]
+rustflags = ["-C", "dlltool=C:/Users/Yihui/lab/sonicanvas/build/rust-shim/dlltool.exe"]

@@ -49,6 +49,90 @@ fn resolve_paths() -> (PathBuf, Option<PathBuf>) {
     (web, native)
 }
 
+#[cfg(target_os = "windows")]
+mod win_icon {
+    use tauri::WebviewWindow;
+
+    type HWND = *mut std::ffi::c_void;
+    type HICON = *mut std::ffi::c_void;
+    type HMODULE = *mut std::ffi::c_void;
+    type LRESULT = isize;
+    type WPARAM = usize;
+    type LPARAM = isize;
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x0000_8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: WPARAM = 0;
+    const ICON_BIG: WPARAM = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+    const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+    // Matches tauri-build's generated resource.rc (`32512 ICON "...\\icons\\icon.ico"`).
+    const APP_ICON_RESOURCE_ID: usize = 32512;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> HMODULE;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(
+            hinst: HMODULE,
+            name: *const u16,
+            typ: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> *mut std::ffi::c_void;
+        fn SendMessageW(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn SetClassLongPtrW(hwnd: HWND, index: i32, new_long: isize) -> usize;
+    }
+
+    /// Tauri 2 / tao only calls `WM_SETICON(ICON_SMALL)` (and `tauri-codegen` extracts
+    /// only the first 16x16 entry from `icon.ico`), leaving `WM_GETICON(ICON_BIG)` and
+    /// the window-class `HICON` unset on Windows. Load exact-DPI big/small icons from
+    /// the executable's `RT_GROUP_ICON` so the taskbar, Alt+Tab and Task View all show
+    /// the crisp multi-size app icon.
+    pub fn apply_window_icons(window: &WebviewWindow) {
+        let Ok(raw) = window.hwnd() else { return };
+        let hwnd = raw.0 as HWND;
+        unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            let res = APP_ICON_RESOURCE_ID as *const u16;
+            let h_big = LoadImageW(
+                module,
+                res,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                LR_SHARED,
+            ) as HICON;
+            let h_small = LoadImageW(
+                module,
+                res,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            ) as HICON;
+            if !h_big.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big as LPARAM);
+                SetClassLongPtrW(hwnd, GCLP_HICON, h_big as isize);
+            }
+            if !h_small.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small as LPARAM);
+                SetClassLongPtrW(hwnd, GCLP_HICONSM, h_small as isize);
+            }
+        }
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .on_window_event(|window, event| {
@@ -78,7 +162,7 @@ fn main() {
             let url: tauri::Url = format!("http://127.0.0.1:{}", port)
                 .parse()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("bad url: {}", e)))?;
-            let window = tauri::WebviewWindowBuilder::new(
+            let mut win_builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
                 tauri::WebviewUrl::External(url),
@@ -86,9 +170,15 @@ fn main() {
             .title("Sonicanvas")
             .inner_size(1280.0, 800.0)
             .min_inner_size(860.0, 560.0)
-            .decorations(false)
-            .build()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .decorations(false);
+            if let Some(icon) = app.default_window_icon().cloned() {
+                win_builder = win_builder.icon(icon)?;
+            }
+            let window = win_builder
+                .build()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            #[cfg(target_os = "windows")]
+            win_icon::apply_window_icons(&window);
             // 无边框窗口保留 DWM 阴影与系统圆角（Win11）。
             #[cfg(target_os = "windows")]
             let _ = window.set_shadow(true);

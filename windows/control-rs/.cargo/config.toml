@@ -9,4 +9,4 @@
 #   cargo build --release
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"
-rustflags = ["-C", "dlltool=C:/Users/Yihui/lab/wavway/build/rust-shim/dlltool.exe"]
+rustflags = ["-C", "dlltool=C:/Users/Yihui/lab/sonicanvas/build/rust-shim/dlltool.exe"]

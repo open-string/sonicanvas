@@ -1,24 +1,39 @@
 // SPDX-License-Identifier: MIT
 #include "plugin_host.hpp"
+#include <filesystem>
 #include <shellapi.h>
 #include <wincodec.h>
 namespace sonicanvas::win {
 Json app_icon(const Json &params) {
   Apartment apartment;
-  const auto name = params.at("name").get<std::string>();
+  const auto name = params.value("name", std::string());
+  const auto requested_path = params.value("path", std::string());
   std::wstring path;
-  for (const auto &app : audio_processes())
-    if (app["name"] == name) {
-      auto candidate = wide(app["executablePath"]);
-      if (!path.empty() && path != candidate)
-        throw std::runtime_error("application name is ambiguous");
-      path = candidate;
-    }
+  if (!requested_path.empty()) {
+    std::filesystem::path candidate(wide(requested_path));
+    if (candidate.is_absolute() && std::filesystem::is_regular_file(candidate))
+      path = candidate.wstring();
+  }
+  if (path.empty()) {
+    for (const auto &app : audio_processes())
+      if (app["name"] == name) {
+        auto candidate = wide(app["executablePath"]);
+        if (!std::filesystem::is_regular_file(std::filesystem::path(candidate)))
+          continue;
+        if (path.empty() || app.value("audioActive", false) ||
+            app.value("playing", false) || app.value("recording", false)) {
+          path = candidate;
+        }
+        if (app.value("audioActive", false) || app.value("playing", false) ||
+            app.value("recording", false))
+          break;
+      }
+  }
   if (path.empty())
     throw std::runtime_error("application icon not found");
   SHFILEINFOW info{};
   if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info),
-                      SHGFI_ICON | SHGFI_SMALLICON))
+                      SHGFI_ICON | SHGFI_LARGEICON))
     throw std::runtime_error("cannot extract application icon");
   struct Icon {
     HICON value;

@@ -4,6 +4,7 @@ use crate::j::*;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 
+#[derive(Debug)]
 pub struct ModelError(pub String);
 
 impl std::fmt::Display for ModelError {
@@ -26,6 +27,17 @@ pub const KINDS: &[&str] = &[
 ];
 pub const FORMATS: &[&str] = &["clap", "au", "lv2", "vst3"];
 pub const FILTERS: &[&str] = &["gain", "lowpass", "highpass"];
+pub const SEPARATOR_PRESETS: &[&str] = &[
+    "balanced",
+    "lowlat",
+    "eco",
+    "saver",
+    "quality",
+    "b-balanced",
+    "b-quality",
+    "b-hiq",
+    "scnet",
+];
 pub const INNER_KINDS: &[&str] = &["mixer", "filter", "plugin", "tone", "player", "seq"];
 
 pub fn label(kind: &str) -> &'static str {
@@ -43,6 +55,7 @@ pub fn label(kind: &str) -> &'static str {
         "recorder" => "录音机",
         "plugin" => "音频插件",
         "block" => "Block",
+        "separator" => "分离器",
         "device" => "输出设备",
         "soundcard" => "声卡",
         _ => "",
@@ -209,6 +222,8 @@ pub fn node(s: &Obj) -> Result<Obj, ModelError> {
         1
     } else if k == "midi" || k == "midiout" || k == "seq" {
         0
+    } else if k == "separator" {
+        4 // 4 stems（vocals/bass/drums/other）单声道 —— 端口即声道，逐 stem 接线
     } else if k == "block" {
         8.min(
             block.as_ref().unwrap()["outputs"].as_array().map(|a| a.len()).unwrap_or(0) as i64,
@@ -223,6 +238,8 @@ pub fn node(s: &Obj) -> Result<Obj, ModelError> {
     let mut inputs: i64 = 0;
     if type_ == "soundcard" {
         inputs = channels;
+    } else if k == "separator" {
+        inputs = 2; // 立体声进（模型固定 48k/2ch）
     } else if k == "block" {
         inputs = 8.min(
             block.as_ref().unwrap()["inputs"].as_array().map(|a| a.len()).unwrap_or(0) as i64,
@@ -485,6 +502,18 @@ pub fn node(s: &Obj) -> Result<Obj, ModelError> {
             Value::String(ft.unwrap_or("gain").to_string()),
         );
         p.insert("freq".into(), json!(clamp(get(s, "freq"), 1000.0, 20.0, 20000.0)));
+    }
+    if k == "separator" {
+        let raw = get(s, "sepPreset")
+            .as_str()
+            .or_else(|| get(s, "preset").as_str())
+            .unwrap_or("balanced");
+        let preset = if SEPARATOR_PRESETS.contains(&raw) {
+            raw
+        } else {
+            "balanced"
+        };
+        p.insert("sepPreset".into(), Value::String(preset.into()));
     }
     if k == "tone" {
         p.insert("freq".into(), json!(clamp(get(s, "freq"), 440.0, 20.0, 20000.0)));

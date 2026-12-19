@@ -235,6 +235,7 @@ impl RoutingEngine {
                 return err("persisted profile contains duplicate node ids");
             }
         }
+        migrate_separator_nodes(&mut state);
         Ok(RoutingEngine {
             inner: Mutex::new(Inner {
                 state,
@@ -1430,6 +1431,63 @@ impl RoutingEngine {
     }
 }
 
+/// 存量图迁移（对齐 macOS Engine.swift）：分离器输出统一为 4 单声道 stem / 2 立体声进，
+/// 补齐默认节点名与档位，并剪除挂在已不存在端口（ch ≥ 4）上的旧连线。
+fn migrate_separator_nodes(state: &mut Value) {
+    let Some(profiles) = state.get_mut("profiles").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for profile in profiles.iter_mut() {
+        let Some(po) = profile.as_object_mut() else {
+            continue;
+        };
+        let mut changed = false;
+        if let Some(nodes) = po.get_mut("nodes").and_then(|v| v.as_array_mut()) {
+            for node in nodes.iter_mut() {
+                if node.get("kind").and_then(|v| v.as_str()) != Some("separator") {
+                    continue;
+                }
+                if let Some(no) = node.as_object_mut() {
+                    if rounded(no.get("channels").unwrap_or(&Value::Null)) != Some(4) {
+                        no.insert("channels".into(), json!(4));
+                        changed = true;
+                    }
+                    if rounded(no.get("inChannels").unwrap_or(&Value::Null)) != Some(2) {
+                        no.insert("inChannels".into(), json!(2));
+                        changed = true;
+                    }
+                    let params = no
+                        .entry("params".to_string())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Some(po_params) = params.as_object_mut() {
+                        let name_empty = po_params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true);
+                        if name_empty {
+                            po_params.insert("name".into(), json!(model::label("separator")));
+                            changed = true;
+                        }
+                        let preset_valid = po_params
+                            .get("sepPreset")
+                            .and_then(|v| v.as_str())
+                            .map(|s| model::SEPARATOR_PRESETS.contains(&s))
+                            .unwrap_or(false);
+                        if !preset_valid {
+                            po_params.insert("sepPreset".into(), json!("balanced"));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            model::prune(po);
+        }
+    }
+}
+
 /// 从持久化 Node 重建创建 spec（导入用）。
 fn restore_node(raw: &Map<String, Value>) -> Result<Map<String, Value>, ModelError> {
     let raw = &Value::Object(raw.clone());
@@ -1527,4 +1585,83 @@ pub fn derive_ports(block: &mut Map<String, Value>) {
     block.insert("inputs".into(), Value::Array(inputs));
     block.insert("outputs".into(), Value::Array(outputs));
     block.insert("midiIns".into(), Value::Array(midi));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn separator_node_has_four_outputs_and_stereo_input() {
+        let eng = RoutingEngine::new(None, Arc::new(EventHub::new()), Arc::new(Notify::new()))
+            .unwrap();
+        let profile = eng
+            .add_profile(json!({"name": "test"}).as_object().unwrap())
+            .unwrap();
+        let pid = profile["id"].as_str().unwrap();
+
+        let sep = eng
+            .add_node(pid, json!({"kind": "separator"}).as_object().unwrap().clone())
+            .unwrap();
+        assert_eq!(sep["kind"], "separator");
+        assert_eq!(sep["channels"], 4);
+        assert_eq!(sep["inChannels"], 2);
+        assert_eq!(sep["params"]["name"], "分离器");
+        assert_eq!(sep["params"]["sepPreset"], "balanced");
+        assert_eq!(model::out_ports(&sep), 4);
+        assert_eq!(model::in_ports(&sep), 2);
+
+        // Patch sepPreset succeeds (including saver); invalid preset errors.
+        let sid = sep["id"].as_str().unwrap();
+        let updated = eng
+            .update_node(pid, sid, json!({"sepPreset": "saver"}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(updated["params"]["sepPreset"], "saver");
+        assert!(eng
+            .update_node(pid, sid, json!({"sepPreset": "invalid"}).as_object().unwrap())
+            .is_err());
+
+        // Channels / inChannels are locked on separator.
+        let locked = eng
+            .update_node(
+                pid,
+                sid,
+                json!({"channels": 2, "inChannels": 4}).as_object().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(locked["channels"], 4);
+        assert_eq!(locked["inChannels"], 2);
+    }
+
+    #[test]
+    fn persisted_separator_migrates_to_four_channels_and_prunes_stale_edges() {
+        let mut state = json!({
+            "version": model::VERSION,
+            "blocks": [],
+            "meta": {},
+            "profiles": [{
+                "id": "prf_1",
+                "name": "legacy",
+                "nodes": [
+                    {"id": "sep_1", "type": "processor", "kind": "separator", "channels": 8, "inChannels": 4, "params": {"name": ""}},
+                    {"id": "dev_1", "type": "output", "kind": "device", "channels": 8, "inChannels": 8, "params": {"name": "out"}}
+                ],
+                "edges": [
+                    {"id": "e0", "from": {"node": "sep_1", "ch": 0}, "to": {"node": "dev_1", "ch": 0}},
+                    {"id": "e3", "from": {"node": "sep_1", "ch": 3}, "to": {"node": "dev_1", "ch": 3}},
+                    {"id": "e4", "from": {"node": "sep_1", "ch": 4}, "to": {"node": "dev_1", "ch": 4}}
+                ]
+            }]
+        });
+        migrate_separator_nodes(&mut state);
+        let p = &state["profiles"][0];
+        assert_eq!(p["nodes"][0]["channels"], 4);
+        assert_eq!(p["nodes"][0]["inChannels"], 2);
+        assert_eq!(p["nodes"][0]["params"]["name"], "分离器");
+        assert_eq!(p["nodes"][0]["params"]["sepPreset"], "balanced");
+        let edges = p["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().all(|e| e["from"]["ch"].as_i64().unwrap() < 4));
+    }
 }

@@ -477,9 +477,15 @@ async fn apps_icon(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let name = q.get("name").cloned().unwrap_or_default();
+    let path = q.get("path").cloned().unwrap_or_default();
+    let mut params = serde_json::Map::new();
+    params.insert("name".into(), Value::String(name));
+    if !path.is_empty() {
+        params.insert("path".into(), Value::String(path));
+    }
     match app
         .native
-        .command("app.icon", json!({"name": name}))
+        .command("app.icon", Value::Object(params))
         .await
     {
         Ok(result) => {

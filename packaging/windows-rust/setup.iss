@@ -17,6 +17,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\Sonicanvas.exe
+SetupIconFile=..\..\windows\shell-rs\icons\icon.ico
 CloseApplications=yes
 RestartApplications=no
 LicenseFile={#SourceDir}\LICENSE

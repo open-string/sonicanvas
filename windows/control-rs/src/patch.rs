@@ -61,6 +61,17 @@ pub fn apply(n: &mut Obj, patch: &Obj) -> Result<(), ModelError> {
             p.insert("filterType".into(), Value::String(filter.to_string()));
         }
     }
+    if k == "separator" {
+        if let Some(preset) = get(patch, "sepPreset").as_str() {
+            if !model::SEPARATOR_PRESETS.contains(&preset) {
+                return Err(ModelError(format!(
+                    "sepPreset must be one of {}",
+                    model::SEPARATOR_PRESETS.join(", ")
+                )));
+            }
+            p.insert("sepPreset".into(), Value::String(preset.to_string()));
+        }
+    }
     if k == "filter" || k == "tone" {
         if let Some(freq) = clamped_number(patch, "freq", 20.0, 20000.0) {
             p.insert("freq".into(), json!(freq));
@@ -176,14 +187,14 @@ pub fn apply(n: &mut Obj, patch: &Obj) -> Result<(), ModelError> {
             n.insert(axis.into(), json!(v));
         }
     }
-    if k != "mixer" && !get(patch, "channels").is_null() {
+    if k != "mixer" && k != "separator" && !get(patch, "channels").is_null() {
         let ch = model::channels_value(get(patch, "channels"), 2, "channels", 1)?;
         n.insert("channels".into(), json!(ch));
         if k == "soundcard" {
             n.insert("inChannels".into(), json!(ch));
         }
     }
-    if type_ == "processor" && !get(patch, "inChannels").is_null() {
+    if type_ == "processor" && k != "separator" && !get(patch, "inChannels").is_null() {
         let ch = model::channels_value(get(patch, "inChannels"), 2, "inChannels", 1)?;
         n.insert("inChannels".into(), json!(ch));
         if k == "mixer" {

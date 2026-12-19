@@ -193,10 +193,12 @@ const appIconFailed = new Set();
 /** 应用图标 <img>：叠在通用类型图形上，加载成功才显示（.app-icon-loaded），
  *  失败自移除并记名回退通用图形 —— 密闭测试环境（假应用）天然走回退路径。
  *  不用 loading="lazy"：图标在加载成功前 display:none（无布局盒），懒加载永不触发。 */
-const appIconImg = (name) =>
-  name && !appIconFailed.has(name)
-    ? `<img class="app-icon" src="/api/apps/icon?name=${encodeURIComponent(name)}" alt="" data-name="${esc(name)}" />`
+const appIconImg = (name, path = '') => {
+  const key = path || name;
+  return key && !appIconFailed.has(key)
+    ? `<img class="app-icon" src="/api/apps/icon?name=${encodeURIComponent(name || '')}${path ? '&path=' + encodeURIComponent(path) : ''}" alt="" data-name="${esc(name || '')}" data-key="${esc(key)}" />`
     : '';
+};
 
 // load/error 不冒泡 —— 捕获阶段委托（卡片经 NodePool 增删，逐元素绑定会漏）
 document.addEventListener('load', (e) => {
@@ -204,7 +206,7 @@ document.addEventListener('load', (e) => {
 }, true);
 document.addEventListener('error', (e) => {
   if (e.target.matches?.('img.app-icon')) {
-    appIconFailed.add(e.target.dataset.name || '');
+    appIconFailed.add(e.target.dataset.key || e.target.dataset.name || '');
     e.target.closest('.card-icon, .pi-icon')?.classList.remove('app-icon-loaded');
     e.target.remove();
   }
@@ -1387,7 +1389,7 @@ function nodeHeadHtml(node, icon, title, badge = '') {
     <button class="btn icon ghost nh-close" data-action="rm-node" data-node="${node.id}"
       aria-label="${t('node.remove')}" title="${t('node.remove')}">${tiny(ICON.x, 12)}</button>`;
   // 应用节点：通用图形上叠真实应用图标（加载成功才显示，失败回退 —— 见 appIconImg）
-  const iconInner = node.kind === 'application' ? icon + appIconImg(node.ref?.name) : icon;
+  const iconInner = node.kind === 'application' ? icon + appIconImg(node.ref?.name, node.ref?.executablePath) : icon;
   return `
   <div class="node-head" data-drag title="${t('node.dragHint')}">
     <span class="card-icon">${iconInner}</span>
@@ -4261,7 +4263,7 @@ function addAppRows(q, d, rowsOnly) {
     ${apps.map((a) => {
       const node = d.nodes.find((n) => n.kind === 'application' && n.ref?.name === a.name);
       return popoverRow({
-        icon: ICON.app + appIconImg(a.name), name: a.name,
+        icon: ICON.app + appIconImg(a.name, a.executablePath), name: a.name,
         meta: a.recording ? t('add.metaRecording') : a.audioActive ? t('add.metaPlaying') : a.pid ? t('add.metaRunning') : t('add.metaNotRunning'),
         state: !node ? 'add' : (node.params?.pinned ? 'unpin' : 'pin'),
         data: node
