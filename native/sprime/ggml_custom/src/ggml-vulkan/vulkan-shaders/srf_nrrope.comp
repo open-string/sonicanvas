@@ -1,0 +1,70 @@
+#version 450
+
+// ggml_srf_nrrope on Vulkan: one qkv row per workgroup.  qkv bias + Q/K RMSNorm*scale over the
+// whole d + RoPE (pairs (2j, 2j+1) inside each 32-wide head, angle read from the fp32 table at the
+// row's position; negative positions negate sin) + v bias, in a single pass.  Output layout equals
+// the CPU kernel: [0, d) = rope'd q, [d, 3d) = k|v rows of every head (k dims [0,32), v [32,64)).
+// x and the output are fully contiguous [3d, n1*n2*n3] rows; pos is indexed by row % n1.
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer QKV { float x[]; };
+layout(binding = 1, std430) readonly buffer Pos { int pos[]; };
+layout(binding = 2, std430) readonly buffer Table { float tbl[]; };
+layout(binding = 3, std430) readonly buffer Weights { float w[]; };  // [3d) qkv bias | [d) nq | [d) nk
+layout(binding = 4, std430) writeonly buffer Output { float o[]; };
+layout(push_constant) uniform Params { uint d; uint n1; uint rows; float eps; } p;
+
+shared float qrow[768];
+shared float krow[768];
+shared vec2 partial[128];
+shared float inv_q, inv_k;
+
+void main() {
+    const uint row = gl_GlobalInvocationID.y;
+    if (row >= p.rows) return;
+    const uint tid = gl_LocalInvocationIndex;
+    const uint d = p.d;
+    const uint nh = d / 32u;
+    const uint base = row * 3u * d;
+
+    float sq = 0.0, sk = 0.0;
+    for (uint c = tid; c < d; c += 128u) {
+        const float q = x[base + c] + w[c];
+        const float k = x[base + d + c] + w[d + c];
+        qrow[c] = q;
+        krow[c] = k;
+        sq += q * q;
+        sk += k * k;
+    }
+    partial[tid] = vec2(sq, sk);
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (tid < s) partial[tid] += partial[tid + s];
+        barrier();
+    }
+    if (tid == 0u) {
+        inv_q = inversesqrt(partial[0].x / float(d) + p.eps);
+        inv_k = inversesqrt(partial[0].y / float(d) + p.eps);
+    }
+    barrier();
+
+    const int pi = pos[row % p.n1];
+    const float sgn = pi < 0 ? -1.0 : 1.0;
+    const uint pp = uint(abs(pi));
+    const uint nq = 3u * d, nk = 4u * d;
+
+    for (uint idx = tid; idx < nh * 16u; idx += 128u) {
+        const uint h = idx / 16u, j = idx % 16u;
+        const float tc = tbl[2u * j + 32u * pp];
+        const float ts = sgn * tbl[2u * j + 32u * pp + 1u];
+        const float q0 = qrow[32u * h + 2u * j] * inv_q * w[nq + 32u * h + 2u * j];
+        const float q1 = qrow[32u * h + 2u * j + 1u] * inv_q * w[nq + 32u * h + 2u * j + 1u];
+        o[base + 32u * h + 2u * j] = q0 * tc - q1 * ts;
+        o[base + 32u * h + 2u * j + 1u] = q0 * ts + q1 * tc;
+        const float k0 = krow[32u * h + 2u * j] * inv_k * w[nk + 32u * h + 2u * j];
+        const float k1 = krow[32u * h + 2u * j + 1u] * inv_k * w[nk + 32u * h + 2u * j + 1u];
+        o[base + d + 64u * h + 2u * j] = k0 * tc - k1 * ts;
+        o[base + d + 64u * h + 2u * j + 1u] = k0 * ts + k1 * tc;
+        o[base + d + 64u * h + 32u + 2u * j] = x[base + 2u * d + 32u * h + 2u * j] + w[2u * d + 32u * h + 2u * j];
+        o[base + d + 64u * h + 32u + 2u * j + 1u] = x[base + 2u * d + 32u * h + 2u * j + 1u] + w[2u * d + 32u * h + 2u * j + 1u];
+    }
+}

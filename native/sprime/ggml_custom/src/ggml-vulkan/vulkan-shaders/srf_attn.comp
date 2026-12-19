@@ -1,0 +1,112 @@
+#version 450
+
+// ggml_srf_attn on Vulkan: softmax(scale * q k^T + mask) v per (head, batch), head dim 32, KV <= 128.
+// One thread per output row (query, head, batch) over a flat dispatch; Q neighbours share (h, b) and
+// their K/V rows.  Every row is 8 vec4 blocks and every buffer read is one vector load -- f32 rows as
+// uvec4, f16 rows (the KV ring) as uvec2 + unpackHalf2x16 -- so the kernel needs neither shared memory
+// nor 16-bit storage features.  All block indices are literals, so q and the accumulators stay in
+// registers (loop-variable indexing of a private array spills to scratch on Intel).
+//
+// Softmax is a branchless one-pass online accumulation: m_new = max(mx, s), the accumulators rescale
+// by exp(mx - m_new) and the new weight is exp(s - m_new).  Subtracting the running max is what keeps
+// the exp arguments non-positive -- exp(s) against a fixed reference overflows f32 long before the
+// final normalisation could recover.  Masked keys carry an -inf mask value: IEEE gives them weight
+// exp(-inf) = 0 and max() ignores them, so no explicit skip is needed anywhere.  Matches the CPU
+// kernel (ggml_compute_forward_srf_attn); a fully masked row writes zeros.  QKV_F16 selects the f16
+// K/V layout.
+layout(local_size_x = 128) in;
+
+layout(binding = 0, std430) readonly buffer QBuf { uvec4 q_raw[]; };
+#ifdef QKV_F16
+layout(binding = 1, std430) readonly buffer KBuf { uvec2 k_raw[]; };
+layout(binding = 2, std430) readonly buffer VBuf { uvec2 v_raw[]; };
+#define VDIV 8u    // one 4-element block = one uvec2 = 8 bytes
+#else
+layout(binding = 1, std430) readonly buffer KBuf { uvec4 k_raw[]; };
+layout(binding = 2, std430) readonly buffer VBuf { uvec4 v_raw[]; };
+#define VDIV 16u   // one 4-element block = one uvec4 = 16 bytes
+#endif
+layout(binding = 3, std430) readonly buffer MBuf { float m_raw[]; };
+layout(binding = 4, std430) writeonly buffer OBuf { float o_raw[]; };
+
+layout(push_constant) uniform Params {
+    uint D;
+    uint H;
+    uint Q;
+    uint KV;
+    uint B;
+    float scale;
+    uint has_mask;
+    uint q_nb1;  uint q_nb2;  uint q_nb3;    // byte strides; dim 0 is contiguous
+    uint k_nb1;  uint k_nb2;  uint k_nb3;
+    uint v_nb1;  uint v_nb2;  uint v_nb3;
+} p;
+
+#ifdef QKV_F16
+vec4 kblk(const uint i) { const uvec2 w = k_raw[i]; return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y)); }
+vec4 vblk(const uint i) { const uvec2 w = v_raw[i]; return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y)); }
+#else
+vec4 kblk(const uint i) { return uintBitsToFloat(k_raw[i]); }
+vec4 vblk(const uint i) { return uintBitsToFloat(v_raw[i]); }
+#endif
+
+void main() {
+    const uint total = p.Q * p.H * p.B;
+    const uint t = gl_GlobalInvocationID.x;
+    if (t >= total) return;
+    const uint q = t % p.Q, hb = t / p.Q;
+    const uint h = hb / p.B, b = hb % p.B;
+    const uint KV = p.KV;
+
+    const uint qb = (q * p.q_nb2 + h * p.q_nb1 + b * p.q_nb3) / 16u;  // q is f32: one uvec4 per block
+    const uint kb = (h * p.k_nb1 + b * p.k_nb3) / VDIV;
+    const uint vb = (h * p.v_nb1 + b * p.v_nb3) / VDIV;
+    const uint k_step = p.k_nb2 / VDIV, v_step = p.v_nb2 / VDIV;
+
+    const vec4 q0 = uintBitsToFloat(q_raw[qb]);
+    const vec4 q1 = uintBitsToFloat(q_raw[qb + 1u]);
+    const vec4 q2 = uintBitsToFloat(q_raw[qb + 2u]);
+    const vec4 q3 = uintBitsToFloat(q_raw[qb + 3u]);
+    const vec4 q4 = uintBitsToFloat(q_raw[qb + 4u]);
+    const vec4 q5 = uintBitsToFloat(q_raw[qb + 5u]);
+    const vec4 q6 = uintBitsToFloat(q_raw[qb + 6u]);
+    const vec4 q7 = uintBitsToFloat(q_raw[qb + 7u]);
+    vec4 o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), o3 = vec4(0.0);
+    vec4 o4 = vec4(0.0), o5 = vec4(0.0), o6 = vec4(0.0), o7 = vec4(0.0);
+    float mx = -3.402823466e38;                  // -FLT_MAX: any finite score becomes the running max
+    float sum = 0.0;
+    const bool masked = p.has_mask != 0u;
+    // Balanced dot-product tree (depth 3, not 7).
+#define DOT(ROW) (((dot(q0, kblk(ROW)) + dot(q1, kblk((ROW) + 1u))) \
+                 + (dot(q2, kblk((ROW) + 2u)) + dot(q3, kblk((ROW) + 3u)))) \
+                + ((dot(q4, kblk((ROW) + 4u)) + dot(q5, kblk((ROW) + 5u))) \
+                 + (dot(q6, kblk((ROW) + 6u)) + dot(q7, kblk((ROW) + 7u)))))
+#define SCORE(ROW, IK) (DOT(ROW) * p.scale + (masked ? m_raw[IK] : 0.0))
+    // Weighted V contribution of 4 keys as a balanced tree (depth 2).
+#define ACC4(VB0, W0, VB1, W1, VB2, W2, VB3, W3, O) \
+        (O) += ((W0) * vblk(VB0) + (W1) * vblk(VB1)) + ((W2) * vblk(VB2) + (W3) * vblk(VB3));
+
+    uint ik = 0;
+    for (; ik < KV; ++ik) {
+        const float s = SCORE(kb + ik * k_step, ik);
+        const float m_new = max(mx, s);
+        const float corr = exp(mx - m_new);      // 1 when the max is unchanged, else shrinks old sums
+        const float w = exp(s - m_new);
+        mx = m_new;
+        sum = sum * corr + w;
+        o0 = o0 * corr; o1 = o1 * corr; o2 = o2 * corr; o3 = o3 * corr;
+        o4 = o4 * corr; o5 = o5 * corr; o6 = o6 * corr; o7 = o7 * corr;
+        const uint vw = vb + ik * v_step;
+        o0 += w * vblk(vw);        o1 += w * vblk(vw + 1u);
+        o2 += w * vblk(vw + 2u);   o3 += w * vblk(vw + 3u);
+        o4 += w * vblk(vw + 4u);   o5 += w * vblk(vw + 5u);
+        o6 += w * vblk(vw + 6u);   o7 += w * vblk(vw + 7u);
+    }
+    const float inv = sum > 0.0 ? 1.0 / sum : 0.0;   // all keys masked -> zeros, no NaNs
+    const uint ob = (h + p.H * (q + p.Q * b)) * p.D; // row = i1 + H * (i2 + Q * i3)
+#define STORE(V, W) { o_raw[ob + (W)] = (V).x * inv; o_raw[ob + (W) + 1u] = (V).y * inv; \
+                      o_raw[ob + (W) + 2u] = (V).z * inv; o_raw[ob + (W) + 3u] = (V).w * inv; }
+    STORE(o0, 0u)  STORE(o1, 4u)  STORE(o2, 8u)  STORE(o3, 12u)
+    STORE(o4, 16u) STORE(o5, 20u) STORE(o6, 24u) STORE(o7, 28u)
+#undef STORE
+}

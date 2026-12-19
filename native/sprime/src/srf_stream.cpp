@@ -19,6 +19,15 @@
 #if defined(__APPLE__)
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <avrt.h>
 #endif
 #include <string>
 #include <thread>
@@ -63,6 +72,15 @@ double env_seconds(const char* name, double fallback) {
     char* end = nullptr;
     const double d = std::strtod(v, &end);
     return (end && *end == '\0' && d >= 0) ? d : fallback;
+}
+
+// Integer environment value, or the fallback when unset or malformed.
+int env_int(const char* name, int fallback) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return fallback;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    return (end && *end == '\0') ? (int)n : fallback;
 }
 
 struct StepStats {
@@ -123,7 +141,8 @@ struct srf_stream {
     AudioFIFO<output_channels> output;
     std::atomic<int64_t> captured{0};            // input clock, including any dropped input frames
     std::atomic<int64_t> played{0};              // output clock, starts at -delay
-    int64_t input_frame = 0, output_frame = 0;   // engine clocks, owned by the worker
+    std::atomic<int64_t> output_frame{0};        // output clock, owned by the synthesis stage (see below)
+    int64_t input_frame = 0;                     // input engine clock, owned by the worker
 
     // worker
     std::thread worker;
@@ -137,6 +156,39 @@ struct srf_stream {
     std::mutex wake_mu;
     std::condition_variable ready;
 #endif
+
+    // Synthesis stage: sy->push_frames/read (pure CPU DSP) run on their own thread so they overlap
+    // the next step's analysis and GPU graph.  AudioFIFO is SPSC, so this thread — not the worker —
+    // performs every publish: synthesis results and gated silence alike, strictly in submission
+    // order.  reset() drains it (while eng_mu keeps the worker from submitting anything new) and
+    // close() joins it after the worker.
+    struct SynthJob {
+        std::vector<std::complex<float>> est;    // emitted spectra, moved from the worker
+        int frames = 0;                          // frames in est; 0 = read whatever the synthesizer holds
+        bool silence = false;                    // publish one zero block (gated / idle path)
+    };
+    std::thread synth_worker;
+    std::mutex synth_mu;
+    std::condition_variable synth_cv;            // wakes synth_worker on new jobs / stop
+    std::condition_variable synth_idle_cv;       // wakes reset once the stage has drained
+    std::vector<SynthJob> synth_queue;
+    std::atomic<size_t> synth_pending{0};        // queued + running jobs
+    std::atomic<bool> synth_stop{false};
+    std::atomic<float> last_synth_ms{0};         // synthesis duration of the last completed job
+    std::vector<std::complex<float>> synth_free; // recycled est buffer (largest seen), synth_mu-guarded
+    bool overlap = true;                         // SRF_STREAM_OVERLAP=0 reverts to inline synthesis
+    // Vulkan async pipeline: one worker thread, no synthesis stage.  The step graph is submitted
+    // without waiting; the worker flushes the PREVIOUS submission, submits the current one, then
+    // synthesizes the previous step's spectra on the CPU while the GPU runs.  Same cadence as the
+    // overlap stage (publish lags one block, absorbed by the delay line) with one thread fewer.
+    // Warm start: until the delay line has filled once (output_frame >= delay) every step is
+    // flushed and published in its own block.  The deferred cadence publishes ~a block late; with
+    // the synthesizer's own start-up tail that first deferred publish would land past its playback
+    // deadline, and the resulting frame-position deficit never heals (publish and playback clocks
+    // advance at the same rate) — every later block would drop the same number of late frames.
+    bool pipeline = false;
+    bool pipe_pending = false;
+    bool pipe_warm = true;
 
     // diagnostics
     std::atomic<long long> in_samples{0}, starved{0}, steps{0}, idle_blocks{0};
@@ -158,6 +210,7 @@ struct srf_stream {
     bool idle = false;
     std::vector<float> silence;                 // worker scratch for the idle publish
     bool trace = false;                         // SRF_STREAM_TRACE=1: one line per worker block
+    long long idle_wait_total = 0;              // trace aid: time spent waiting for input between blocks
     long long trace_it = 0;
     long long trace_t0 = 0;
 
@@ -213,6 +266,103 @@ struct srf_stream {
         return separated;
     }
 
+    // Worker-side half of a step: analysis and the network only; the spectra are handed to the
+    // synthesis stage (or synthesized inline when the stage is disabled, i.e. warm-up and
+    // SRF_STREAM_OVERLAP=0).  With the stage running, sample.synthesis_ms carries the duration of
+    // the previous job — close in steady state, and the p95 that matters for real time is the
+    // worker cadence this sample measures.
+    void separate_async(const float* x, srf_step_profile& sample) {
+        const auto start = now_ns();
+        std::vector<float> feats = an->push(x, chunk);
+        const auto analysis_done = now_ns();
+        const int k = int(feats.size() / (size_t(4) * kFeatureChannels * kBands));
+        net->add_features(feats.data(), k);
+        std::vector<std::complex<float>> est = take_recycled_est();
+        est.clear();
+        const int emitted = net->step(est);
+        const auto net_done = now_ns();
+        sample.analysis_ms = (analysis_done - start) / 1e6;
+        sample.compute_ms = net->last_ns_compute / 1e6;
+        sample.readback_ms = net->last_ns_readback / 1e6;
+        sample.masks_ms = net->last_ns_mask / 1e6;
+        sample.prepare_ms = (net_done - analysis_done - net->last_ns_compute - net->last_ns_readback - net->last_ns_mask) / 1e6;
+        if (synth_worker.joinable()) {
+            sample.synthesis_ms = last_synth_ms.load(std::memory_order_relaxed);
+            submit_synthesis(std::move(est), 4 * emitted);
+        } else {
+            const auto synth_t0 = now_ns();
+            if (emitted > 0) sy->push_frames(est.data(), 4 * emitted);
+            auto separated = sy->read();
+            publish(separated.data(), int64_t(separated.size() / output_channels));
+            sample.synthesis_ms = (now_ns() - synth_t0) / 1e6;
+        }
+    }
+
+    // Recycled spectra buffer: the synthesis stage returns each est it consumed, keeping the
+    // capacity of the largest emission alive across steps.
+    std::vector<std::complex<float>> take_recycled_est() {
+        std::lock_guard<std::mutex> g(synth_mu);
+        return std::move(synth_free);   // moved-from == empty when nothing was recycled yet
+    }
+
+    void submit_synthesis(std::vector<std::complex<float>> est, int frames) {
+        std::lock_guard<std::mutex> g(synth_mu);
+        synth_queue.push_back({std::move(est), frames, false});
+        synth_pending.fetch_add(1, std::memory_order_release);
+        synth_cv.notify_one();
+    }
+
+    void synth_loop() {
+#if defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+        std::vector<float> separated, silence_block;
+        while (true) {
+            SynthJob job;
+            {
+                std::unique_lock<std::mutex> lock(synth_mu);
+                synth_cv.wait(lock, [&] { return synth_stop.load(std::memory_order_acquire) || !synth_queue.empty(); });
+                if (synth_queue.empty()) break;   // stop signalled and the queue is drained
+                job = std::move(synth_queue.front());
+                synth_queue.erase(synth_queue.begin());
+            }
+            const auto t0 = now_ns();
+            try {
+                if (job.silence) {
+                    if (silence_block.empty()) silence_block.assign(output_channels * size_t(chunk), 0.f);
+                    publish(silence_block.data(), chunk);
+                    last_synth_ms.store(0.f, std::memory_order_relaxed);
+                } else {
+                    if (job.frames > 0) sy->push_frames(job.est.data(), job.frames);
+                    separated = sy->read();       // [stem * 2 + ch][n_out]
+                    publish(separated.data(), int64_t(separated.size() / output_channels));
+                    last_synth_ms.store(float((now_ns() - t0) / 1e6), std::memory_order_relaxed);
+                }
+                // Recycle under the same mutex that guards the state reset waits on, so the
+                // pending decrement cannot slip between its check and its wait.
+                {
+                    std::lock_guard<std::mutex> g(synth_mu);
+                    if (synth_free.capacity() < job.est.capacity()) synth_free = std::move(job.est);
+                    const size_t left = synth_pending.fetch_sub(1, std::memory_order_acq_rel);
+                    if (left == 1) synth_idle_cv.notify_all();
+                }
+            } catch (const std::exception& e) {
+                publish_error(e.what());          // every remaining job reports the same failure
+                std::lock_guard<std::mutex> g(synth_mu);
+                const size_t left = synth_pending.fetch_sub(1, std::memory_order_acq_rel);
+                if (left == 1) synth_idle_cv.notify_all();
+            }
+        }
+    }
+
+    // Blocks until every submitted synthesis job has run and published.  The caller must hold
+    // eng_mu: the worker cannot submit anything new while the stage drains.
+    void quiesce_synthesis() {
+        if (!synth_worker.joinable()) return;
+        std::unique_lock<std::mutex> lock(synth_mu);
+        synth_idle_cv.wait(lock, [&] { return synth_pending.load(std::memory_order_acquire) == 0; });
+    }
+
     void reset_engine() {
 #ifdef SRF_HAVE_SCNET
         if (scnet) {
@@ -263,8 +413,7 @@ struct srf_stream {
     }
 
     void publish(const float* separated, int64_t count) {
-        const int64_t first = output_frame;
-        output_frame += count;
+        const int64_t first = output_frame.fetch_add(count, std::memory_order_relaxed);
         // Advance by the whole engine block, even if it arrived after its playback deadline.
         const int64_t late = std::max<int64_t>(0, played.load(std::memory_order_relaxed) - first);
         if (late >= count) return;
@@ -298,11 +447,71 @@ struct srf_stream {
 
     void publish_silence() {
         if (silence.empty()) silence.assign(output_channels * size_t(chunk), 0.f);
-        publish(silence.data(), chunk);
+        if (synth_worker.joinable()) {   // keep AudioFIFO SPSC: only the synthesis stage publishes
+            std::lock_guard<std::mutex> g(synth_mu);
+            synth_queue.push_back({{}, 0, true});
+            synth_pending.fetch_add(1, std::memory_order_release);
+            synth_cv.notify_one();
+        } else {
+            publish(silence.data(), chunk);
+        }
         idle_blocks.fetch_add(1, std::memory_order_relaxed);
     }
 
     void process_block(const float* block) {
+        if (pipeline) {
+            // Deferred cadence: flush(previous) -> submit(this) -> masks+synthesis(previous); the
+            // analysis and the synthesis run while the previous graph is still on the GPU.  Warm
+            // cadence: submit(this) then flush+masks+synthesis(this) in the same block, so the very
+            // first publishes (with the synthesizer's start-up tail) meet their deadlines.
+            srf_step_profile sample{};
+            const auto start = now_ns();
+            std::vector<float> feats = an->push(block, chunk);
+            const auto analysis_done = now_ns();
+            std::vector<std::complex<float>> est;
+            int emitted = 0;
+            bool flushed = false;
+            double wait_ms = 0.0, readback_ms = 0.0;
+            if (pipe_pending) {
+                emitted = net->step_flush();               // waits for the previous graph, reads its masks out
+                wait_ms = net->last_ns_compute / 1e6;      // the GPU wait of the previous step's graph
+                readback_ms = net->last_ns_readback / 1e6;
+                pipe_pending = false;
+                flushed = true;
+            }
+            const auto flush_done = now_ns();
+            net->add_features(feats.data(), int(feats.size() / (size_t(4) * kFeatureChannels * kBands)));
+            const int submitted = net->step_submit();
+            pipe_pending = submitted >= 0;
+            const auto submit_done = now_ns();
+            if (pipe_warm && pipe_pending) {
+                emitted = net->step_flush();               // warm: publish this block in this block
+                pipe_pending = false;
+                wait_ms += net->last_ns_compute / 1e6;
+                readback_ms += net->last_ns_readback / 1e6;
+                flushed = true;
+                net->step_masks(est);
+                if (output_frame.load(std::memory_order_relaxed) >= delay) pipe_warm = false;
+            } else if (flushed) {
+                net->step_masks(est);                      // host product on the flushed copy, overlapping the GPU
+            }
+            if (emitted > 0) sy->push_frames(est.data(), 4 * emitted);
+            auto separated = sy->read();                   // [stem * 2 + ch][n_out]
+            publish(separated.data(), int64_t(separated.size() / output_channels));
+            sample.analysis_ms = (analysis_done - start) / 1e6;
+            sample.compute_ms = wait_ms;
+            sample.readback_ms = readback_ms;
+            sample.masks_ms = net->last_ns_mask / 1e6;
+            sample.prepare_ms = std::max(0.0, (submit_done - flush_done - net->last_ns_build) / 1e6);
+            sample.synthesis_ms = (now_ns() - submit_done) / 1e6;
+            sample.total_ms = (now_ns() - start) / 1e6;
+            if (trace) std::fprintf(stderr, "BLK total=%.1f ENDL", sample.total_ms);
+            sample.publish_ms = std::max(0.0, sample.total_ms - (sample.analysis_ms + sample.prepare_ms + sample.compute_ms +
+                                                                 sample.readback_ms + sample.masks_ms + sample.synthesis_ms));
+            step_ms.add(sample);
+            steps.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
 #ifdef SRF_HAVE_SCNET
         if (scnet) {
             scnet->push(block, block + chunk, chunk);
@@ -316,11 +525,12 @@ struct srf_stream {
 #endif
         srf_step_profile sample{};
         const auto start = now_ns();
-        const auto separated = separate(block, sample);
-        publish(separated.data(), int64_t(separated.size() / output_channels));
+        separate_async(block, sample);
         sample.total_ms = (now_ns() - start) / 1e6;
-        sample.publish_ms = sample.total_ms - (sample.analysis_ms + sample.prepare_ms + sample.compute_ms +
-                                              sample.readback_ms + sample.masks_ms + sample.synthesis_ms);
+        // With the synthesis stage running, sample.synthesis_ms carries the previous job's duration,
+        // so the residual can go slightly negative; clamp it to keep the profile sane.
+        sample.publish_ms = std::max(0.0, sample.total_ms - (sample.analysis_ms + sample.prepare_ms + sample.compute_ms +
+                                                             sample.readback_ms + sample.masks_ms + sample.synthesis_ms));
         step_ms.add(sample);
         steps.fetch_add(1, std::memory_order_relaxed);
     }
@@ -328,6 +538,16 @@ struct srf_stream {
     void worker_loop() {
 #if defined(__APPLE__)
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   // keep up with the RT audio thread
+#elif defined(_WIN32)
+        // Mirror macOS QOS_CLASS_USER_INTERACTIVE on Windows: register with MMCSS "Audio"
+        // so UMA iGPU fence wakeups and analysis/masks aren't starved by browser/desktop load.
+        DWORD avrt_index = 0;
+        HANDLE avrt_task = AvSetMmThreadCharacteristicsW(L"Audio", &avrt_index);
+        if (!avrt_task) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        struct AvrtGuard {
+            HANDLE task;
+            ~AvrtGuard() { if (task) AvRevertMmThreadCharacteristics(task); }
+        } avrt_guard{avrt_task};
 #endif
         try {
             std::vector<float> block(size_t(2) * chunk);
@@ -335,8 +555,14 @@ struct srf_stream {
                 std::unique_lock<std::mutex> lock(eng_mu);
                 if (captured.load(std::memory_order_acquire) - input_frame < chunk) {
                     lock.unlock();
+                    const auto idle0 = now_ns();
                     wait_for_input();
+                    idle_wait_total += now_ns() - idle0;
                     continue;
+                }
+                if (trace) {
+                    std::fprintf(stderr, "IDLE it=%lld idle=%lldms ENDL", trace_it + 1, idle_wait_total / 1000000);
+                    idle_wait_total = 0;
                 }
                 input.pull({block.data(), block.data() + chunk}, size_t(chunk), input_frame);
                 input_frame += chunk;
@@ -344,7 +570,8 @@ struct srf_stream {
                 if (bypass) publish_silence(); else process_block(block.data());
                 if (trace) {
                     std::fprintf(stderr, "it=%lld wall=%.3f in=%lld out=%lld played=%lld cap=%lld starved=%lld bypass=%d\n",
-                                 ++trace_it, (now_ns() - trace_t0) / 1e9, input_frame, output_frame,
+                                 ++trace_it, (now_ns() - trace_t0) / 1e9, input_frame,
+                                 output_frame.load(std::memory_order_relaxed),
                                  played.load(std::memory_order_relaxed), captured.load(std::memory_order_relaxed),
                                  starved.load(std::memory_order_relaxed), (int)bypass);
                 }
@@ -411,17 +638,36 @@ static srf_stream* open_stream(const char* gguf_path, const StreamConfig& cfg,
         // Auto delay covers the analysis/lookahead window and 150 ms of scheduling margin.  A step that runs longer
         // than (margin + 26.75) ms misses its playback deadline, and the GPUs of Intel Macs step close enough to the
         // budget that the historical margin starved there (Power Saving tier: 17-18% of a minute zero-filled under
-        // desktop load), so those builds carry 100 ms more.
+        // desktop load), so those builds carry 100 ms more.  On Vulkan, serial GPU + overlapped synthesis
+        // (SRF_STREAM_OVERLAP=1) runs step p95 ~250-340 ms on UMA iGPUs, so auto delay carries a 300 ms scheduling
+        // reserve (total 450 ms margin; SRF_STREAM_VK_RESERVE_MS overrides it) to absorb OS/driver spikes without
+        // dropouts; the opt-in async pipeline (SRF_STREAM_PIPELINE=1) publishes one block late and carries its
+        // own pipeline delay reserve.
+        e->pipeline = !e->scnet && e->net->uses_vulkan() && cfg.optimize_balanced &&
+                      env_int("SRF_STREAM_PIPELINE", 0) != 0;
+        const int pipeline_reserve_ms = e->pipeline ? env_int("SRF_STREAM_PIPELINE_DELAY", 100) : 0;
         if (delay_ms <= 0) {
             const int d = e->an->latency_tokens;
 #if defined(__APPLE__) && defined(__x86_64__)
             const int scheduling_reserve_ms = 100;
 #else
-            const int scheduling_reserve_ms = 0;
+            const int scheduling_reserve_ms = e->net->uses_vulkan()
+                ? env_int("SRF_STREAM_VK_RESERVE_MS", e->pipeline ? 100 : 300)
+                : 0;
 #endif
-            delay_ms = int((d + cfg.A) * 40 + 26.75 + cfg.S * 40 + 150.0 + scheduling_reserve_ms + extra_margin_ms + 0.999);
+            delay_ms = int((d + cfg.A) * 40 + 26.75 + cfg.S * 40 + 150.0 + scheduling_reserve_ms + extra_margin_ms +
+                           pipeline_reserve_ms + 0.999);
         }
         e->delay = int(int64_t(delay_ms) * kSampleRate / 1000);
+        // The synthesis stage overlaps the CPU-side synthesis of step k with the analysis and GPU
+        // graph of step k+1.  Output, latency and the delay line are unchanged: each block still
+        // publishes right after its own synthesis; only the next step starts earlier.  It also
+        // takes over publishing entirely, which is what keeps the SPSC output FIFO single-producer.
+        // SRF_STREAM_OVERLAP=0 (and the warm-up path above) synthesize inline on the worker.
+        // On Vulkan the async pipeline (decided above, before the delay line is sized) supersedes
+        // the stage: the same overlap on one thread.
+        e->overlap = env_enabled("SRF_STREAM_OVERLAP");
+        if (e->overlap && !e->scnet && !e->pipeline) e->synth_worker = std::thread(&srf_stream::synth_loop, e.get());
         e->input.allocate(size_t(e->chunk) * 6 + 16384);
         e->output.allocate(size_t(e->delay) + 19200);
         e->played.store(-int64_t(e->delay), std::memory_order_relaxed);
@@ -434,6 +680,21 @@ static srf_stream* open_stream(const char* gguf_path, const StreamConfig& cfg,
     return e.release();
 }
 
+static bool backend_uses_vulkan(const char* backend) {
+#if defined(SRF_HAVE_VULKAN)
+    const std::string name = backend && *backend ? backend : "auto";
+    if (name.rfind("dev:Vulkan", 0) == 0) return true;
+    if (name == "gpu" || name == "auto") {
+        ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        return dev && std::strncmp(ggml_backend_dev_name(dev), "Vulkan", 6) == 0;
+    }
+    return false;
+#else
+    (void)backend;
+    return false;
+#endif
+}
+
 extern "C" {
 
 int srf_stream_sample_rate(void) { return kSampleRate; }
@@ -443,7 +704,9 @@ int srf_stream_channels(void) { return kChannels; }
 srf_stream* srf_stream_open(const char* gguf_path, int S, int A, int R, int N, int W,
                             double analysis_half_ms, double synth_half_ms, const char* backend,
                             int delay_ms, char* err, size_t err_len) {
-    return open_stream(gguf_path, {S, A, R, N, W}, analysis_half_ms, synth_half_ms, backend, delay_ms, err, err_len);
+    StreamConfig cfg{S, A, R, N, W};
+    cfg.optimize_balanced = backend_uses_vulkan(backend);
+    return open_stream(gguf_path, cfg, analysis_half_ms, synth_half_ms, backend, delay_ms, err, err_len);
 }
 
 srf_stream* srf_stream_open_original_base(const char* gguf_path, const char* backend, char* err, size_t err_len) {
@@ -472,8 +735,19 @@ srf_stream* srf_stream_open_sprime_profiled(const char* gguf_path, int tier, con
     // the optimized layout (trimmed heads, emitted-frame readback) pays off on accelerators; CPU keeps the reference
     // layout
     cfg.optimize_balanced = name != "cpu";
+    // Power Saving recompute window probe (R is a preset value, not free: R = S + A + 1 = 8
+    // passes validation but measurably changes the output — the 9th recomputed token is
+    // load-bearing — so the preset stays 9; SRF_TIER_ECO_{S,A,R,N,W} exist for A/B measurement only).
+    if (tier == SRF_TIER_POWER_SAVING) {
+        cfg.S = env_int("SRF_TIER_ECO_S", cfg.S);
+        cfg.A = env_int("SRF_TIER_ECO_A", cfg.A);
+        cfg.R = env_int("SRF_TIER_ECO_R", cfg.R);
+        cfg.N = env_int("SRF_TIER_ECO_N", cfg.N);
+        cfg.W = env_int("SRF_TIER_ECO_W", cfg.W);
+    }
     // Power Saving uses larger bursts. Its default Metal playback reserve absorbs GPU scheduling spikes.
-    const int extra_margin = name == "metal" && tier == SRF_TIER_POWER_SAVING ? 80 : 0;
+    int extra_margin = name == "metal" && tier == SRF_TIER_POWER_SAVING ? 80 : 0;
+    if (tier == SRF_TIER_POWER_SAVING) extra_margin = env_int("SRF_TIER_ECO_MARGIN", extra_margin);
     return open_stream(gguf_path, cfg, 62, 16, name.c_str(), 0, err, err_len, extra_margin, measured_p95);
 }
 
@@ -590,6 +864,14 @@ void srf_stream_close(srf_stream* e) {
     e->stop.store(true, std::memory_order_release);
     e->wake_worker();
     if (e->worker.joinable()) e->worker.join();
+    // The worker no longer submits anything; the synthesis stage drains what is left and exits.
+    // The flag is stored under synth_mu so the stage cannot check-then-sleep past it.
+    {
+        std::lock_guard<std::mutex> g(e->synth_mu);
+        e->synth_stop.store(true, std::memory_order_release);
+        e->synth_cv.notify_all();
+    }
+    if (e->synth_worker.joinable()) e->synth_worker.join();
     delete e;
 }
 
@@ -632,6 +914,7 @@ int srf_stream_reset(srf_stream* e) {
     if (!e || e->fatal) return -1;
     std::lock_guard<std::mutex> lock(e->eng_mu);
     try {
+        e->quiesce_synthesis();   // drain the stage; eng_mu keeps the worker from submitting meanwhile
         e->reset_engine();
     } catch (const std::exception& ex) {
         e->publish_error(ex.what());
@@ -639,12 +922,15 @@ int srf_stream_reset(srf_stream* e) {
     }
     e->input.clear();
     e->output.clear();
-    e->input_frame = e->output_frame = 0;
+    e->input_frame = 0;
+    e->output_frame.store(0, std::memory_order_relaxed);
     e->captured = 0;
     e->played = -int64_t(e->delay);
     e->in_samples = e->starved = e->steps = e->idle_blocks = 0;
     e->silent_blocks = 0;
     e->idle = false;
+    e->pipe_pending = false;   // reset_engine() (above) already synchronized the submitted graph away
+    e->pipe_warm = true;       // a restarted stream re-primes the delay line before deferring
     e->step_ms.clear();
     return 0;
 }

@@ -1,0 +1,31 @@
+#version 450
+
+// ggml_srf_add3 on Vulkan: out = a + b + c with b broadcast along dim 0.  a and the output are
+// fully contiguous; c has contiguous rows but may carry larger row strides (it is usually a view
+// of the previous block's output), passed as element strides.
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer A { float a[]; };
+layout(binding = 1, std430) readonly buffer B { float b[]; };
+layout(binding = 2, std430) readonly buffer C { float c[]; };
+layout(binding = 3, std430) writeonly buffer Output { float o[]; };
+layout(push_constant) uniform Params {
+    uint c_nb1;    // row strides of c in elements
+    uint c_nb2;
+    uint c_nb3;
+    uint n0;
+    uint n1;
+    uint n2;
+    uint total;    // n0 * n1 * n2 * n3
+} p;
+
+void main() {
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= p.total) return;
+    const uint col = idx % p.n0;
+    const uint row = idx / p.n0;
+    const uint i1 = row % p.n1;
+    const uint i2 = (row / p.n1) % p.n2;
+    const uint i3 = row / (p.n1 * p.n2);
+    const uint coff = i1 * p.c_nb1 + i2 * p.c_nb2 + i3 * p.c_nb3;
+    o[idx] = a[idx] + b[col] + c[coff + col];
+}

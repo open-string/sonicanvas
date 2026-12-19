@@ -840,6 +840,9 @@ struct vk_device_struct {
     vk_pipeline pipeline_reglu[2];
     vk_pipeline pipeline_swiglu[2];
     vk_pipeline pipeline_srf_swiglu;
+    vk_pipeline pipeline_srf_nrrope;
+    vk_pipeline pipeline_srf_add3;
+    vk_pipeline pipeline_srf_attn[2];      // 0: f32 K/V, 1: f16 K/V (the KV ring)
     vk_pipeline pipeline_swiglu_oai[2];
     vk_pipeline pipeline_geglu_erf[2];
     vk_pipeline pipeline_geglu_quick[2];
@@ -1358,6 +1361,42 @@ struct vk_op_diag_mask_push_constants {
     uint32_t ncols;
     uint32_t rows_per_channel;
     int32_t n_past;
+};
+
+struct vk_op_srf_nrrope_push_constants {
+    uint32_t d;
+    uint32_t n1;
+    uint32_t rows;
+    float eps;
+};
+
+struct vk_op_srf_attn_push_constants {
+    uint32_t D;
+    uint32_t H;
+    uint32_t Q;
+    uint32_t KV;
+    uint32_t B;
+    float scale;
+    uint32_t has_mask;
+    uint32_t q_nb1;   // byte strides; dim 0 is contiguous
+    uint32_t q_nb2;
+    uint32_t q_nb3;
+    uint32_t k_nb1;
+    uint32_t k_nb2;
+    uint32_t k_nb3;
+    uint32_t v_nb1;
+    uint32_t v_nb2;
+    uint32_t v_nb3;
+};
+
+struct vk_op_srf_add3_push_constants {
+    uint32_t c_nb1;   // row strides of c, in elements
+    uint32_t c_nb2;
+    uint32_t c_nb3;
+    uint32_t n0;
+    uint32_t n1;
+    uint32_t n2;
+    uint32_t total;
 };
 
 struct vk_op_rope_push_constants {
@@ -4848,6 +4887,18 @@ static void ggml_vk_load_shaders(vk_device& device) {
     ggml_vk_create_pipeline(device, device->pipeline_srf_swiglu, "srf_swiglu_f32",
                             srf_swiglu_f32_fp32_len, srf_swiglu_f32_fp32_data, "main", 3,
                             sizeof(uint32_t), {128, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_srf_nrrope, "srf_nrrope_f32",
+                            srf_nrrope_f32_fp32_len, srf_nrrope_f32_fp32_data, "main", 5,
+                            sizeof(vk_op_srf_nrrope_push_constants), {128, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_srf_add3, "srf_add3_f32",
+                            srf_add3_f32_fp32_len, srf_add3_f32_fp32_data, "main", 4,
+                            sizeof(vk_op_srf_add3_push_constants), {256, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_srf_attn[0], "srf_attn_f32",
+                            srf_attn_f32_fp32_len, srf_attn_f32_fp32_data, "main", 5,
+                            sizeof(vk_op_srf_attn_push_constants), {128, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_srf_attn[1], "srf_attn_f16kv",
+                            srf_attn_f16kv_fp32_len, srf_attn_f16kv_fp32_data, "main", 5,
+                            sizeof(vk_op_srf_attn_push_constants), {128, 1, 1}, {}, 1);
     CREATE_GLU(geglu_erf)
     CREATE_GLU(geglu_quick)
 #undef CREATE_GLU
@@ -13804,6 +13855,59 @@ static bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgr
             {width, (uint32_t)ggml_nrows(node), 1});
         break;
     }
+    case GGML_OP_SRF_NRROPE: {
+        auto & pipeline = ctx->device->pipeline_srf_nrrope;
+        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+        vk_op_srf_nrrope_push_constants pc{};
+        pc.d = (uint32_t)(node->ne[0] / 3);
+        pc.n1 = (uint32_t)node->ne[1];
+        pc.rows = (uint32_t)(node->ne[1] * node->ne[2] * node->ne[3]);
+        static_assert(sizeof(pc.eps) == 4, "eps is read from op_params as a float");
+        memcpy(&pc.eps, node->op_params, sizeof(pc.eps));
+        ggml_vk_dispatch_pipeline(ctx, compute_ctx, pipeline, {ggml_vk_tensor_subbuffer(ctx, src0),
+            ggml_vk_tensor_subbuffer(ctx, src1), ggml_vk_tensor_subbuffer(ctx, src2),
+            ggml_vk_tensor_subbuffer(ctx, src3), ggml_vk_tensor_subbuffer(ctx, node)}, pc,
+            {1, pc.rows, 1});
+        break;
+    }
+    case GGML_OP_SRF_ATTN: {
+        auto & pipeline = ctx->device->pipeline_srf_attn[src1->type == GGML_TYPE_F16 ? 1 : 0];
+        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+        vk_op_srf_attn_push_constants pc{};
+        pc.D = (uint32_t)node->ne[0];
+        pc.H = (uint32_t)node->ne[1];
+        pc.Q = (uint32_t)node->ne[2];
+        pc.KV = (uint32_t)src1->ne[2];
+        pc.B = (uint32_t)node->ne[3];
+        memcpy(&pc.scale, node->op_params, sizeof(pc.scale));
+        pc.has_mask = src3 != nullptr ? 1u : 0u;
+        pc.q_nb1 = (uint32_t)src0->nb[1]; pc.q_nb2 = (uint32_t)src0->nb[2]; pc.q_nb3 = (uint32_t)src0->nb[3];
+        pc.k_nb1 = (uint32_t)src1->nb[1]; pc.k_nb2 = (uint32_t)src1->nb[2]; pc.k_nb3 = (uint32_t)src1->nb[3];
+        pc.v_nb1 = (uint32_t)src2->nb[1]; pc.v_nb2 = (uint32_t)src2->nb[2]; pc.v_nb3 = (uint32_t)src2->nb[3];
+        ggml_vk_dispatch_pipeline(ctx, compute_ctx, pipeline, {ggml_vk_tensor_subbuffer(ctx, src0),
+            ggml_vk_tensor_subbuffer(ctx, src1), ggml_vk_tensor_subbuffer(ctx, src2),
+            src3 ? ggml_vk_tensor_subbuffer(ctx, src3) : ggml_vk_tensor_subbuffer(ctx, node),
+            ggml_vk_tensor_subbuffer(ctx, node)}, pc,
+            {pc.Q * pc.H * pc.B, 1, 1});   // one thread per output row (flat dispatch)
+        break;
+    }
+    case GGML_OP_SRF_ADD3: {
+        auto & pipeline = ctx->device->pipeline_srf_add3;
+        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+        vk_op_srf_add3_push_constants pc{};
+        pc.c_nb1 = (uint32_t)(node->src[2]->nb[1] / sizeof(float));
+        pc.c_nb2 = (uint32_t)(node->src[2]->nb[2] / sizeof(float));
+        pc.c_nb3 = (uint32_t)(node->src[2]->nb[3] / sizeof(float));
+        pc.n0 = (uint32_t)node->ne[0];
+        pc.n1 = (uint32_t)node->ne[1];
+        pc.n2 = (uint32_t)node->ne[2];
+        pc.total = (uint32_t)ggml_nelements(node);
+        ggml_vk_dispatch_pipeline(ctx, compute_ctx, pipeline, {ggml_vk_tensor_subbuffer(ctx, src0),
+            ggml_vk_tensor_subbuffer(ctx, src1), ggml_vk_tensor_subbuffer(ctx, src2),
+            ggml_vk_tensor_subbuffer(ctx, node)}, pc,
+            {pc.total, 1, 1});
+        break;
+    }
     case GGML_OP_GLU:
         switch (ggml_get_glu_op(node)) {
         case GGML_GLU_OP_GEGLU:
@@ -15575,6 +15679,13 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
     if (!ctx->device->support_async) {
         ggml_vk_synchronize(ctx);
+    } else {
+        // The graph's command buffers were submitted without a fence.  Some drivers (measured:
+        // Intel Gen11 iGPU on Windows) hold submissions back until a fence-carrying submission
+        // arrives, which would serialize ggml_backend_graph_compute_async behind its eventual
+        // synchronize.  An empty submission hands the batch to the hardware right away.
+        std::lock_guard<std::mutex> guard(queue_mutex);
+        ctx->device->compute_queue.queue.submit({}, {});
     }
 
     return GGML_STATUS_SUCCESS;
@@ -15919,6 +16030,13 @@ ggml_backend_t ggml_backend_vk_init(size_t dev_num) {
 
 bool ggml_backend_is_vk(ggml_backend_t backend) {
     return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_vk_guid());
+}
+
+bool ggml_backend_vk_srf_fusion_kernels(ggml_backend_t backend) {
+    if (!ggml_backend_is_vk(backend)) return false;
+    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+    return ctx->device->pipeline_srf_nrrope != nullptr && ctx->device->pipeline_srf_add3 != nullptr &&
+           ctx->device->pipeline_srf_attn[0] != nullptr;
 }
 
 bool ggml_backend_vk_uses_matrix_cores(ggml_backend_t backend) {
@@ -16454,6 +16572,66 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                    ggml_nrows(op) <= device->properties.limits.maxComputeWorkGroupCount[1] &&
                    (op->ne[0] + 127) / 128 <= device->properties.limits.maxComputeWorkGroupCount[0] &&
                    ggml_nelements(op->src[0]) <= UINT32_MAX;
+        }
+        case GGML_OP_SRF_NRROPE: {
+            const auto alignment = device->properties.limits.minStorageBufferOffsetAlignment;
+            const auto contig = [](const ggml_tensor * t) {
+                return t->nb[0] == sizeof(float) && t->nb[1] == (uint64_t)t->ne[0] * sizeof(float) &&
+                       t->nb[2] == (uint64_t)t->ne[1] * t->nb[1] && t->nb[3] == (uint64_t)t->ne[2] * t->nb[2];
+            };
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                   op->src[1]->type == GGML_TYPE_I32 && op->src[2]->type == GGML_TYPE_F32 &&
+                   op->src[3]->type == GGML_TYPE_F32 && contig(op) && contig(op->src[0]) &&
+                   ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op->src[2]) && ggml_is_contiguous(op->src[3]) &&
+                   op->src[1]->ne[0] == op->ne[1] && op->src[3]->ne[0] == 5 * op->ne[0] / 3 &&
+                   op->ne[0] / 3 <= 768 &&                       // shader shared row buffers
+                   ggml_nrows(op) <= device->properties.limits.maxComputeWorkGroupCount[1] &&
+                   op->src[0]->view_offs % alignment == 0 && op->src[1]->view_offs % alignment == 0 &&
+                   op->src[2]->view_offs % alignment == 0 && op->src[3]->view_offs % alignment == 0 &&
+                   op->view_offs % alignment == 0 &&
+                   ggml_nelements(op) <= UINT32_MAX;
+        }
+        case GGML_OP_SRF_ATTN: {
+            const auto alignment = device->properties.limits.minStorageBufferOffsetAlignment;
+            const ggml_tensor * q = op->src[0], * k = op->src[1], * v = op->src[2], * m = op->src[3];
+            // One thread per output row over a flat dispatch; rows are read as 8 vec4 blocks so head
+            // dim must be exactly 32 and the row strides 16-byte aligned (8-byte for the f16 KV ring,
+            // converted on load).  Anything else falls back to std_attn.
+            const uint64_t kv_align = k->type == GGML_TYPE_F16 ? 8u : 16u;
+            const auto strided = [](const ggml_tensor * t, uint64_t align) {
+                return t->nb[0] == ggml_type_size(t->type) && t->nb[1] <= UINT32_MAX && t->nb[2] <= UINT32_MAX &&
+                       t->nb[3] <= UINT32_MAX && t->nb[1] % align == 0 && t->nb[2] % align == 0 &&
+                       t->nb[3] % align == 0;
+            };
+            return op->type == GGML_TYPE_F32 && q->type == GGML_TYPE_F32 && k->type == v->type &&
+                   (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16) &&
+                   op->ne[0] == 32 && q->ne[0] == 32 && k->ne[0] == 32 && v->ne[0] == 32 && k->ne[2] <= 128 &&
+                   strided(q, 16) && strided(k, kv_align) && strided(v, kv_align) && ggml_is_contiguous(op) &&
+                   (!m || (m->type == GGML_TYPE_F32 && ggml_is_contiguous(m) && m->ne[0] == k->ne[2])) &&
+                   q->view_offs % 16 == 0 && k->view_offs % kv_align == 0 && v->view_offs % kv_align == 0 &&
+                   (!m || m->view_offs % alignment == 0) && op->view_offs % alignment == 0 &&
+                   ggml_nelements(op) <= UINT32_MAX &&
+                   (uint64_t)op->ne[2] * op->ne[1] * op->ne[3] <=
+                       (uint64_t)device->properties.limits.maxComputeWorkGroupCount[0] * 128;
+        }
+        case GGML_OP_SRF_ADD3: {
+            const auto alignment = device->properties.limits.minStorageBufferOffsetAlignment;
+            const auto contig = [](const ggml_tensor * t) {
+                return t->nb[0] == sizeof(float) && t->nb[1] == (uint64_t)t->ne[0] * sizeof(float) &&
+                       t->nb[2] == (uint64_t)t->ne[1] * t->nb[1] && t->nb[3] == (uint64_t)t->ne[2] * t->nb[2];
+            };
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                   op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_F32 &&
+                   ggml_is_contiguous_rows(op->src[2]) && ggml_is_contiguous(op->src[1]) &&
+                   op->src[1]->ne[0] == op->ne[0] && contig(op) && contig(op->src[0]) &&
+                   op->src[2]->nb[0] == sizeof(float) && op->src[2]->nb[1] % sizeof(float) == 0 &&
+                   op->src[2]->nb[2] % sizeof(float) == 0 && op->src[2]->nb[3] % sizeof(float) == 0 &&
+                   op->src[2]->nb[1] <= UINT32_MAX * sizeof(float) && op->src[2]->nb[2] <= UINT32_MAX * sizeof(float) &&
+                   op->src[2]->nb[3] <= UINT32_MAX * sizeof(float) &&
+                   op->src[0]->view_offs % alignment == 0 && op->src[1]->view_offs % alignment == 0 &&
+                   op->src[2]->view_offs % alignment == 0 && op->view_offs % alignment == 0 &&
+                   (ggml_nelements(op) + 255) / 256 <= device->properties.limits.maxComputeWorkGroupCount[0] &&
+                   ggml_nelements(op) <= UINT32_MAX;
         }
         case GGML_OP_SILU_BACK:
         case GGML_OP_RMS_NORM_BACK:

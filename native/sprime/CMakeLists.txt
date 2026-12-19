@@ -41,6 +41,9 @@ endif()
 if(MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|x64)$" AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM")
   # Windows separation already checks AVX2/FMA. Keep independent mic/drum entry points at baseline.
   set_source_files_properties(src/dsp.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|x64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Same intent as the MSVC flag above for gcc/clang x86-64 builds (mingw on Windows, Intel Macs).
+  set_source_files_properties(src/dsp.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 endif()
 
 add_library(srf_net STATIC src/net.cpp)

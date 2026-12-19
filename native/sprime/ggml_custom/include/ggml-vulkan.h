@@ -17,6 +17,9 @@ GGML_BACKEND_API bool ggml_backend_is_vk(ggml_backend_t backend);
 // Enabled capabilities of the device bound to this backend, for diagnostics.
 GGML_BACKEND_API bool ggml_backend_vk_uses_matrix_cores(ggml_backend_t backend);
 GGML_BACKEND_API bool ggml_backend_vk_runtime_info(ggml_backend_t backend, char * info, size_t size);
+// True when the fused SRF kernels (srf_nrrope / srf_add3 / srf_swiglu) were created for this
+// backend's device; lets the network builder pick the fused graph shapes without probing tensors.
+GGML_BACKEND_API bool ggml_backend_vk_srf_fusion_kernels(ggml_backend_t backend);
 GGML_BACKEND_API int  ggml_backend_vk_get_device_count(void);
 GGML_BACKEND_API void ggml_backend_vk_get_device_description(int device, char * description, size_t description_size);
 GGML_BACKEND_API bool ggml_backend_vk_get_discrete_key(int device, char * key, size_t size);

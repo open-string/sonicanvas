@@ -1082,6 +1082,10 @@ void process_shaders() {
     string_to_spv("reglu_f32",      "reglu.comp",       {{"A_TYPE", "float"},       {"D_TYPE", "float"}});
     string_to_spv("swiglu_f16",     "swiglu.comp",      {{"A_TYPE", "float16_t"},   {"D_TYPE", "float16_t"}});
     string_to_spv("srf_swiglu_f32", "srf_swiglu.comp", {}, false);
+    string_to_spv("srf_nrrope_f32", "srf_nrrope.comp", {}, false);
+    string_to_spv("srf_add3_f32", "srf_add3.comp", {}, false);
+    string_to_spv("srf_attn_f32", "srf_attn.comp", {}, false);
+    string_to_spv("srf_attn_f16kv", "srf_attn.comp", {{"QKV_F16", "1"}}, false);
     string_to_spv("swiglu_f32",     "swiglu.comp",      {{"A_TYPE", "float"},       {"D_TYPE", "float"}});
     string_to_spv("swiglu_oai_f16", "swiglu_oai.comp",  {{"A_TYPE", "float16_t"},   {"D_TYPE", "float16_t"}});
     string_to_spv("swiglu_oai_f32", "swiglu_oai.comp",  {{"A_TYPE", "float"},       {"D_TYPE", "float"}});

@@ -54,6 +54,17 @@ public:
     // tokens (0 when nothing was emitted).
     int step(std::vector<std::complex<float>>& est);
 
+    // Async pipeline split of step() for accelerators whose graph_compute can return before the GPU
+    // finishes (Vulkan).  step_submit() uploads the inputs and submits the graph; step_flush() waits
+    // for it and reads the masks back; step_masks() appends the masked spectra.  flush() must precede
+    // the next submit() (the graph arena is reused); between flush() and masks() the caller submits
+    // the next step so the host-side product overlaps the GPU.  step_submit() returns the tokens that
+    // flush()/masks() will emit, or -1 when there is no new token (nothing was submitted).
+    int step_submit();
+    int step_flush();
+    int step_masks(std::vector<std::complex<float>>& est);
+    bool step_pending() const;
+
     // Verification support: CPU copy, in the reference layout of SPEC.md §6, of a tensor of the CURRENT step.  `name` is the
     // suffix of the reference file name without the step prefix, e.g. "raw", "pre", "tok", "l03_ta", "l00_q1", "l11_kc",
     // "l00_slots", "l00_relq", "l00_mask", "upin", "fused", "pf", "hp", "heads", "est".  Returns false if not available.

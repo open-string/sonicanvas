@@ -347,11 +347,14 @@ struct SubRoFormerNet::Impl {
     bool fused_time_mix = false;
     bool geglu_fusion = false;
     bool simdgroup_projections = false;
+    bool vk_srf_fusion = false;                      // Vulkan carries the fused srf_nrrope/srf_add3 kernels
     bool std_ops = false;                            // compose the SRF ops from standard ggml ops (non CPU / Metal backends)
     int abl_attn = 0, abl_gemm = 0, bug_slot_shift = 0, debug = 0;
     int stop_layer = -1, skip_attn = 0;
     ggml_type wtype = GGML_TYPE_F32, imtype = GGML_TYPE_F32, kvtype = GGML_TYPE_F32;
     int R = 0, N = 0, W = 0, C = 0, Np = 0, max_k = 0;
+    int Cm = 0;                                       // host mirror period: 2*C so a deferred masks()
+                                                      // product still sees the frames add_features rotated out
     int D = kD, H = kH, FF = kFF, NL = kNL;          // model dims: srf.* GGUF metadata overrides (S' = 384/12/1024/6)
     // backend + weights
     ggml_backend_t backend = nullptr;
@@ -390,6 +393,15 @@ struct SubRoFormerNet::Impl {
     std::vector<float> heads_buf;                     // Balanced readback, emitted frames only
     std::vector<int64_t> last_slots, last_relq;
     std::vector<float> last_mask;                     // [N]
+    // async step pipeline: submit -> flush -> masks (see step_submit).  flush() must run before the next
+    // submit (the shared arena is reused); masks() only reads host buffers (the readback copy and the
+    // raw-ring mirror), so it may run while the next graph is already executing.
+    enum { PIPE_IDLE, PIPE_SUBMITTED, PIPE_FLUSHED } pipe_state = PIPE_IDLE;
+    bool pipe_flushed = false;                  // a flushed step whose masks product has not run yet
+    int pipe_e0 = 0, pipe_nE = 0;               // emission window of the flushed step (for masks())
+    StepParams pipe_sp;
+    Graph* pipe_g = nullptr;
+    const float* pipe_shared_masks = nullptr;   // Metal: masks read straight out of the shared arena until masks()
     // graphs
     std::map<std::string, std::unique_ptr<Graph>> graphs;
     ggml_gallocr_t step_workspace = nullptr;
@@ -417,7 +429,7 @@ struct SubRoFormerNet::Impl {
 
     Graph* get_graph(const StepParams& sp, long long& ns_build);
     Graph* build_graph(const StepParams& sp);
-    void compute(Graph* g);
+    void compute(Graph* g, bool async = false);
     void rebase(int shift);
     void set_balanced_features(const float* src, int frames);
     void set_inputs(const StepParams& sp);
@@ -428,6 +440,7 @@ struct SubRoFormerNet::Impl {
 // ==================================================================================================
 SubRoFormerNet::Impl::~Impl() {
     cur = nullptr;
+    if (backend && pipe_state != PIPE_IDLE) ggml_backend_synchronize(backend);   // never free in-flight work
     graphs.clear();
     rebase_graph.reset();
     if (step_workspace) ggml_gallocr_free(step_workspace);
@@ -465,6 +478,12 @@ void SubRoFormerNet::Impl::init(const std::string& gguf, const StreamConfig& c, 
 #endif
     // SRF_NET_STD_OPS=1 forces the standard-op path on CPU / Metal too (verification of that path against the fused ops)
     std_ops = (!is_metal && !ggml_backend_is_cpu(backend)) || env_int("SRF_NET_STD_OPS", 0) != 0;
+#if defined(SRF_HAVE_VULKAN)
+    // The fused GLSL kernels replace the std-op chains (bias+QK-norm+RoPE, a+b+c) with one dispatch
+    // each.  SRF_NET_VK_FUSED=0 falls back to the streaming std-op path for A/B measurement.
+    vk_srf_fusion = is_vulkan && c.optimize_balanced && !capture && !debug &&
+                    env_int("SRF_NET_VK_FUSED", 1) != 0 && ggml_backend_vk_srf_fusion_kernels(backend);
+#endif
 #if defined(SRF_HAVE_METAL)
     // The fused kernels are validated on Apple GPUs only; other Metal devices (AMD on Intel
     // Macs) answer with invalid or non-deterministic audio, so compose from standard ops there.
@@ -483,6 +502,9 @@ void SubRoFormerNet::Impl::init(const std::string& gguf, const StreamConfig& c, 
 #endif
     // The fused Metal attention kernel accepts an unpadded cache. The last
     // padded rows were masked out but still occupied space and rotated on rebase.
+    // (Vulkan FlashAttention tiles over the same padding; skipping the dead slots measured
+    // neutral-to-worse there — the ring stride alignment outweighs the saved slots — so it
+    // stays Metal-only.)
     if (is_metal && !std_ops && cfg.optimize_balanced && !capture && !debug) Np = N;
     load_weights(gguf);
 #if defined(SRF_HAVE_METAL)
@@ -785,7 +807,8 @@ void SubRoFormerNet::Impl::init_data() {
     abl_idx = mk_d({8192}, GGML_TYPE_I32);
     dbuf = ggml_backend_alloc_ctx_tensors(dctx, backend);
     if (!dbuf) throw std::runtime_error("net: cannot allocate the state buffer");
-    raw_host.assign((size_t)kFD * C * Bn, 0.f);
+    Cm = 2 * C;
+    raw_host.assign((size_t)kFD * Cm * Bn, 0.f);
     feats_buf.assign((size_t)kFD * 4 * max_k * Bn, 0.f);
     last_slots.assign(R, 0);
     last_relq.assign(R, 0);
@@ -793,6 +816,11 @@ void SubRoFormerNet::Impl::init_data() {
 }
 
 void SubRoFormerNet::Impl::reset_state() {
+    if (backend && pipe_state != PIPE_IDLE) ggml_backend_synchronize(backend);   // never clear state a graph is writing
+    pipe_state = PIPE_IDLE;
+    pipe_flushed = false;
+    pipe_g = nullptr;
+    pipe_shared_masks = nullptr;
     if (dbuf) ggml_backend_buffer_clear(dbuf, 0);
     if (band_pos) {
         std::vector<int32_t> bp(kBands);
@@ -852,7 +880,10 @@ Graph* SubRoFormerNet::Impl::get_graph(const StepParams& sp, long long& ns_build
     return g;
 }
 
-void SubRoFormerNet::Impl::compute(Graph* g) {
+// async = true: record and submit the graph without waiting for the GPU.  The submission is fully
+// flushed and waited on by the next ggml_backend_synchronize() (step_flush); nothing else may touch
+// the tensors or submit on this backend in between.
+void SubRoFormerNet::Impl::compute(Graph* g, bool async) {
     auto allocator = g->galloc ? g->galloc : step_workspace;
     if (!cfg.optimize_balanced || !g->allocated) {
         // The reusable buffer grows to the largest startup/steady shape. Each
@@ -872,9 +903,9 @@ void SubRoFormerNet::Impl::compute(Graph* g) {
             peak_model_bytes.store(std::max(bytes, peak_model_bytes.load(std::memory_order_relaxed)), std::memory_order_relaxed);
         }
     }
-    if (ggml_backend_graph_compute(backend, g->gf) != GGML_STATUS_SUCCESS) throw std::runtime_error("net: graph compute failed");
-    // ggml_backend_graph_compute already synchronizes before returning.
-    if (!cfg.optimize_balanced) ggml_backend_synchronize(backend);
+    if (ggml_backend_graph_compute_async(backend, g->gf) != GGML_STATUS_SUCCESS) throw std::runtime_error("net: graph compute failed");
+    // The sync wrapper already synchronizes before returning.
+    if (!async || !cfg.optimize_balanced) ggml_backend_synchronize(backend);
 }
 
 Graph* SubRoFormerNet::Impl::build_graph(const StepParams& sp) {
@@ -911,8 +942,10 @@ Graph* SubRoFormerNet::Impl::build_graph(const StepParams& sp) {
     auto mm = [&](ggml_tensor* wgt, ggml_tensor* x) -> ggml_tensor* {
         if (!abl_gemm) {
             ggml_tensor* r = ggml_mul_mat(ctx, wgt, x);
-            // Vulkan defaults to fp16 accumulation; this network's activations reach the fp16 limit (see below)
-            if (std_ops) ggml_mul_mat_set_prec(r, GGML_PREC_F32);
+            // Vulkan defaults to fp16 accumulation; this network's activations reach the fp16 limit (see below).
+            // SRF_NET_GEMM_F32ACC=0 keeps the faster fp16-accumulating kernels (S' tolerates it, see the
+            // acceptance notes) on devices without matrix cores.
+            if (std_ops && env_int("SRF_NET_GEMM_F32ACC", 1)) ggml_mul_mat_set_prec(r, GGML_PREC_F32);
             return r;
         }
         const int64_t n0 = wgt->ne[1], rows = ggml_nrows(x);
@@ -938,6 +971,10 @@ Graph* SubRoFormerNet::Impl::build_graph(const StepParams& sp) {
     auto attn = [&](ggml_tensor* q4, ggml_tensor* k4, ggml_tensor* v4, ggml_tensor* msk) -> ggml_tensor* {
         if (abl_attn) return ggml_cont(ctx, q4);
         if (!std_ops) return ggml_srf_attn(ctx, q4, k4, v4, msk, attn_scale, at);
+        if (vk_srf_fusion && env_int("SRF_NET_VK_ATTN", 1)) {   // the GLSL kernel beats FlashAttention on these tiny shapes many-fold
+            ggml_tensor* fused = ggml_srf_attn(ctx, q4, k4, v4, msk, attn_scale, at);
+            if (ggml_backend_supports_op(backend, fused)) return fused;
+        }
         if (env_int("SRF_NET_STD_FA", 1)) {
             ggml_tensor* o = std_attn_fa(ctx, q4, k4, v4, msk, attn_scale);
             if (ggml_backend_supports_op(backend, o)) return cast_to(ctx, o, at);
@@ -956,9 +993,17 @@ Graph* SubRoFormerNet::Impl::build_graph(const StepParams& sp) {
         return std_ops ? std_swiglu(ctx, x, bias, ty) : ggml_srf_swiglu(ctx, x, bias, ty);
     };
     auto add3 = [&](ggml_tensor* a, ggml_tensor* bias, ggml_tensor* x, ggml_type ty) -> ggml_tensor* {
+        if (vk_srf_fusion && ty == GGML_TYPE_F32 && x->type == GGML_TYPE_F32) {   // the GLSL kernel is f32-only
+            ggml_tensor* fused = ggml_srf_add3(ctx, a, bias, x, ty);
+            if (ggml_backend_supports_op(backend, fused)) return fused;
+        }
         return std_ops ? std_add3(ctx, a, bias, x, ty) : ggml_srf_add3(ctx, a, bias, x, ty);
     };
     auto nrrope = [&](ggml_tensor* x, ggml_tensor* pos, ggml_tensor* table, ggml_tensor* wv, float eps) -> ggml_tensor* {
+        if (vk_srf_fusion) {
+            ggml_tensor* fused = ggml_srf_nrrope(ctx, x, pos, table, wv, eps);
+            if (ggml_backend_supports_op(backend, fused)) return fused;
+        }
         return std_ops ? std_nrrope(ctx, x, pos, wv, eps) : ggml_srf_nrrope(ctx, x, pos, table, wv, eps);
     };
     // GEMM over a contiguous [n0, a, 1, c] activation: Metal prefers the 4-D form (see the up GEMM below), the other
@@ -1039,7 +1084,7 @@ Graph* SubRoFormerNet::Impl::build_graph(const StepParams& sp) {
         ggml_tensor* hn = rms(x, wb.n1, nullptr, kRmsEps, projection_input_type(wb.qkv)); // [dim, 128, ntok]
         auto* qkv = b.r3(mm(wb.qkv.w, b.r2(hn, dim, Bn * ntok)), 3 * dim, Bn, ntok);
         ggml_tensor* o;
-        if (streaming_vulkan) {
+        if (streaming_vulkan && !vk_srf_fusion) {
             // Band attention has no KV ring. Its Vulkan kernel can read Q, K and
             // the strided V directly, avoiding three packing copies per block.
             auto a = std_attention_heads(ctx, qkv, band_pos, wb.nrw, kRmsEps);
@@ -1109,7 +1154,7 @@ Graph* SubRoFormerNet::Impl::build_graph(const StepParams& sp) {
         ggml_tensor* hn = rms(hin, wt.n1, nullptr, kRmsEps, projection_input_type(wt.qkv));
         ggml_tensor* qkvr = mm(wt.qkv.w, b.r2(hn, D, nR * Bn));      // raw qkv GEMM output [3D, R*B]
         ggml_tensor *q4, *kv_rows;
-        if (streaming_vulkan) {
+        if (streaming_vulkan && !vk_srf_fusion) {
             auto heads = std_attention_heads(ctx, b.r3(qkvr, 3 * D, nR, Bn), pos_in, wt.nrw, kRmsEps);
             auto split = [&](ggml_tensor* t) {
                 return b.vw4(t, kDH, H, nR, Bn, f4(kDH), t->nb[1], t->nb[2], 0);
@@ -1292,7 +1337,7 @@ void SubRoFormerNet::Impl::set_balanced_features(const float* src, int frames) {
                 packed[b * kFD + c] = in[c * kBands + b];
             }
         }
-        const size_t pos = (size_t)(frames_in - frames + f) % (size_t)C;
+        const size_t pos = (size_t)(frames_in - frames + f) % (size_t)Cm;
         std::memcpy(raw_host.data() + pos * frame_size, packed, frame_size * sizeof(float));
     }
     ggml_backend_tensor_set(feats_in, feats_buf.data(), 0, frames * frame_size * sizeof(float));
@@ -1410,10 +1455,10 @@ void SubRoFormerNet::add_features(const float* feats, int k) {
     // Balanced populates its host mirror while packing the same frames for upload.
     if (!I.cfg.optimize_balanced) {
         for (size_t f = 0; f < nf; ++f) {
-            const size_t pos = ((size_t)I.frames_in + f) % (size_t)I.C;
+            const size_t pos = ((size_t)I.frames_in + f) % (size_t)I.Cm;
             const float* src = feats + f * frame;
             for (int c = 0; c < kFD; ++c) {                           // (frame, channel, band) -> [channel][frame][band]
-                std::memcpy(&I.raw_host[(size_t)c * kFD * I.C + pos * kFD], src + (size_t)c * kBands, (size_t)kBands * 4);
+                std::memcpy(&I.raw_host[(size_t)c * kFD * I.Cm + pos * kFD], src + (size_t)c * kBands, (size_t)kBands * 4);
             }
         }
     }
@@ -1421,10 +1466,154 @@ void SubRoFormerNet::add_features(const float* feats, int k) {
     n_feat += k;
 }
 
-int SubRoFormerNet::step(std::vector<std::complex<float>>& est) {
+bool SubRoFormerNet::step_pending() const { return impl_ && impl_->pipe_state != Impl::PIPE_IDLE; }
+
+int SubRoFormerNet::step_submit() {
     Impl& I = *impl_;
     const long long t0 = now_ns();
     last_ns_build = last_ns_compute = last_ns_readback = last_ns_mask = last_ns_total = 0;
+    if (I.pipe_state == Impl::PIPE_SUBMITTED) throw std::runtime_error("net: step_submit while a step awaits flush");
+    // a flushed-but-unmasked step is fine: its snapshot (pipe_e0/pipe_nE, heads_buf) is host-only and
+    // survives this submit; masks() runs after it, overlapping the submitted graph.
+    const int hi = n_feat, lo = hi - I.R;
+    if (hi - n <= 0) return -1;                                        // no new token
+    StepParams sp;
+    sp.k = (int)(I.pending.size() / ((size_t)kFPS * kFD * kBands));
+    if (sp.k < 1) return -1;
+    sp.hi = hi; sp.lo = lo; sp.P = std::max(0, -lo);
+    long long ns_build = 0, ns_rebase = 0;
+    if (hi - I.base >= env_int("SRF_NET_REBASE_LIMIT", kRebaseLimit)) {   // keep the RoPE positions inside the table
+        const int shift = std::max(hi - I.N, 0) - I.base;             // new base = oldest token the context can hold
+        const long long tb = now_ns();
+        I.rebase(shift);
+        ns_rebase = now_ns() - tb;
+        I.base += shift;
+        ++rebase_count;
+    }
+    sp.e0 = e0_next;
+    sp.e1 = std::max(0, hi - I.cfg.A);                                // emitted = not yet emitted, with A newer processed tokens
+    sp.emit = sp.e1 > sp.e0;
+    sp.c1 = sp.emit ? std::min(hi, sp.e1 + 1) : hi;                  // [e0, c1) get up + fusion (c1 = right context)
+    if (sp.emit && sp.e0 < lo) throw std::runtime_error("net: emitted token is outside the recomputed range (push smaller chunks)");
+    sp.nE = sp.emit ? sp.e1 - sp.e0 : 0;
+    sp.nU = sp.emit ? sp.c1 - sp.e0 : 0;
+    sp.t0 = sp.emit ? sp.e0 - lo : 0;
+    if (4 * sp.nU > I.C - kFPS) throw std::runtime_error("net: too many tokens per step for the pf ring");
+    sp.i_end = I.C - kFPS * (sp.c1 - sp.e1);                          // pf's last 4 frames belong to the right-context token
+    sp.i_start = sp.i_end - kFPS * sp.nE;                             // E's frames = pf[i_start : i_end]
+    sp.lo_i = std::max(0, sp.i_start - 3);
+    sp.L = sp.i_end + 3 - sp.lo_i;
+    sp.n_valid_pre = std::min(kFPS * hi, I.C);
+    sp.n_valid_post = std::min(kFPS * sp.c1, I.C);
+    if (sp.emit && I.stop_layer < 0) {       // (stop_layer >= 0: profiling, the graph has no emission)
+        if (I.pf_tok1 ? (I.pf_tok1 != sp.e0 + 1) : (sp.e0 != 0)) throw std::runtime_error("net: post-fusion ring is not aligned with the emitted range");
+    }
+    I.set_inputs(sp);
+    Graph* g = I.get_graph(sp, ns_build);
+    const long long t1 = now_ns();
+    I.compute(g, true);
+    I.cur = g;
+    g->last_use = ++I.clock;
+    const long long t2 = now_ns();
+    // ---- bookkeeping (engine.py); the host mirrors these live on are only read by masks(), which the
+    // caller runs (on this thread) before the next submit.
+    I.pending.clear();
+    n = hi;
+    sp.emit = sp.emit && I.stop_layer < 0;   // (stop_layer >= 0: profiling, the graph has no emission)
+    if (sp.emit) { e0_next = sp.e1; tokens_emitted += sp.nE; I.pf_tok1 = sp.c1; }
+    I.pipe_state = Impl::PIPE_SUBMITTED;
+    I.pipe_sp = sp;
+    I.pipe_g = g;
+    last_ns_build = ns_build;
+    last_ns_compute = (t2 - t1) + ns_rebase;   // submit duration; the GPU wait moves to step_flush()
+    last_ns_total = now_ns() - t0;
+    return sp.nE;
+}
+
+// Waits for the submitted graph and copies its masks out of the graph arena.  Must run before the
+// next step_submit() (the arena placement is reused) and before anything else touches the backend.
+int SubRoFormerNet::step_flush() {
+    Impl& I = *impl_;
+    if (I.pipe_state == Impl::PIPE_IDLE) return 0;
+    if (I.pipe_state != Impl::PIPE_SUBMITTED) return I.pipe_sp.emit ? I.pipe_sp.nE : 0;
+    const long long t0 = now_ns();
+    ggml_backend_synchronize(I.backend);
+    const long long t1 = now_ns();
+    last_ns_compute += t1 - t0;               // the wait completes the compute timing of this step
+    if (I.pipe_sp.emit) {
+        Graph* g = I.pipe_g;
+        const int n_frames = kFPS * I.pipe_sp.nE;
+        constexpr size_t head_frame_size = (size_t)kBands * kStems * kFD;
+        const size_t first = size_t(g->head_start) * head_frame_size;
+        if (I.cfg.optimize_balanced && g->heads->type == GGML_TYPE_F32) {
+#if defined(SRF_HAVE_METAL)
+            // compute() has synchronized. Finish consuming the shared arena before the next graph;
+            // valid until then because the deferred pipeline (Vulkan) never takes this branch.
+            if (I.is_metal) I.pipe_shared_masks = static_cast<const float*>(ggml_backend_metal_get_shared_tensor_data(g->heads)) + first;
+#endif
+            if (!I.pipe_shared_masks) {
+                I.heads_buf.resize(n_frames * head_frame_size);
+                ggml_backend_tensor_get(g->heads, I.heads_buf.data(), first * sizeof(float), I.heads_buf.size() * sizeof(float));
+            }
+        } else {
+            I.read(g->heads, I.heads_buf);
+        }
+        last_ns_readback = now_ns() - t1;
+    }
+    I.pipe_state = Impl::PIPE_FLUSHED;
+    I.pipe_flushed = true;
+    I.pipe_e0 = I.pipe_sp.emit ? I.pipe_sp.e0 : 0;
+    I.pipe_nE = I.pipe_sp.emit ? I.pipe_sp.nE : 0;
+    return I.pipe_sp.emit ? I.pipe_sp.nE : 0;
+}
+
+// Appends the masked spectra of the flushed step: host complex product of the features and the stem
+// masks.  est[s][ch][band][frame][bin] = complex(feats) * complex(mask),  channel = ch * 64 + bin * 2 + (re, im).
+int SubRoFormerNet::step_masks(std::vector<std::complex<float>>& est) {
+    Impl& I = *impl_;
+    if (!I.pipe_flushed) return 0;
+    const int emit_e0 = I.pipe_e0, emit_nE = I.pipe_nE;
+    const bool emit = emit_nE > 0;
+    const long long t0 = now_ns();
+    if (emit) {
+        const int n_frames = kFPS * emit_nE;
+        constexpr size_t head_frame_size = (size_t)kBands * kStems * kFD;
+        const float* masks = I.pipe_shared_masks ? I.pipe_shared_masks : I.heads_buf.data();
+        const size_t start = est.size();
+        est.resize(start + size_t(n_frames) * head_frame_size / 2);
+        auto* dest = est.data() + start;
+        const size_t feature_stride = I.cfg.optimize_balanced ? 1 : (size_t)kFD * I.Cm;
+        for (int s = 0; s < kStems; ++s) for (int ch = 0; ch < 2; ++ch) for (int band = 0; band < kBands; ++band) {
+            for (int l = 0; l < n_frames; ++l) {
+                const float* mk = &masks[((size_t)l * kBands + (size_t)band) * (kStems * kFD) + (size_t)(s * kFD + ch * 64)];
+                const size_t fpos = ((size_t)(kFPS * emit_e0 + l)) % (size_t)I.Cm;  // absolute frame 4*e0 + l
+                const size_t feature_offset = I.cfg.optimize_balanced ? (fpos * kBands + band) * kFD + ch * 64
+                                                                       : (size_t)(ch * 64) * feature_stride + fpos * kFD + band;
+                const float* ft = &I.raw_host[feature_offset];
+                for (int fbin = 0; fbin < 32; ++fbin) {
+                    const float mr = mk[2 * fbin], mi = mk[2 * fbin + 1];
+                    const float fr = ft[(size_t)(2 * fbin) * feature_stride], fi = ft[(size_t)(2 * fbin + 1) * feature_stride];
+                    dest[fbin] = {fr * mr - fi * mi, fr * mi + fi * mr};
+                }
+                dest += 32;
+            }
+        }
+    }
+    last_ns_mask = now_ns() - t0;
+    // pipe_state and pipe_g stay as-is: the next submit may already be in flight and owns them.
+    // masks() consumed the flushed snapshot (pipe_e0/pipe_nE, heads_buf) only.
+    I.pipe_shared_masks = nullptr;
+    I.pipe_flushed = false;
+    return emit_nE;
+}
+
+int SubRoFormerNet::step(std::vector<std::complex<float>>& est) {
+    // The classic synchronous step, verbatim (engine.py semantics).  The async pipeline splits this
+    // into step_submit / step_flush / step_masks; both paths must stay equivalent.
+    Impl& I = *impl_;
+    const long long t0 = now_ns();
+    last_ns_build = last_ns_compute = last_ns_readback = last_ns_mask = last_ns_total = 0;
+    if (I.pipe_state == Impl::PIPE_SUBMITTED || I.pipe_flushed) throw std::runtime_error("net: step while a step awaits flush/masks");
     const int hi = n_feat, lo = hi - I.R;
     if (hi - n <= 0) return 0;                                         // no new token
     StepParams sp;
@@ -1499,11 +1688,11 @@ int SubRoFormerNet::step(std::vector<std::complex<float>>& est) {
         const size_t start = est.size();
         est.resize(start + size_t(n_frames) * head_frame_size / 2);
         auto* dest = est.data() + start;
-        const size_t feature_stride = I.cfg.optimize_balanced ? 1 : (size_t)kFD * I.C;
+        const size_t feature_stride = I.cfg.optimize_balanced ? 1 : (size_t)kFD * I.Cm;
         for (int s = 0; s < kStems; ++s) for (int ch = 0; ch < 2; ++ch) for (int band = 0; band < kBands; ++band) {
             for (int l = 0; l < n_frames; ++l) {
                 const float* mk = &masks[((size_t)(lh0 + l) * kBands + (size_t)band) * (kStems * kFD) + (size_t)(s * kFD + ch * 64)];
-                const size_t fpos = ((size_t)(kFPS * sp.e0 + l)) % (size_t)I.C;   // absolute frame 4*e0 + l
+                const size_t fpos = ((size_t)(kFPS * sp.e0 + l)) % (size_t)I.Cm;  // absolute frame 4*e0 + l
                 const size_t feature_offset = I.cfg.optimize_balanced ? (fpos * kBands + band) * kFD + ch * 64
                                                                        : (size_t)(ch * 64) * feature_stride + fpos * kFD + band;
                 const float* ft = &I.raw_host[feature_offset];
