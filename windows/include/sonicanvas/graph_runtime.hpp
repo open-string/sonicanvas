@@ -19,6 +19,7 @@ public:
     virtual void midi_read(MidiBatch&) noexcept {}
     virtual void midi_write(const MidiBatch&) noexcept {}
     virtual void process(const GraphNode&,const float*,float*,size_t,const MidiBatch&) noexcept {}
+    virtual void separator(const GraphNode&,const float*,float*,size_t) noexcept {}
     virtual void audio_stop() noexcept {}
     virtual Json command(const std::string&,const Json&) { throw std::runtime_error("unsupported stream command"); }
 };

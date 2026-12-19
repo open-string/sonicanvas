@@ -14,7 +14,7 @@ constexpr size_t graph_quantum = 480;
 constexpr double graph_rate = 48000.0;
 
 struct GraphNode {
-    enum class Kind { input, application, system, tone, mixer, filter, device, recorder, soundcard, player, midi, midiout, seq, plugin };
+    enum class Kind { input, application, system, tone, mixer, filter, device, recorder, soundcard, player, midi, midiout, seq, plugin, separator };
     struct Edge { size_t source; size_t from_channel; size_t to_channel;std::vector<float> delay;size_t position=0; };
     std::string id, product_kind, block_id;
     Kind kind;
@@ -52,6 +52,7 @@ public:
     virtual void midi_read(const GraphNode&,MidiBatch&) noexcept {}
     virtual void midi_write(const GraphNode&,const MidiBatch&) noexcept {}
     virtual void plugin(const GraphNode&,const float*,float*,size_t,const MidiBatch&) noexcept {}
+    virtual void separator(const GraphNode&,const float*,float*,size_t) noexcept {}
 };
 
 class AudioGraph final {

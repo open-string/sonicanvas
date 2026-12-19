@@ -64,6 +64,12 @@ struct GraphRuntime::Io final : GraphIo {
     if (entry != plan.sources.end())
       entry->second.stream->process(node, in, out, frames, notes);
   }
+  void separator(const GraphNode &node, const float *in, float *out,
+                 size_t frames) noexcept override {
+    const auto entry = plan.sources.find(node.id);
+    if (entry != plan.sources.end())
+      entry->second.stream->separator(node, in, out, frames);
+  }
 };
 GraphRuntime::GraphRuntime(StreamFactory factory)
     : factory_(std::move(factory)), worker_([this] { run(); }) {}
@@ -150,34 +156,42 @@ Json GraphRuntime::set(const Json &profile) {
             render ? node.kind == GraphNode::Kind::device ||
                          node.kind == GraphNode::Kind::soundcard ||
                          node.kind == GraphNode::Kind::midiout
-                   : node.kind == GraphNode::Kind::input ||
-                         node.kind == GraphNode::Kind::application ||
-                         node.kind == GraphNode::Kind::system ||
-                         node.kind == GraphNode::Kind::soundcard ||
-                         node.kind == GraphNode::Kind::plugin ||
-                         (node.kind == GraphNode::Kind::midi &&
-                          !node.reference.value("virtual", false)) ||
-                         (node.kind == GraphNode::Kind::player && node.on &&
-                          !node.file.empty());
+                  : node.kind == GraphNode::Kind::input ||
+                        node.kind == GraphNode::Kind::application ||
+                        node.kind == GraphNode::Kind::system ||
+                        node.kind == GraphNode::Kind::soundcard ||
+                        node.kind == GraphNode::Kind::plugin ||
+                        node.kind == GraphNode::Kind::separator ||
+                        (node.kind == GraphNode::Kind::midi &&
+                         !node.reference.value("virtual", false)) ||
+                        (node.kind == GraphNode::Kind::player && node.on &&
+                         !node.file.empty());
         if (!needed)
           continue;
         auto &bindings = render ? next->outputs : next->sources;
+        const std::string sep_suffix =
+            node.kind == GraphNode::Kind::separator
+                ? ":" + node.parameters.value("sepPreset", std::string("balanced"))
+                : std::string();
         const std::string key = node.product_kind + ":" +
                                 node.reference.dump() + ":" +
                                 std::to_string(node.channels) + ":" +
                                 (render ? "render" : "capture") + ":" +
-                                node.file + ":" + (node.loop ? "loop" : "once");
+                                node.file + ":" + (node.loop ? "loop" : "once") +
+                                sep_suffix;
         bool reused = false;
         if (old && old->graph.profile_id() == next->graph.profile_id()) {
           const auto &prior = render ? old->outputs : old->sources;
           const auto found = prior.find(node.id);
           if (found != prior.end() && found->second.key == key &&
-              (node.kind != GraphNode::Kind::plugin ||
-               ((found->second.saved_state == node.parameters.value("pluginState", std::string()) &&
-                  found->second.saved_revision == found->second.stream->status().value("parameterRevision",uint64_t{0})) ||
-                found->second.model_state ==
-                    node.parameters.value("pluginState", std::string()))) &&
-              found->second.stream->status().value("running", false)) {
+              (node.kind == GraphNode::Kind::separator ||
+               ((node.kind != GraphNode::Kind::plugin &&
+                 found->second.stream->status().value("running", false)) ||
+                (node.kind == GraphNode::Kind::plugin &&
+                 ((found->second.saved_state == node.parameters.value("pluginState", std::string()) &&
+                   found->second.saved_revision == found->second.stream->status().value("parameterRevision",uint64_t{0})) ||
+                  found->second.model_state ==
+                      node.parameters.value("pluginState", std::string())))))) {
             auto binding = found->second;
             binding.model_state =
                 node.parameters.value("pluginState", std::string());

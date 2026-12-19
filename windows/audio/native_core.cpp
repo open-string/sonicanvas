@@ -4,9 +4,13 @@
 #include "discovery.hpp"
 #include "plugin_host.hpp"
 #include "platform.hpp"
+#include "separator_stream.hpp"
 #include <cstdio>
 #include <io.h>
 #include <windows.h>
+#ifdef SONICANVAS_HAVE_SPRIME
+#include "srf_stream.h"
+#endif
 namespace sonicanvas::win {
 Json midi_devices();
 Json app_route(const std::string &, const Json &);
@@ -118,17 +122,32 @@ int run_native_core() {
           return make_midi(node, render);
         if (node.kind == GraphNode::Kind::player)
           return make_media_player(node);
+        if (node.kind == GraphNode::Kind::separator)
+          return make_separator(node);
         return std::make_shared<Stream>(node, render);
       });
   return core_protocol(
       runtime,
       [](const std::string &method, const Json &params) -> Json {
         if(method=="core.compatibility")return probe_process_loopback();
-        if (method == "core.hello")
+        if (method == "core.hello") {
+          Json sep = {{"presets", {"balanced", "lowlat", "eco", "saver", "quality",
+                                   "b-balanced", "b-quality", "b-hiq", "scnet"}},
+                      {"default", "balanced"}};
+#ifdef SONICANVAS_HAVE_SPRIME
+          char gpu_name[256] = {0};
+          if (srf_stream_discrete_gpu(gpu_name, sizeof gpu_name) != 1) {
+            sep = {{"presets", {"saver", "eco"}},
+                   {"default", "saver"}};
+          }
+#endif
           return {{"name", "sc-audio-win"},  {"protocol", 1},
                   {"platform", "windows"},   {"audioGraph", true},
-                  {"processLoopback", true}, {"ownedCableSupport", true},{"operatingSystem",platform_info()},
+                  {"processLoopback", true}, {"ownedCableSupport", true},
+                  {"operatingSystem", platform_info()},
+                  {"separator", sep},
                   {"rate", 48000},           {"quantum", 480}};
+        }
         if (method.starts_with("app.route."))
           return app_route(method, params);
         if(method=="device.control" || method=="system.defaults" || method=="system.setDefault")return device_control(method,params);

@@ -87,7 +87,7 @@ AudioGraph AudioGraph::compile(const Json& profile) {
     AudioGraph graph;graph.profile_id_=profile.value("id","");
     const std::unordered_map<std::string,GraphNode::Kind> kinds={{"input",GraphNode::Kind::input},{"application",GraphNode::Kind::application},{"system",GraphNode::Kind::system},
         {"tone",GraphNode::Kind::tone},{"mixer",GraphNode::Kind::mixer},{"filter",GraphNode::Kind::filter},{"device",GraphNode::Kind::device},{"recorder",GraphNode::Kind::recorder},
-        {"soundcard",GraphNode::Kind::soundcard},{"player",GraphNode::Kind::player},{"midi",GraphNode::Kind::midi},{"midiout",GraphNode::Kind::midiout},{"seq",GraphNode::Kind::seq},{"plugin",GraphNode::Kind::plugin}};
+        {"soundcard",GraphNode::Kind::soundcard},{"player",GraphNode::Kind::player},{"midi",GraphNode::Kind::midi},{"midiout",GraphNode::Kind::midiout},{"seq",GraphNode::Kind::seq},{"plugin",GraphNode::Kind::plugin},{"separator",GraphNode::Kind::separator}};
     Json signature=Json::array();signature.push_back(graph.profile_id_);
     for(const auto& spec:flat.at("nodes")) {
         GraphNode n;n.id=spec.at("id").get<std::string>();n.product_kind=spec.at("kind").get<std::string>();
@@ -97,6 +97,7 @@ AudioGraph AudioGraph::compile(const Json& profile) {
         n.channels=count(spec,"channels",2,(n.kind==GraphNode::Kind::midi || n.kind==GraphNode::Kind::midiout || n.kind==GraphNode::Kind::seq) ? 0 : 1);n.inputs=count(spec,"inChannels",0,0);
         if(n.kind==GraphNode::Kind::device || n.kind==GraphNode::Kind::soundcard)n.inputs=n.channels;
         if(n.kind==GraphNode::Kind::mixer && n.channels!=1)throw std::runtime_error("mixer must have one output channel");
+        if(n.kind==GraphNode::Kind::separator && (n.channels!=4 || n.inputs!=2))throw std::runtime_error("separator must have 2 input and 4 output channels");
         const auto p=spec.value("params",Json::object());n.reference=spec.value("ref",Json::object());
         if(n.kind==GraphNode::Kind::plugin && (n.reference.value("path",std::string()).empty() || n.reference.value("pluginId",std::string()).empty()))throw std::runtime_error("plugin requires path and pluginId");
         n.parameters=p;n.plugin_spec=Json({{"pluginParams",p.value("pluginParams",Json::object())}}).dump();
@@ -214,6 +215,11 @@ bool AudioGraph::process(GraphIo& io,size_t frames) noexcept {
             }
         } else if(n.kind==GraphNode::Kind::plugin) {
             io.plugin(n,n.input.data(),n.output.data(),frames,n.notes);
+            for(size_t f=0;f<frames;++f)for(size_t c=0;c<n.channels;++c) {
+                float& x=n.output[f*n.channels+c];x=std::isfinite(x) ? x*(start+(end-start)*float(f+1)/float(frames)) : 0;
+            }
+        } else if(n.kind==GraphNode::Kind::separator) {
+            io.separator(n,n.input.data(),n.output.data(),frames);
             for(size_t f=0;f<frames;++f)for(size_t c=0;c<n.channels;++c) {
                 float& x=n.output[f*n.channels+c];x=std::isfinite(x) ? x*(start+(end-start)*float(f+1)/float(frames)) : 0;
             }

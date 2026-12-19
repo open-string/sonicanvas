@@ -69,6 +69,44 @@ int main() {
         auto aligned=AudioGraph::compile(compensated);aligned.compensate({{"fx",37}});Io impulse;aligned.process(impulse);
         for(size_t f=0;f<480;++f){require(impulse.recorded[f*2]==impulse.recorded[f*2+1],"plugin and direct path must align at fan-in");require(impulse.recorded[f*2]==(f<37 ? 0.0f : .2f),"latency compensation delay length");}
         auto resumed=AudioGraph::compile(compensated);resumed.compensate({{"fx",37}});resumed.adopt_state(aligned);resumed.process(impulse);require(impulse.recorded[0]==.2f && impulse.recorded[1]==.2f,"latency delay survives graph replacement");
+
+        // Separator: 2-in / 4-mono-stem out routing, gain ramp, and PDC compensation.
+        struct SepIo final:GraphIo {
+            std::array<float,graph_quantum*64> recorded{};
+            size_t seen_in=0;
+            void read(const GraphNode&,float* pcm,size_t frames) noexcept override {
+                for(size_t f=0;f<frames;++f){pcm[f*2]=.4f;pcm[f*2+1]=-.2f;}
+            }
+            void separator(const GraphNode& n,const float* in,float* out,size_t frames) noexcept override {
+                seen_in+=frames;
+                for(size_t f=0;f<frames;++f)for(size_t c=0;c<n.channels;++c)out[f*n.channels+c]=in ? in[f*n.inputs+(c%2)] : 0.0f;
+            }
+            void write(const GraphNode&,const float* pcm,size_t frames,size_t channels) noexcept override {
+                std::copy_n(pcm,frames*channels,recorded.data());
+            }
+        };
+        auto sep=node("sep","separator",4,2);sep["params"]["sepPreset"]="saver";sep["params"]["volume"]=.5;
+        Json sp={{"id","sep-test"},{"nodes",{input,sep,rec}},
+            {"edges",{edge("input","sep"),edge("input","sep",1,1),edge("sep","rec",0,0),edge("sep","rec",3,1)}}};
+        auto sep_g=AudioGraph::compile(sp);sep_g.compensate({{"sep",11}});
+        SepIo sio;require(sep_g.process(sio),"process separator graph");
+        require(sio.seen_in==graph_quantum,"separator received one quantum");
+        require(sep_g.levels()["sep-test"]["nodes"]["sep"]["outCh"].size()==4,"separator reports 4 stem meters");
+        for(size_t f=0;f<graph_quantum;++f){
+            require(std::abs(sio.recorded[f*2]-.2f)<1e-6,"separator stem 0 routed to output L with gain");
+            require(std::abs(sio.recorded[f*2+1]-(-.1f))<1e-6,"separator stem 3 routed to output R with gain");
+        }
+        // Verify mute ramp transitions cleanly across one quantum.
+        sp["nodes"][1]["params"]["muted"]=true;auto sep_muted=AudioGraph::compile(sp);sep_muted.adopt_state(sep_g);
+        require(sep_muted.process(sio),"process muted separator graph");
+        require(std::abs(sio.recorded[0]-.2f*(1.0f-1.0f/480.0f))<1e-6 && std::abs(sio.recorded[(graph_quantum-1)*2])<1e-6,"separator mute ramp across one quantum");
+        auto bad_sep=node("badsep","separator",2,2);
+        Json bsp={{"id","bad-sep"},{"nodes",{input,bad_sep,rec}},{"edges",{edge("input","badsep"),edge("badsep","rec")}}};
+        rejects([&]{AudioGraph::compile(bsp);});
+        auto bad_sep_in=node("badsep","separator",4,4);
+        Json bsp2={{"id","bad-sep-in"},{"nodes",{input,bad_sep_in,rec}},{"edges",{edge("input","badsep"),edge("badsep","rec")}}};
+        rejects([&]{AudioGraph::compile(bsp2);});
+
         auto invalid=p;invalid["nodes"].push_back(input);rejects([&]{AudioGraph::compile(invalid);});
         invalid=p;invalid["edges"].push_back(edge("filter","mix"));rejects([&]{AudioGraph::compile(invalid);});
         invalid=p;invalid["edges"].push_back(edge("input","mix",63));rejects([&]{AudioGraph::compile(invalid);});

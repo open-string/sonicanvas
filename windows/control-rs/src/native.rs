@@ -893,15 +893,16 @@ impl Supervisor {
                 }
             }
         }
-        let (protocol, platform, pid) = {
+        let (protocol, platform, pid, separator) = {
             let state = self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             (
                 state.hello.get("protocol").cloned().unwrap_or(Value::Null),
                 state.hello.get("platform").cloned().unwrap_or(Value::Null),
                 state.child_pid,
+                state.hello.get("separator").cloned().unwrap_or(Value::Null),
             )
         };
-        let hw = json!({
+        let mut hw = json!({
             "available": true,
             "version": protocol,
             "started": true,
@@ -914,6 +915,11 @@ impl Supervisor {
             "rate": 48,
             "lateQuanta": status["lateQuanta"].clone()
         });
+        if !separator.is_null() {
+            hw.as_object_mut()
+                .unwrap()
+                .insert("separator".into(), separator);
+        }
         let ambient = match self.call("core.ambient", json!({})).await {
             Ok(v) => v,
             Err(CallError::Model(_)) => json!({}),
