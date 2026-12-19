@@ -372,7 +372,12 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
                                                           length:size
                                                          options:MTLResourceStorageModeShared
                                                      deallocator:nil];
-
+        if (!buf_dst) {
+            // same fallback as ggml_metal_buffer_get_tensor: stage through an owned buffer instead of
+            // aborting (newBufferWithBytesNoCopy can fail transiently, e.g. under memory pressure)
+            GGML_LOG_WARN("%s: newBufferWithBytesNoCopy failed for %zu bytes, falling back to a staging copy\n", __func__, size);
+            buf_dst = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
+        }
         GGML_ASSERT(buf_dst);
 
         struct ggml_metal_buffer_id bid_src = ggml_metal_get_buffer_id(tensor);
@@ -396,12 +401,17 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
 
         [encoder endEncoding];
         [cmd_buf commit];
+
+        if (buf_dst.contents != data) {
+            // staging fallback: the blit landed in our buffer instead of the caller's, so copy it out
+            // here (this rare path blocks; the NoCopy path above stays asynchronous)
+            [cmd_buf waitUntilCompleted];
+            memcpy(data, buf_dst.contents, size);
+        }
+
         [buf_dst release];
 
-        // do not wait here for completion
-        //[cmd_buf waitUntilCompleted];
-
-        // instead, remember a reference to the command buffer and wait for it later if needed
+        // remember a reference to the command buffer and wait for it later if needed
         [ctx->cmd_bufs_ext addObject:cmd_buf];
         ctx->cmd_buf_last = cmd_buf;
 
