@@ -677,6 +677,31 @@ ggml_metal_device_t ggml_metal_device_init(int device) {
     if (dev->mtl_device == nil) {
         dev->mtl_device = MTLCreateSystemDefaultDevice();
 
+        // GGML_METAL_DEVICE picks a specific GPU on dual-GPU Macs: "low" / "high" selects by
+        // isLowPower, any other non-empty value is a case-insensitive substring of the device
+        // name (e.g. "UHD"). Only MTLCopyAllDevices is touched, so picking "low" never powers
+        // up the discrete GPU the way MTLCreateSystemDefaultDevice does. Falls back to the
+        // default device when nothing matches.
+        const char * pick = getenv("GGML_METAL_DEVICE");
+        if (pick && *pick) {
+            NSString * want = [NSString stringWithUTF8String:pick];
+            NSArray * devices = MTLCopyAllDevices();
+            id<MTLDevice> found = nil;
+            for (id<MTLDevice> cand in devices) {
+                BOOL hit = [want caseInsensitiveCompare:@"low"]  == NSOrderedSame && cand.isLowPower;
+                hit     = hit || ([want caseInsensitiveCompare:@"high"] == NSOrderedSame && !cand.isLowPower);
+                hit     = hit || ([[cand name] localizedCaseInsensitiveContainsString:want]);
+                if (hit) { found = [cand retain]; break; }
+            }
+            [devices release];
+            if (found) {
+                GGML_LOG_INFO("%s: GGML_METAL_DEVICE=%s picked %s\n", __func__, pick, [[found name] UTF8String]);
+                dev->mtl_device = found;
+            } else {
+                GGML_LOG_WARN("%s: GGML_METAL_DEVICE=%s matched no device, using the default\n", __func__, pick);
+            }
+        }
+
         if (dev->mtl_device) {
             dev->mtl_queue = [dev->mtl_device newCommandQueue];
             if (dev->mtl_queue == nil) {
@@ -1811,7 +1836,7 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor * 
             buf_src = [buf->dev->mtl_device newBufferWithLength:size options:MTLResourceStorageModeShared];
             GGML_ASSERT(buf_src);
             memcpy(buf_src.contents, data_ptr, size);
-            [buf_src didModifyRange:NSMakeRange(0, size)];
+            // shared staging buffer: the memcpy is GPU-visible as-is (didModifyRange is managed-only)
         }
 
         // dst

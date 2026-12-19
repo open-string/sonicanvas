@@ -1,12 +1,15 @@
 # 分离器引擎的平台差异（Apple Silicon / Intel Mac）
 
-更新日期：2026-12-13。
+更新日期：2026-12-19。
 
 分离器节点的引擎（`native/sprime/`）是 Separatit `engine/` 的逐字节副本。本文记录 Separatit
 `intel-mac-support` 分支（`83916a9`、`5221dbb`，基于 0.5.0）及其后的 `a682bb8`（调度储备只给 Intel Mac
 构建，分支 `intel-only-scheduling-reserve`）同步进 Sonicanvas 之后：引擎在各平台的走法、Intel Mac
-（AMD 独显）上的实测，以及下次同步的步骤。按机器开放档位（Intel Mac 只开放 eco）是本仓自己的改动，
-也记在这里。上游对应文档是 Separatit 的 `docs/platform-differences.md`。
+（AMD 独显）上的实测，以及下次同步的步骤。按机器开放档位（Intel Mac 开放 eco 与 saver）是本仓自己的
+改动，也记在这里。上游对应文档是 Separatit 的 `docs/platform-differences.md`。
+
+2026-12-19 本仓新增 saver 档（S′ 10/1/11，比 eco 更省算力）并实测了 Intel 核显：结论是核显（UHD 630）
+跑任何 S′ 档位都到不了实时，saver 的动机改为「Intel 独显上更大的调度余量」（见「Intel 核显」小节）。
 
 ## 同步内容
 
@@ -26,6 +29,14 @@ App 侧移植 Separatit `app/SeparationEngine.swift` 的后端择优：`native/s
 `srf_stream_open_sprime_profiled`（见「后端择优」）。其余 S′ 档位与 B 档位上游走通用的 `srf_stream_open`，
 没有校准入口，保持原样。
 
+2026-12-19 本仓自有改动（下次同步时要带上上游或保留差异）：
+
+| 文件 | 改动 | 作用 |
+| --- | --- | --- |
+| `ggml_custom/src/ggml-metal/ggml-metal-device.m` | `GGML_METAL_DEVICE` 环境变量 | `"low"` / `"high"` 按 isLowPower 选设备，其他值按设备名子串匹配；只触碰 `MTLCopyAllDevices`，选 low 不会像 `MTLCopySystemDefaultDevice` 那样唤醒独显。为核显实测加的，默认行为不变 |
+| `tools/srf_compare.cpp` | tier 参数支持 `S,A,R` | 走 app 参考路径（`srf_stream_open`，62/16ms halves）测任意流式配置，如 `srf_compare run … 3 10,1,11` |
+
+
 ## 后端矩阵
 
 | | Apple Silicon | Intel Mac（AMD 独显） |
@@ -33,11 +44,12 @@ App 侧移植 Separatit `app/SeparationEngine.swift` 的后端择优：`native/s
 | 网络后端 | `metal`，融合 SRF 算子 | `metal`，标准算子 |
 | mat-mat kernel | `kernel_mul_mm_*`（simdgroup matrix） | f16 / f32 权重走 `kernel_mul_mm_tiled`；q8_0 权重仍走逐列 mat-vec |
 | 并发命令缓冲编码 | 启用 | 禁用 |
-| 实时可用的档位 | 全部（档位表的 M6 独占 RTF 为 0.06–0.38） | 仅 eco（S′ 6/1/9） |
+| 实时可用的档位 | 全部（档位表的 M6 独占 RTF 为 0.06–0.38） | eco 与 saver（S′ 6/1/9、10/1/11） |
 
 档位下拉只列本机实时可用的档位，默认档也随之而变，见「开放哪些档位」。
 
-Sonicanvas 的 Windows 交付不带分离器节点，不在此列。本机引擎默认选 AMD 独显，Intel 核显未实测。
+Sonicanvas 的 Windows 交付不带分离器节点，不在此列。本机引擎默认选 AMD 独显（`MTLCreateSystemDefaultDevice`）；
+Intel 核显可以经 `GGML_METAL_DEVICE=low` 选中进行实测（见「Intel 核显」），但到不了实时。
 
 ## Intel Mac 上修了什么
 
@@ -74,10 +86,16 @@ Metal 输出对同一配置的 CPU 参照，用 2 秒片段。
 | balanced（S′ 2/1/7） | 80ms | 130ms | 1.6 | 否：60 秒里约 99% 的采样被补零 |
 | lowlat（S′ 1/1/7） | 40ms | 122ms | 3.1 | 否 |
 | eco（S′ 6/1/9） | 240ms | 169ms | 0.70 | 是：60 秒零欠载（桌面更忙时步时升到 225–245ms，见「延迟余量为什么要分平台」） |
+| saver（S′ 10/1/11） | 400ms | 220ms | 0.55 | 是：单步容差 677ms，p95 余量超过 3 倍，桌面负载再高也吃不满 |
 | quality（S′ 3/2/7） | 120ms | 137ms | 1.1 | 否 |
 | b-balanced（B 2/1/7） | 80ms | 1.6–2.8 s | 20–35 | 否 |
 | b-quality（B 3/2/7） | 120ms | 2.5 s | 20 | 否 |
 | b-hiq（B 6/2/8） | 240ms | 2.8 s | 12 | 否 |
+
+saver（2026-12-19 加）取 30 秒片段、放慢 3 倍喂入、`srf_compare` 参考路径测得：一步 = GPU 图 127ms +
+分析 21ms + 合成 48ms + 掩码 15ms。GPU 图耗时对 S 基本平坦（balanced 9 个 token-pass 与 eco 15 个都是
+107–110ms），所以省算力的来源是把这块平坦开销摊到 400ms 音频上，加上 R=S+A 的最小重算。引擎的硬约束
+（`R ≥ S+A`、`R ≤ W=12`、pf ring `4(S+1) ≤ 47`）把 A=1 时的 S 上限卡在 10，saver 就是顶格配置。
 
 步时取自 10 秒片段的 p95。balanced 以真实节奏测；其余跟不上的档位放慢喂入速度，数字才不被欠载干扰。
 eco 的一步里 GPU 图约 109ms，分析与合成两段 DSP 合计约 45ms，接近三成。这部分跑在 CPU 上，桌面负载
@@ -85,7 +103,8 @@ eco 的一步里 GPU 图约 109ms，分析与合成两段 DSP 合计约 45ms，�
 
 要点：
 
-- 只有 eco 跟得上实时，所以 Intel Mac 上只开放 eco（见「开放哪些档位」）。
+- eco 与 saver 跟得上实时，所以 Intel Mac 上开放这两档（见「开放哪些档位」）；saver 的单步容差
+  （677ms）是步时 p95 的 3 倍多，桌面重负载下比 eco 稳得多。
 - RTF > 1 的档位输出基本是静音，而不是断断续续：引擎晚于播放时限产出的块会被整段丢弃，延迟线补零。
 - B（q8_0）慢在权重类型：tiled GEMM 只覆盖 f16 / f32，q8_0 的 mat-mat 仍走逐列 mat-vec。
 - 打开耗时按二进制算：每个新二进制的第一次打开约 40 秒，要现场编译全部 Metal 管线；之后 S′ 3–7 秒、
@@ -101,6 +120,7 @@ auto delay = 算法延迟 + 150ms 调度余量；只有 Intel Mac 构建再加 1
 | balanced / b-balanced | 337ms | 337ms → 437ms |
 | lowlat（显式指定，不走 auto） | 207ms | 207ms → 207ms |
 | eco | 497ms | 497ms → 597ms |
+| saver | 657ms | 757ms |
 | quality / b-quality | 457ms | 457ms → 557ms |
 | b-hiq | 577ms | 577ms → 677ms |
 | scnet（独立的余量计算） | 1157ms | 1157ms → 1157ms |
@@ -133,6 +153,25 @@ Apple Silicon 上不需要。M6 上各档步时 p95 是 balanced 32ms、eco 62ms
 
 压力阶段步时反而更低，推测是 CPU 被顶到了更高的频率（未单独验证）。
 
+## Intel 核显
+
+「用延迟换算力，让核显（UHD 630）实时」经实测不可行，saver 的动机因此改为「Intel 独显上更大的调度余量」。
+2026-12-19 实测：`GGML_METAL_DEVICE=low` 选中核显（`ggml-metal-device.m` 的本仓改动，见「同步内容」），
+`srf_compare` 参考路径，30 秒片段：
+
+| 配置 | 步长预算 | 步时 p95 | 其中 GPU 图 | RTF |
+| --- | --- | --- | --- | --- |
+| eco（S′ 6/1/9） | 240ms | 1041ms | 972ms | 4.3 |
+| balanced（S′ 2/1/7） | 80ms | 962ms | 907ms | 12 |
+| saver（S′ 10/1/11） | 400ms | 1264ms | 1180ms | 3.2 |
+
+数字与 GEMM 微基准一致：核显的 tiled GEMM 只有 5300M 的 1/9 左右。要命的是 GPU 图耗时在核显上同样对 S
+平坦（9 个与 15 个 token-pass 都是 907–972ms，拟合约 810ms 固定 + 10.8ms/token-pass），于是即使把 S 拉到
+引擎允许的上限（A=1 时 S=10），每 40ms 音频仍要摊 2 个 token-pass × 10.8ms 加上 CPU 侧分析/合成
+（约 0.28ms/ms 音频）：渐近 RTF ≈ 0.84，实测 saver 3.2。要让核显 RTF 到 1 需要 S≥150（延迟 6 秒级），
+而引擎的 `R ≤ W=12` 约束（TimeMix GRN 窗口）本来就把 S 卡死在 10。结论：S′ v2 + 标准 Metal 算子在
+这个级别的核显上没有实时路径；电池场景想要不唤醒独显，需要的不是档位而是量级更小的模型。
+
 ## 开放哪些档位
 
 核在 `core.hello` 里上报 `separator:{presets, default}`：presets 是本机实时可用的档位，default 是默认档。
@@ -140,14 +179,16 @@ Apple Silicon 上不需要。M6 上各档步时 p95 是 balanced 32ms、eco 62ms
 
 | | Apple Silicon | Intel Mac |
 | --- | --- | --- |
-| presets | 全部 8 个 | 仅 eco |
+| presets | 全部 9 个 | eco 与 saver |
 | default | balanced | eco |
 
 - 判定在 `native/separator.swift` 的 `SprimePreset.realtime`，条件与引擎选算子的是同一个：Metal 设备是否
-  支持 `MTLGPUFamily.apple7`（引擎里是 `ggml_backend_metal_supports_family(backend, 7)`）。
+  支持 `MTLGPUFamily.apple7`（引擎里是 `ggml_backend_metal_supports_family(backend, 7)`）。设备探测走
+  `MTLCopyAllDevices`（只枚举，不像 `MTLCreateSystemDefaultDevice` 会把独显叫醒）；引擎侧打开节点时仍用
+  默认设备（独显）。
 - 节点请求的档位不在 presets 里时，核把它落到 default（`SprimePreset.resolve`），未指定、别的档位、无法
   识别的值一视同仁。Intel 上六种请求（未指定 / eco / balanced / lowlat / b-hiq / 不存在的名字）都跑 eco，
-  延迟 597ms，输出相同。
+  延迟 597ms，输出相同；eco 与 saver 之外不开放的原因见「Intel Mac 实测」。
 - 存量图不改存储值。Intel 上升级前建的 balanced 节点仍然存着 `balanced`，下发给核时回退成 eco，UI 上显示
   eco。一个节点实际在跑哪个档位，看 meters 的 `devices._seps.<节点>.preset`。
 - 控制面对 API 客户端同样处理：`POST` / `PATCH` 写入的 `sepPreset` 只要是合法档位名就原样保存，下发给核
@@ -194,11 +235,29 @@ Metal 输出对同一配置的 CPU 参照（2 秒音乐片段），取最差 ste
   （下限 0.20）、零欠载，同一张图跑 3 秒是 0.74、15 秒是 0.89，均零欠载。回退之前它跑的是 balanced，靠引擎
   初始的余量才过（1.4 秒 0.41，3 秒 0.15）。
 
+### 2026-12-19 saver 档验证
+
+- **20 首 MUSDB 同口径 SDR（M6，`sep_eval` + `eval_native.py`，62ms halves）**：eco（6/1/9）复测 8.159
+  （档位表 8.16，管线校验过）；saver（10/1/11）**8.224**——比 eco 还略优（drums 9.67 / bass 7.30 /
+  other 5.82 / vocals 10.10），符合「块内靠前 token 拿到更多右侧上下文」的解释；备选 S8/R9 弃用
+  （S10 计算更省且 SDR 更高，S8 只省 107ms 延迟）。
+- **saver 与 eco 的输出不是同一结果**：同一 30 秒输入、零欠载两遍，最差 stem SNR 18.2 dB（vocals 21.2 /
+  bass 57.6 / drums 27.9 / other 18.2）。这是协议差异不是错误——大步进下块内靠前的 token 拿到更多右侧
+  上下文（每 token 的 K/V 环右缘 = c1 = hi−A+1，老 token 离右缘更远），token 网格相位也不同（见
+  sprime README 末条）。质量以 20 首 SDR 为准。
+- Intel（5300M）`srf_compare` 参考路径、30 秒、pace 3：saver 步时 p95 220ms（GPU 图 127 / DSP 69 / 掩码
+  15），eco 同条件 169ms；核显数字见「Intel 核显」。M6 上同负载（load≈1.3）30 秒同输入复测：saver p95
+  80.5ms、eco 62.1ms（与旧「桌面负载」口径吻合），每音频毫秒之比 0.78——与 Intel 的算力比一致；档位表的
+  M6 独占 RTF 0.05 由 eco 的 0.064 × 0.78 换算。saver 延迟 657ms 实测确认（Apple Silicon 构建）。
+- `npm test` 97/97 加 i18n 2/2（档位开放用例随 presets 变化自动覆盖 saver）。
+
 ## 再次同步
 
 1. `diff -rq <Separatit>/engine native/sprime` 找出差异。预期只剩 `CMakeLists.txt`、`README.md`、
-   `module.modulemap`（项目名与头注释），以及各自独有的文件（本仓 `tools/sep_eval.cpp`；上游
-   `plugins/`、`virtual-audio/`、`include/stem_plugins.h`）。
+   `module.modulemap`（项目名与头注释），各自独有的文件（本仓 `tools/sep_eval.cpp`；上游
+   `plugins/`、`virtual-audio/`、`include/stem_plugins.h`），以及 2026-12-19 的两处本仓引擎改动
+   （`ggml-metal-device.m` 的 `GGML_METAL_DEVICE`、`tools/srf_compare.cpp` 的 `S,A,R` 语法——见
+   「同步内容」末表；建议推给上游而不是长期分叉）。
 2. 把差异文件逐字节拷过来（连同换行符），不要手工合并——逐字节一致才能让这一步保持是一次 `diff -rq`。
 3. 引擎的延迟或档位行为变了，就核对 `native/separator.swift` 的档位注释、`web/app.js` 的 `SEP_PRESET_META`
    （Apple Silicon）与 `SEP_PRESET_META_INTEL`，以及 `SprimePreset.realtime` 的开放条件。

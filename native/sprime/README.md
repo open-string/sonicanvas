@@ -17,13 +17,16 @@ Sonicanvas「分离器」节点的引擎本体：`src/`（dsp/net/S' 流式网�
 - 档位 = 模型 × 流式配置（20 首 SDR / 延迟线 / M6 独占 RTF）。延迟线 = 引擎 auto delay（算法延迟 +
   150ms 调度余量，Intel Mac 构建另加 100ms；lowlat 显式指定 207ms）。下面的延迟是 Apple Silicon 上的值：
   S'（29M 学生，v2 f16 58MB）balanced=2/1/7@62ms 8.01/337ms/0.16（默认）；lowlat=1/1/7@62ms 7.89/207ms/0.38
-  （触发图级低延迟：源 ring 水位 100→50ms）；eco=6/1/9@62ms 8.16/497ms/0.064；quality=3/2/7@93ms 8.21/457ms/0.115。
+  （触发图级低延迟：源 ring 水位 100→50ms）；eco=6/1/9@62ms 8.16/497ms/0.064；saver=10/1/11@62ms
+  8.22/657ms/0.05（S 顶格 R=S+A 最小重算，Intel 独显上的余量档，20 首 SDR 比 eco 略优）；
+  quality=3/2/7@93ms 8.21/457ms/0.115。
   B（97M 教师，q8_0 117MB，与 f16 同速同质 8.937≈8.936）b-balanced=2/1/7@62ms 8.66/337ms/~0.36；
   b-quality=3/2/7@93ms 8.94/457ms/0.28；b-hiq=6/2/8@93ms 9.01/577ms/0.164。
   scnet=plain SCNet CPU（80/32/4，f32 42MB）7.86/1157ms/0.2。
-- 开放哪些档位按机器定：Apple Silicon 上全部档位实时可用；Intel Mac 的 AMD / Intel GPU 只有 eco 跟得上，
-  只开放 eco、默认也是 eco（存量图里的其他档位回退到 eco）。判定在 `native/separator.swift` 的
-  `SprimePreset.realtime`，经 `core.hello` 的 `separator` 上报给控制面与 Web UI。
+- 开放哪些档位按机器定：Apple Silicon 上全部档位实时可用；Intel Mac 的 AMD / Intel GPU 只有 eco 与 saver
+  跟得上（核显实测两者都到不了实时，见平台文档「Intel 核显」），开放 eco 与 saver、默认仍是 eco（存量图里
+  的其他档位回退到 eco）。判定在 `native/separator.swift` 的 `SprimePreset.realtime`，经 `core.hello` 的
+  `separator` 上报给控制面与 Web UI。
 - 语义：一个节点 = 一个 48kHz 立体声流；节点输出 4 个单声道 stem 端口（vocals/bass/drums/other，
   引擎内部每 stem 立体声，Swift 层 0.5·(L+R) 下混；C ABI 仍输出 8 声道）。
   引擎在内部 worker 线程跑（Metal；Intel Mac 的 AMD 独显上为标准算子 + tiled GEMM），音频线程仅 FIFO

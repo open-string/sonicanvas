@@ -8,7 +8,8 @@
 //   ffmpeg -i song.wav -f f32le -ac 2 -ar 48000 input.f32
 // The input is fed in 20 ms blocks, as the apps do.  pace 1 feeds it in real time (the default); larger values feed it
 // more slowly, so a backend that is too slow for real time still produces complete stems to compare.
-// tier is 0 (power saving), 1 (standard) or 2 (low latency, S' Balanced: the default).
+// tier is 0 (power saving), 1 (standard) or 2 (low latency, S' Balanced: the default), or "S,A,R"
+// to run one explicit stream config through the reference srf_stream_open path (62/16 ms halves).
 // stems.f32 holds the eight output channels (vocals L/R, bass, drums, other) one after another, aligned with the input.
 // For a quality regression check, use two runs with zero starved samples. --exact checks every bit;
 // --limits checks the specified maximum sample error and minimum SNR independently for each stem.
@@ -98,16 +99,27 @@ int diff(const char* path_a, const char* path_b, bool exact, double min_snr, dou
     return passed ? 0 : 1;
 }
 
-int run(const char* model, const char* input, const char* backend, const char* output, double pace, int tier) {
+int run(const char* model, const char* input, const char* backend, const char* output, double pace, const char* tier_s) {
     std::vector<float> in;
     if (!load(input, in) || in.size() < 2 || in.size() % 2 != 0) {
         std::fprintf(stderr, "cannot read %s\n", input);
         return 1;
     }
     const size_t frames = in.size() / 2;
+    int S = 0, A = 0, R = 0;
+    const bool sar = std::sscanf(tier_s, "%d,%d,%d", &S, &A, &R) == 3 && S > 0 && A > 0 && R > 0;
+    int tier = SRF_TIER_LOW_LATENCY;
+    if (!sar) {
+        tier = std::atoi(tier_s);
+        if (tier < SRF_TIER_POWER_SAVING || tier > SRF_TIER_LOW_LATENCY) return usage();
+    }
     char error[512] = {0};
     const auto t0 = std::chrono::steady_clock::now();
-    srf_stream* s = srf_stream_open_sprime_tier(model, tier, backend, error, sizeof error);
+    // "S,A,R" runs the reference srf_stream_open path the apps use for non-balanced presets;
+    // a plain tier number runs the profiled tier entry (optimized layout, +80 ms reserve on Metal tier 0).
+    srf_stream* s = sar
+        ? srf_stream_open(model, S, A, R, 50, 12, 62.0, 16.0, backend, 0, error, sizeof error)
+        : srf_stream_open_sprime_tier(model, tier, backend, error, sizeof error);
     if (!s) {
         std::fprintf(stderr, "open failed: %s\n", error);
         return 1;
@@ -189,9 +201,9 @@ int main(int argc, char** argv) {
     }
     if (argc >= 6 && argc <= 8 && !std::strcmp(argv[1], "run")) {
         const double pace = argc >= 7 ? std::atof(argv[6]) : 1.0;
-        const int tier = argc == 8 ? std::atoi(argv[7]) : SRF_TIER_LOW_LATENCY;
+        const char* tier_s = argc == 8 ? argv[7] : "2";
         if (!(pace >= 1.0)) return usage();
-        return run(argv[2], argv[3], argv[4], argv[5], pace, tier);
+        return run(argv[2], argv[3], argv[4], argv[5], pace, tier_s);
     }
     return usage();
 }

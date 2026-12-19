@@ -20,6 +20,8 @@ enum SprimePreset: String, CaseIterable {
     case lowlat    // S' v2 62ms S1/A1/R7：SDR 7.89 · 207ms · RTF 0.38。
                    // 触发图级低延迟模式：源 ring 水位 100→50ms（AudioCore.compileGraph）
     case eco       // S' v2 62ms S6/A1/R9：SDR 8.16 · 497ms · RTF 0.064（算力最省）
+    case saver     // S' v2 62ms S10/A1/R11：SDR 8.22 · 657ms · RTF 0.05（比 eco 更省：S 顶着引擎上限
+                   // R=S+A 的最小重算，步进 400ms，算力只有 eco 的 ~78%；20 首 SDR 比 eco 还略优）
     case quality   // S' v2 93ms S3/A2/R7：SDR 8.21 · 457ms · RTF 0.115
     case bBalanced = "b-balanced" // B 62ms S2/A1/R7：SDR 8.66 · 337ms · RTF ~0.36
     case bQuality  = "b-quality"  // B 93ms S3/A2/R7：SDR 8.94 · 457ms · RTF 0.28
@@ -29,7 +31,7 @@ enum SprimePreset: String, CaseIterable {
     /// native/models/ 下的权重文件（scripts/fetch-sprime-model.sh 取回）。
     var weights: String {
         switch self {
-        case .lowlat, .balanced, .eco, .quality: return "sprime_v2_f16.gguf"
+        case .lowlat, .balanced, .eco, .saver, .quality: return "sprime_v2_f16.gguf"
         case .scnet: return "scnet_plain_t80_f32.gguf"
         default: return "subroformer-perceptual-q8_0.gguf"
         }
@@ -37,6 +39,7 @@ enum SprimePreset: String, CaseIterable {
 
     var s: Int32 {
         switch self {
+        case .saver: return 10
         case .eco, .bHiq, .scnet: return 6
         case .quality, .bQuality: return 3
         case .lowlat: return 1
@@ -51,6 +54,7 @@ enum SprimePreset: String, CaseIterable {
     }
     var r: Int32 {
         switch self {
+        case .saver: return 11
         case .eco: return 9
         case .bHiq: return 8
         default: return 7
@@ -67,11 +71,15 @@ enum SprimePreset: String, CaseIterable {
 
     /// 本机实时可用的档位，按下拉展示顺序，首项即默认档。引擎在 Apple7 及以上的 Metal 设备（Apple Silicon）
     /// 上走融合算子 + simdgroup matrix，全部档位都跟得上实时；Intel Mac 的 AMD / Intel GPU 没有 simdgroup
-    /// matrix，走标准算子 + tiled GEMM，只有最省算力的 eco 档跟得上（i7-9750H + 5300M：240ms 步长，步时 p95
-    /// 170–245ms，随桌面负载浮动）。其余档在那里晚于播放时限的块整段丢弃，输出基本是静音，所以不开放。
-    /// 平台差异与实测见 docs/separator-platforms.zh.md。
-    static let realtime: [SprimePreset] =
-        MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true ? SprimePreset.allCases : [.eco]
+    /// matrix，走标准算子 + tiled GEMM，eco 与 saver 两档跟得上（i7-9750H + 5300M：eco 240ms 步长步时 p95
+    /// 170–245ms 随桌面负载浮动，saver 400ms 步长 p95 ~220ms，余量大得多）。其余档在那里晚于播放时限的块
+    /// 整段丢弃，输出基本是静音，所以不开放。Intel 核显（UHD 630）实测连 saver 都到不了实时（步时 9 倍于
+    /// 5300M），不作为开放依据。平台差异与实测见 docs/separator-platforms.zh.md。
+    /// 设备探测走 MTLCopyAllDevices：只枚举不创建对象，不会像 MTLCreateSystemDefaultDevice 那样把独显叫醒。
+    static let realtime: [SprimePreset] = {
+        let apple7 = MTLCopyAllDevices().contains { $0.supportsFamily(.apple7) }
+        return apple7 ? SprimePreset.allCases : [.eco, .saver]
+    }()
 
     /// 默认档 = 本机实时可用档位的首项。
     static var defaultPreset: SprimePreset { realtime[0] }

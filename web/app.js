@@ -459,15 +459,16 @@ const SEP_PRESET_META = {
   'balanced': [8.01, 337, 0.16],
   'lowlat': [7.89, 207, 0.38],
   'eco': [8.16, 497, 0.06],
+  'saver': [8.22, 657, 0.05],
   'quality': [8.21, 457, 0.12],
   'b-balanced': [8.66, 337, 0.36],
   'b-quality': [8.94, 457, 0.28],
   'b-hiq': [9.01, 577, 0.16],
   'scnet': [7.86, 1157, 0.2],
 };
-/** Intel Mac（GPU 无 simdgroup matrix）：核只开放 eco 一档；延迟多 100ms 调度储备，RTF 为 i7-9750H + 5300M
- *  在桌面负载下的实测（随负载浮动）。核上报的档位少于全量时查这张表。 */
-const SEP_PRESET_META_INTEL = { 'eco': [8.16, 597, '0.7–0.9'] };
+/** Intel Mac（GPU 无 simdgroup matrix）：核只开放 eco 与 saver 两档；延迟多 100ms 调度储备，RTF 为
+ *  i7-9750H + 5300M 在桌面负载下的实测（随负载浮动）。核上报的档位少于全量时查这张表。 */
+const SEP_PRESET_META_INTEL = { 'eco': [8.16, 597, '0.7–0.9'], 'saver': [8.22, 757, '~0.55'] };
 /** 核开放的档位（GET /api/hardware 的 separator.presets；核没报 = 全部）与默认档。 */
 const sepOffered = () => {
   const offered = state.hardware?.separator?.presets;
@@ -1753,7 +1754,7 @@ function procNodeHtml(n) {
   } else if (n.kind === 'separator') {
     // 分离器：档位选择 + 选中档指标（SDR/延迟/RTF）+ 输出说明（4 单声道 stem 端口）。
     // 选项标签保持短（长标注会把节点卡撑爆）；指标随选中档动态显示在下方一行。
-    // 下拉只列本机开放的档位（Intel Mac 仅 eco）；节点记的档位没开放时按默认档显示与运行。
+    // 下拉只列本机开放的档位（Intel Mac 仅 eco 与 saver）；节点记的档位没开放时按默认档显示与运行。
     const offered = sepOffered();
     const preset = sepShown(n);
     const table = offered.length < Object.keys(SEP_PRESET_META).length ? SEP_PRESET_META_INTEL : SEP_PRESET_META;
